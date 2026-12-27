@@ -16,7 +16,7 @@ export type DashboardCounters = {
 
 export type AttentionItem = {
   type: 'task' | 'announcement';
-  kind: 'overdue' | 'review' | 'comments' | 'ack';
+  kind: 'overdue' | 'signature' | 'review' | 'comments' | 'ack';
   id: string;
   item: HubDashboardTask | HubDashboardAnnouncement;
 };
@@ -58,6 +58,10 @@ export function buildAttentionItems(
   };
 
   tasks.filter((task) => task?.is_overdue).forEach((task) => addTask(task, 'overdue'));
+  tasks.filter(task => task?.integration_kind === 'transfer_act_upload'
+    && Number(task.integration_payload?.pending_groups_total) > 0
+    && !['done', 'cancelled', 'canceled'].includes(String(task.status).toLowerCase()))
+    .forEach(task => addTask(task, 'signature'));
   tasks
     .filter((task) => String(task?.status || '').toLowerCase() === 'review' && canReviewTask(task, user))
     .forEach((task) => addTask(task, 'review'));
@@ -97,6 +101,7 @@ export function attentionSecondary(item: AttentionItem): string {
   if (item.type === 'announcement') return 'Нужно прочитать и подтвердить';
   const task = item.item as HubDashboardTask;
   if (item.kind === 'overdue') return formatDueLabel(task?.due_at);
+  if (item.kind === 'signature') return 'Нужен подписанный акт';
   if (item.kind === 'review') return 'Ожидает вашей проверки';
   return 'Есть новый комментарий';
 }

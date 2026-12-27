@@ -10,7 +10,7 @@ import {
 } from '../../account/aiBotTools';
 import { useAuth } from '../../auth/AuthContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { HubTextField } from '../../components/ui/HubTextField';
 import { AccountActionRow, AccountPrimaryButton, AccountScreenScaffold, AccountSecondaryButton, AccountSectionCard, AccountSubpage } from './AccountChrome';
@@ -20,7 +20,7 @@ import { NativeAdminEnvEditor } from './NativeAdminEnvEditor';
 
 function useAdminTheme() {
   const { preferences } = usePreferences();
-  return useFluentTokens(preferences.theme_mode);
+  return useWorkspaceTokens(preferences.theme_mode);
 }
 function AdminStatus({ state }: { state: { allowed: boolean; ready: boolean; error: string; busy: boolean; reload: () => void } }) {
   const tokens = useAdminTheme();
@@ -29,7 +29,7 @@ function AdminStatus({ state }: { state: { allowed: boolean; ready: boolean; err
       ? <Text style={{ color: tokens.textSecondary }}>Для администрирования требуется подключение к сети.</Text> : null}
     {state.error ? <><Text accessibilityRole="alert" style={{ color: tokens.error }}>{state.error}</Text>
       <AccountSecondaryButton tokens={tokens} label="Повторить" onPress={state.reload} /></> : null}
-    {state.busy ? <ActivityIndicator color={tokens.primary} /> : null}
+    {state.busy ? <ActivityIndicator color={tokens.accentText} /> : null}
   </View>;
 }
 const back = () => goBackOrReplace('/(shell)/menu/admin');
@@ -64,7 +64,7 @@ function AdUsersScreen() {
         {state.ready ? <HubTextField label="Поиск пользователей AD" value={search} onChangeText={setSearch} /> : null}
         {state.ready && result ? <Text style={{ color: tokens.textPrimary }}>{result}</Text> : null}</View>}
       ListEmptyComponent={state.ready && !state.busy && !state.error ? <Text style={{ color: tokens.textSecondary }}>Пользователи не найдены</Text> : null}
-      renderItem={({ item }) => <AccountSectionCard tokens={tokens} title={item.display_name || item.full_name || item.login} description={`${item.login} · ${item.department || 'Отдел не указан'}`}>
+      renderItem={({ item }) => <AccountSectionCard tokens={tokens} icon="account-sync-outline" title={item.display_name || item.full_name || item.login} description={`${item.login} · ${item.department || 'Отдел не указан'}`}>
         {item.import_status === 'local_conflict' ? <Text style={{ color: tokens.error }}>Конфликт с локальной учётной записью</Text>
           : <AccountSecondaryButton tokens={tokens} label={item.import_status === 'new' ? 'Импортировать' : 'Синхронизировать'} disabled={!state.ready || state.busy} onPress={() => act(item)} />}
       </AccountSectionCard>} />
@@ -146,7 +146,7 @@ function AiBotsScreen() {
       ListHeaderComponent={<View style={{ gap: 12 }}>
     <AdminStatus state={state} />
     {state.ready ? <AccountPrimaryButton tokens={tokens} label="Создать бота" onPress={() => openDraft({ ...emptyBot })} disabled={state.busy} /> : null}
-      </View>} renderItem={({ item: bot }) => (<AccountSectionCard key={bot.id} tokens={tokens} title={bot.title} description={`${bot.model || 'Модель по умолчанию'} · ${bot.is_enabled ? 'Включён' : 'Выключен'}`}>
+      </View>} renderItem={({ item: bot }) => (<AccountSectionCard key={bot.id} tokens={tokens} icon="robot-outline" title={bot.title} description={`${bot.model || 'Модель по умолчанию'} · ${bot.is_enabled ? 'Включён' : 'Выключен'}`}>
       <AccountSecondaryButton tokens={tokens} label={`Настроить ${bot.title}`} onPress={() => openDraft(bot)} disabled={!state.ready || state.busy} />
       <AccountSecondaryButton tokens={tokens} label={`Доступ к ${bot.title}`} onPress={() => setAccessFor(bot)} disabled={!state.ready || state.busy} />
       <AccountSecondaryButton tokens={tokens} label={`Запуски ${bot.title}`} onPress={() => setRunsFor(bot.id)} />
@@ -239,7 +239,7 @@ function AiBotsScreen() {
       </> : null}
     </AccountSubpage>
     <AccountSubpage visible={Boolean(runsFor) && state.ready} scroll={false} title="История запусков" tokens={tokens} onClose={() => setRunsFor(null)}>
-      {runsError ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{runsError}</Text> : !runs ? <ActivityIndicator color={tokens.primary} /> : runs.items.length === 0 ? <Text style={{ color: tokens.textSecondary }}>Запусков пока нет</Text> : <FlatList data={runs.items} keyExtractor={run => run.id} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} renderItem={({ item: run }) => <AccountSectionCard tokens={tokens} title={run.status} description={run.created_at}>{null}</AccountSectionCard>} />}
+      {runsError ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{runsError}</Text> : !runs ? <ActivityIndicator color={tokens.accentText} /> : runs.items.length === 0 ? <Text style={{ color: tokens.textSecondary }}>Запусков пока нет</Text> : <FlatList data={runs.items} keyExtractor={run => run.id} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={7} renderItem={({ item: run }) => <AccountSectionCard tokens={tokens} title={run.status} description={run.created_at}>{null}</AccountSectionCard>} />}
     </AccountSubpage>
   </AccountScreenScaffold>;
 }
@@ -360,7 +360,7 @@ function AiBotAccessSubpage({ bot, tokens, ready, onClose }: {
           </View>
         )}
         ListEmptyComponent={loading
-          ? <ActivityIndicator color={tokens.primary} />
+          ? <ActivityIndicator color={tokens.accentText} />
           : <Text style={{ color: tokens.textSecondary }}>Сотрудники не найдены.</Text>}
         ListFooterComponent={hasMore ? (
           <AccountSecondaryButton tokens={tokens} label="Показать ещё" onPress={() => setOffset((value) => value + 30)} disabled={loading} />
@@ -408,11 +408,11 @@ function SystemScreen() {
     <AdminStatus state={state} />
     {state.data && state.ready ? <>
       {state.data.warning ? <Text style={{ color: tokens.error }}>{state.data.warning}</Text> : null}
-      <AccountSectionCard tokens={tokens} title="Контролёр актов" description="Получатель напоминаний о незагруженных актах.">
+      <AccountSectionCard tokens={tokens} icon="file-check-outline" title="Контролёр актов" description="Получатель напоминаний о незагруженных актах.">
         <AccountActionRow tokens={tokens} icon={controller === null ? 'radiobox-marked' : 'radiobox-blank'} label="По умолчанию" onPress={() => setController(null)} />
         {state.data.available_controllers.map(item => <AccountActionRow key={item.username} tokens={tokens} icon={controller === item.username ? 'radiobox-marked' : 'radiobox-blank'} label={item.full_name || item.username} onPress={() => setController(item.username)} />)}
       </AccountSectionCard>
-      <AccountSectionCard tokens={tokens} title="Административный вход" description="Разрешённые IP-адреса, по одному на строку. Ошибочный список может ограничить вход администраторов.">
+      <AccountSectionCard tokens={tokens} icon="shield-lock-outline" title="Административный вход" description="Разрешённые IP-адреса, по одному на строку. Ошибочный список может ограничить вход администраторов.">
         <HubTextField label="Разрешённые IP" value={ips} multiline onChangeText={setIps} autoCapitalize="none" />
       </AccountSectionCard>
       <AccountPrimaryButton tokens={tokens} label="Сохранить системные настройки" onPress={save} disabled={state.busy} />

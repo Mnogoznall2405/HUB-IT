@@ -19,6 +19,8 @@ export type HubitNativeSharePayload = {
   receivedAt: number;
   /** Files of the share (metadata only): copied on demand with copySharedFilesAsync. */
   files?: HubitNativeShareFile[];
+  /** True when the sender picked more files than supported: no partial share is delivered. */
+  tooManyFiles?: boolean;
 };
 
 type HubitShareIntentNativeModule = {

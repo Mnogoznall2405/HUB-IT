@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import {
   getMailConversations,
   getMailFolderSummary,
@@ -120,6 +120,15 @@ export function useMailList(options: {
   const unreadSourceRef = useRef<symbol>(Symbol('mail-list'));
   const lastFocusLoadRef = useRef<{ key: string; pending: boolean; finishedAt: number } | null>(null);
   const loadedScopeRef = useRef('');
+  // Do not leave the previous folder tappable while its replacement is
+  // waiting on asynchronous snapshot storage.
+  useLayoutEffect(() => {
+    loadedScopeRef.current = '';
+    setItems([]);
+    setTotal(0);
+    setHasMore(false);
+    setLoading(true);
+  }, [userId, mailboxId, folder, setItems, setTotal]);
   // Server-authoritative page cursor: next_offset reflects the backend's own
   // scan position; items.length breaks when page sizes differ between
   // requests (search windows) or dedupe dropped a row.

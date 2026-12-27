@@ -118,6 +118,11 @@ it('opening analytics offline must not start remote loads',async()=>{
     await waitFor(() => expect(view.getByText('40%')).toBeTruthy());
     expect(view.getByTestId('native-task-analytics-export')).toBeTruthy();
     await act(async () => { fireEvent.press(view.getByTestId('native-task-analytics-export')); });
+    expect(nativeTaskFiles.downloadNativeTaskAnalytics).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByRole('button', { name: 'Закрыть' }));
+    expect(nativeDownloads.shareNativeFile).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByTestId('native-task-analytics-export'));
+    await fireEvent.press(view.getByTestId('native-task-analytics-export-confirm'));
     await waitFor(() => expect(nativeTaskFiles.downloadNativeTaskAnalytics).toHaveBeenCalled());
     expect(nativeDownloads.shareNativeFile).toHaveBeenCalledWith(
       expect.objectContaining({ uri: 'file:///analytics.xlsx' }),

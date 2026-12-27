@@ -24,7 +24,7 @@ import {
   isForegroundAppState,
 } from '../../docflow/nativeDocflowModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
   AccountLoading,
   AccountPrimaryButton,
@@ -107,7 +107,7 @@ function PersonOption({
 export function NativeDocflowAssignmentScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canCreate = hasPermission('docflow.create');
   const defaultDue = defaultDocflowAssignmentDueFields();
   const [capability, setCapability] = useState<Awaited<ReturnType<typeof getDocflowAssignmentCapability>> | null>(null);
@@ -422,7 +422,7 @@ export function NativeDocflowAssignmentScreen() {
             <HubTextField testID="native-docflow-assignment-description" label="Описание *" value={description} onChangeText={(value) => setDescription(value.slice(0, 2_000))} multiline numberOfLines={4} maxLength={2_000} />
           </AccountSectionCard>
 
-          {commandIsWaiting(command) ? <View accessibilityRole="progressbar" accessibilityLiveRegion="polite" style={[styles.command, { backgroundColor: tokens.accentSoft, borderColor: tokens.primary }]}><ActivityIndicator color={tokens.primary} /><View style={styles.flex}><Text style={[styles.optionTitle, { color: tokens.textPrimary }]}>Проверяем создание в 1С</Text><Text style={[styles.hint, { color: tokens.textSecondary }]}>{autoCheckStopped ? 'Автопроверка остановлена — нажмите «Проверить».' : 'Повторная отправка отключена до окончательного статуса.'}</Text>{command?.correlation_id ? <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Код обращения: {command.correlation_id}</Text> : null}</View><AccountSecondaryButton tokens={tokens} label="Проверить" onPress={() => { void checkCommand({ manual: true }); }} disabled={working} /></View> : null}
+          {commandIsWaiting(command) ? <View accessibilityRole="progressbar" accessibilityLiveRegion="polite" style={[styles.command, { backgroundColor: tokens.accentSoft, borderColor: tokens.primary }]}><ActivityIndicator color={tokens.accentText} /><View style={styles.flex}><Text style={[styles.optionTitle, { color: tokens.textPrimary }]}>Проверяем создание в 1С</Text><Text style={[styles.hint, { color: tokens.textSecondary }]}>{autoCheckStopped ? 'Автопроверка остановлена — нажмите «Проверить».' : 'Повторная отправка отключена до окончательного статуса.'}</Text>{command?.correlation_id ? <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Код обращения: {command.correlation_id}</Text> : null}</View><AccountSecondaryButton tokens={tokens} label="Проверить" onPress={() => { void checkCommand({ manual: true }); }} disabled={working} /></View> : null}
           {draft.status ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>{draft.status}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.statusText, { color: tokens.error }]}>{error}</Text> : null}
           {correlationId ? <Text selectable style={[styles.meta, { color: tokens.textSecondary }]}>Код обращения: {correlationId}</Text> : null}

@@ -108,7 +108,7 @@ export function NativeDocflowAbsencesSection({
       <AccountSectionCard tokens={tokens} title="Документооборот · отсутствия" collapsible>
         {view.loading && !view.data ? (
           <View accessibilityLiveRegion="polite" style={styles.loadingRow}>
-            <ActivityIndicator size="small" color={tokens.primary} />
+            <ActivityIndicator size="small" color={tokens.accentText} />
             <Text style={[styles.caption, { color: tokens.textSecondary }]}>Загружаем отсутствия…</Text>
           </View>
         ) : view.error ? (
@@ -121,7 +121,7 @@ export function NativeDocflowAbsencesSection({
                 accessibilityLabel="Подключить учётную запись 1С в разделе Документооборот"
                 style={styles.connectButton}
               >
-                <Text style={[styles.notice, { color: tokens.primary }]}>
+                <Text style={[styles.notice, { color: tokens.accentText }]}>
                   Подключите свою учётную запись 1С в разделе «Документооборот».
                 </Text>
               </Pressable>
@@ -140,7 +140,7 @@ export function NativeDocflowAbsencesSection({
                     accessibilityLabel="Повторить загрузку отсутствий"
                     style={[styles.retryButton, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelMuted }]}
                   >
-                    <Text style={[styles.retryLabel, { color: tokens.primary }]}>Повторить</Text>
+                    <Text style={[styles.retryLabel, { color: tokens.accentText }]}>Повторить</Text>
                   </Pressable>
                 ) : null}
               </>

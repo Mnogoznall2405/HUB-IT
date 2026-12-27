@@ -73,6 +73,7 @@ export function ChatImageEditorSheet({
   file,
   busy,
   caption,
+  recipient,
   onChangeCaption,
   confirmLabel = 'Отправить фото',
   files,
@@ -84,6 +85,7 @@ export function ChatImageEditorSheet({
   file: NativePickedFile | null;
   busy?: boolean;
   caption?: string;
+  recipient?: string;
   onChangeCaption?: (value: string) => void;
   confirmLabel?: string;
   /** Every photo of the album; a thumbnail strip is shown when there are several. */
@@ -712,6 +714,7 @@ export function ChatImageEditorSheet({
               ))}
             </ScrollView>
           ) : null}
+          {recipient ? <Text numberOfLines={1} style={styles.recipient}>Кому: {recipient}</Text> : null}
           <View style={[styles.captionBar, { paddingBottom: Math.max(8, bottomInset) }]}>
             {onChangeCaption ? (
               <TextInput
@@ -937,6 +940,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(0,0,0,0.72)',
   },
+  recipient: { color: '#fff', fontSize: 14, fontWeight: '600', paddingHorizontal: 16, marginTop: 4 },
   captionBar: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 10, paddingTop: 6 },
   captionInput: {
     flex: 1,

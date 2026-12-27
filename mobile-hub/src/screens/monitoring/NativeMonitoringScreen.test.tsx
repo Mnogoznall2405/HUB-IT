@@ -87,6 +87,8 @@ describe('NativeMonitoringScreen', () => {
   it('lists devices with live status and narrows to problems only', async () => {
     const screen = await render(<NativeMonitoringScreen />);
     expect(await screen.findByTestId('native-monitoring-target-ok')).toHaveTextContent(/В сети/);
+    expect(screen.getByText('1 из 2')).toBeTruthy();
+    expect(screen.getByText('Требуют внимания: 1')).toBeTruthy();
     expect(screen.getByTestId('native-monitoring-target-down')).toHaveTextContent(/Нет связи/);
     expect(screen.getByTestId('native-monitoring-target-ok')).toHaveTextContent(/2,5 Мбит\/с/);
 

@@ -30,7 +30,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { MAILBOX_AUTH_LABELS } from '../../account/accountFormat';
 import { sanitizeMailSignatureHtml } from '../../mail/nativeMailSignature';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 
@@ -47,9 +47,9 @@ export function NativeMailSettingsScreen() {
   const params = useLocalSearchParams<{ mailboxId?: string | string[] }>();
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('mail.access');
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accent = tokens.accentText;
   const [mailboxId, setMailboxId] = useState(first(params.mailboxId));
   const [mailboxes, setMailboxes] = useState<MailMailbox[]>([]);
   const [config, setConfig] = useState<NativeMailConfig | null>(null);
@@ -294,11 +294,11 @@ export function NativeMailSettingsScreen() {
           ))}
         </View>
       ) : null}
-      {loading && !config ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : null}
+      {loading && !config ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {status ? <Text accessibilityLiveRegion="polite" style={[styles.success, { color: tokens.success }]}>{status}</Text> : null}
       {config ? (
-        <AccountSectionCard tokens={tokens} title={config.label || config.mailbox_email || 'Почтовый ящик'} description={config.mail_is_configured ? 'Ящик настроен' : 'Требуется настройка'}>
+        <AccountSectionCard tokens={tokens} icon="email-outline" title={config.label || config.mailbox_email || 'Почтовый ящик'} description={config.mail_is_configured ? 'Ящик настроен' : 'Требуется настройка'}>
           <View style={styles.rows}>
             <ConfigRow label="Адрес" value={config.mailbox_email || 'Не указан'} tokens={tokens} />
             <ConfigRow label="Логин" value={config.effective_mailbox_login || config.mailbox_login || 'Не указан'} tokens={tokens} />
@@ -331,7 +331,7 @@ export function NativeMailSettingsScreen() {
         onPress={openCredentials}
         style={[styles.secondaryAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid, opacity: credentialsEditable ? 1 : 0.5 }]}
       >
-        <MaterialCommunityIcons name="account-key-outline" size={21} color={tokens.primary} />
+        <MaterialCommunityIcons name="account-key-outline" size={21} color={tokens.accentText} />
         <View style={styles.secondaryText}>
           <Text style={[styles.secondaryTitle, { color: tokens.textPrimary }]}>Адрес и пароль</Text>
           <Text style={[styles.secondaryHint, { color: tokens.textSecondary }]}>{credentialsUsePrimaryAccount ? 'Этот ящик использует основную AD-учётную запись. Обновите её повторным входом в HUB.' : 'Exchange проверит новые данные до сохранения. Пароль не остаётся в форме.'}</Text>
@@ -347,7 +347,7 @@ export function NativeMailSettingsScreen() {
         onPress={openSignature}
         style={[styles.secondaryAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid, opacity: !config || offlineMode ? 0.5 : 1 }]}
       >
-        <MaterialCommunityIcons name="draw-pen" size={21} color={tokens.primary} />
+        <MaterialCommunityIcons name="draw-pen" size={21} color={tokens.accentText} />
         <View style={styles.secondaryText}>
           <Text style={[styles.secondaryTitle, { color: tokens.textPrimary }]}>HTML-подпись</Text>
           <Text style={[styles.secondaryHint, { color: tokens.textSecondary }]}>Безопасный HTML и предпросмотр. Подпись добавляется сервером при отправке.</Text>
@@ -361,7 +361,7 @@ export function NativeMailSettingsScreen() {
         onPress={() => router.push({ pathname: '/(shell)/mail/folders', params: { mailboxId } } as never)}
         style={[styles.secondaryAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid }]}
       >
-        <MaterialCommunityIcons name="folder-cog-outline" size={21} color={tokens.primary} />
+        <MaterialCommunityIcons name="folder-cog-outline" size={21} color={tokens.accentText} />
         <View style={styles.secondaryText}>
           <Text style={[styles.secondaryTitle, { color: tokens.textPrimary }]}>Папки</Text>
           <Text style={[styles.secondaryHint, { color: tokens.textSecondary }]}>Создание, переименование, избранное и удаление пользовательских папок.</Text>
@@ -377,7 +377,7 @@ export function NativeMailSettingsScreen() {
         onPress={openViewSettings}
         style={[styles.secondaryAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid, opacity: !viewPreferencesLoaded || offlineMode ? 0.5 : 1 }]}
       >
-        <MaterialCommunityIcons name="view-list-outline" size={21} color={tokens.primary} />
+        <MaterialCommunityIcons name="view-list-outline" size={21} color={tokens.accentText} />
         <View style={styles.secondaryText}>
           <Text style={[styles.secondaryTitle, { color: tokens.textPrimary }]}>Вид списка</Text>
           <Text style={[styles.secondaryHint, { color: tokens.textSecondary }]}>Плотность, сниппеты, избранные папки и автоматическое прочтение.</Text>
@@ -392,7 +392,7 @@ export function NativeMailSettingsScreen() {
         onPress={() => router.push('/(shell)/menu/profile' as never)}
         style={[styles.secondaryAction, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid }]}
       >
-        <MaterialCommunityIcons name="email-multiple-outline" size={21} color={tokens.primary} />
+        <MaterialCommunityIcons name="email-multiple-outline" size={21} color={tokens.accentText} />
         <View style={styles.secondaryText}>
           <Text style={[styles.secondaryTitle, { color: tokens.textPrimary }]}>Подключённые ящики</Text>
           <Text style={[styles.secondaryHint, { color: tokens.textSecondary }]}>Добавление, основной ящик, включение, отключение и удаление доступны в нативном профиле.</Text>
@@ -559,14 +559,14 @@ export function NativeMailSettingsScreen() {
   );
 }
 
-function ConfigRow({ label, value, tokens }: { label: string; value: string; tokens: ReturnType<typeof useFluentTokens> }) {
+function ConfigRow({ label, value, tokens }: { label: string; value: string; tokens: ReturnType<typeof useWorkspaceTokens> }) {
   return <View style={styles.configRow}><Text style={[styles.configLabel, { color: tokens.textSecondary }]}>{label}</Text><Text selectable style={[styles.configValue, { color: tokens.textPrimary }]}>{value}</Text></View>;
 }
 
 function SettingsField({ label, value, tokens, testID, keyboardType, onChangeText }: {
   label: string;
   value: string;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   testID: string;
   keyboardType?: 'email-address';
   onChangeText: (value: string) => void;
@@ -579,7 +579,7 @@ function PreferenceSwitch({ label, hint, value, disabled, tokens, testID, onValu
   hint: string;
   value: boolean;
   disabled: boolean;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   testID: string;
   onValueChange: (value: boolean) => void;
 }) {

@@ -13,7 +13,7 @@ export function createChatTokens(scheme: FluentColorScheme) {
     sidebarRowActive: dark ? '#2b5278' : '#0f79bd',
     sidebarRowSoftActive: dark ? 'rgba(100, 181, 239, 0.16)' : 'rgba(51, 144, 236, 0.1)',
     sidebarDivider: dark ? 'rgba(255,255,255,0.09)' : 'rgba(218,225,232,0.88)',
-    threadBg: dark ? '#0e1621' : '#dfe7eb',
+    threadBg: dark ? '#0e1621' : '#c5d7c9',
     threadTopbarBg: dark ? '#17212b' : '#ffffff',
     bubbleOwnBg: dark ? '#2b5278' : '#eeffde',
     bubbleOwnText: dark ? '#f2f5f7' : '#111b21',
@@ -30,10 +30,13 @@ export function createChatTokens(scheme: FluentColorScheme) {
     textPrimary: dark ? '#f2f5f7' : '#111b21',
     textSecondary: dark ? '#8f9ba8' : '#6a7074',
     accentText: dark ? '#64b5ef' : '#1c72c2',
+    senderNamePalette: dark
+      ? ['#6ab7f0', '#c9a0e6', '#e8927c', '#5ecbab', '#e080b0', '#9bd06a']
+      : ['#1b6fb8', '#8a4bb0', '#c04a28', '#1e8570', '#a03068', '#4a7a1e'],
     statusReadText: dark ? '#64b5ef' : '#3390ec',
     borderSoft: dark ? 'rgba(255,255,255,0.12)' : 'rgba(175,186,197,0.36)',
     overlayBg: 'rgba(0,0,0,0.44)',
-    datePillBg: dark ? 'rgba(23,33,43,0.9)' : 'rgba(255,255,255,0.9)',
+    datePillBg: dark ? 'rgba(23,33,43,0.85)' : 'rgba(53,76,66,0.60)',
     reactionBg: dark ? '#242f3d' : '#ffffff',
     reactionSelectedBg: dark ? '#2b5278' : '#e3f2fd',
     dangerText: dark ? '#ff7b7b' : '#c93b3b',

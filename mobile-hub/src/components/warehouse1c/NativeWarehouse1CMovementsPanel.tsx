@@ -96,7 +96,7 @@ export function NativeWarehouse1CMovementsPanel({
               pressed && styles.pressed,
             ]}
           >
-            <MaterialCommunityIcons name="filter-variant" size={20} color={tokens.primary} />
+            <MaterialCommunityIcons name="filter-variant" size={20} color={tokens.accentText} />
             <Text style={[styles.filterButtonText, { color: tokens.textPrimary }]}>Фильтры</Text>
             {filterCount ? (
               <View style={[styles.filterBadge, { backgroundColor: tokens.primary }]}>
@@ -198,7 +198,7 @@ export function NativeWarehouse1CMovementsPanel({
               onPress={onLoadMore}
               style={({ pressed }) => [styles.moreAction, { borderColor: tokens.selectedBorder, backgroundColor: tokens.selected }, pressed && styles.pressed]}
             >
-              {loadingMore ? <ActivityIndicator size="small" color={tokens.primary} /> : <Text style={[styles.moreText, { color: tokens.primary }]}>Показать ещё</Text>}
+              {loadingMore ? <ActivityIndicator size="small" color={tokens.accentText} /> : <Text style={[styles.moreText, { color: tokens.accentText }]}>Показать ещё</Text>}
             </Pressable>
           ) : null
         }

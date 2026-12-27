@@ -6,7 +6,7 @@ import {
   companyLeadershipRole,
   companyPersonInitials,
 } from '../../companyStructure/nativeCompanyStructureModel';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { identityColor, type FluentTokens } from '../../theme/workspaceTokens';
 
 export const NativeCompanyPersonCard = memo(function NativeCompanyPersonCard({
   person,
@@ -34,12 +34,12 @@ export const NativeCompanyPersonCard = memo(function NativeCompanyPersonCard({
       ]}
     >
       <View style={styles.heading}>
-        <View style={[styles.avatar, { backgroundColor: tokens.primary }]}>
+        <View style={[styles.avatar, { backgroundColor: identityColor(person.full_name || '') }]}>
           <Text style={styles.initials}>{companyPersonInitials(person.full_name)}</Text>
         </View>
         <View style={styles.body}>
           {role !== 'staff' ? (
-            <Text style={[styles.role, { color: tokens.primary }]}>{role === 'head' ? 'Начальник подразделения' : 'Заместитель начальника'}</Text>
+            <Text style={[styles.role, { color: tokens.accentText }]}>{role === 'head' ? 'Начальник подразделения' : 'Заместитель начальника'}</Text>
           ) : null}
           <Text style={[styles.name, { color: tokens.textPrimary }]}>{person.full_name}</Text>
           {person.position ? <Text style={[styles.position, { color: tokens.textSecondary }]}>{person.position}</Text> : null}
@@ -54,14 +54,14 @@ export const NativeCompanyPersonCard = memo(function NativeCompanyPersonCard({
       </View>
       {person.work_phones.map((phone) => (
         <Pressable key={phone} onPress={() => onCall(phone)} accessibilityRole="button" accessibilityLabel={`Позвонить ${phone}`} style={styles.contact}>
-          <MaterialCommunityIcons name="phone-outline" size={18} color={tokens.primary} />
-          <Text style={[styles.contactText, { color: tokens.primary }]}>{phone}</Text>
+          <MaterialCommunityIcons name="phone-outline" size={18} color={tokens.accentText} />
+          <Text style={[styles.contactText, { color: tokens.accentText }]}>{phone}</Text>
         </Pressable>
       ))}
       {person.work_emails.map((email) => (
         <Pressable key={email} onPress={() => onEmail(email)} accessibilityRole="button" accessibilityLabel={`Написать письмо ${email}`} style={styles.contact}>
-          <MaterialCommunityIcons name="email-outline" size={18} color={tokens.primary} />
-          <Text style={[styles.contactText, { color: tokens.primary }]}>{email}</Text>
+          <MaterialCommunityIcons name="email-outline" size={18} color={tokens.accentText} />
+          <Text style={[styles.contactText, { color: tokens.accentText }]}>{email}</Text>
         </Pressable>
       ))}
     </View>
@@ -69,7 +69,7 @@ export const NativeCompanyPersonCard = memo(function NativeCompanyPersonCard({
 });
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 15, borderWidth: 1, padding: 12, marginBottom: 9 },
+  card: { borderRadius: 19, padding: 12, marginBottom: 8 },
   heading: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   avatar: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
   initials: { color: '#fff', fontSize: 13, fontWeight: '900' },

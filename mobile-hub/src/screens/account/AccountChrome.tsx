@@ -14,7 +14,8 @@ import {
 import { SafeAreaView, SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import { useBottomNavHidden } from '../../navigation/bottomNavVisibility';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { heading, raised, type FluentTokens } from '../../theme/workspaceTokens';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 
 export function AccountScreenScaffold({
@@ -26,10 +27,13 @@ export function AccountScreenScaffold({
   refreshing = false,
   onRefresh,
   scroll = true,
+  fillViewport = false,
   footer,
   includeBottomNav,
   contentUnderNav = false,
   backTestID = 'account-header-back',
+  subtitle,
+  backIcon,
 }: {
   title: string;
   onBack?: () => void;
@@ -39,12 +43,17 @@ export function AccountScreenScaffold({
   refreshing?: boolean;
   onRefresh?: () => void;
   scroll?: boolean;
+  fillViewport?: boolean;
   footer?: ReactNode;
   includeBottomNav?: boolean;
   /** Lets inner content reach the screen edge beneath the floating bar —
       the owning list must reserve the nav inset itself. */
   contentUnderNav?: boolean;
   backTestID?: string;
+  /** Optional status line under the title; other screens render unchanged. */
+  subtitle?: string;
+  /** Optional close (X) icon instead of the back arrow. */
+  backIcon?: 'close';
 }) {
   const navHidden = useBottomNavHidden();
   const navInset = useNativeBottomNavInset();
@@ -68,10 +77,13 @@ export function AccountScreenScaffold({
             style={styles.backButton}
             testID={backTestID}
           >
-            <MaterialCommunityIcons name="arrow-left" size={22} color={tokens.textPrimary} />
+            <MaterialCommunityIcons name={backIcon === 'close' ? 'close' : 'arrow-left'} size={22} color={tokens.textPrimary} />
           </Pressable>
-        ) : <View style={styles.backButton} />}
-        <Text numberOfLines={1} style={[styles.headerTitle, { color: tokens.textPrimary }]}>{title}</Text>
+        ) : <View style={{ width: 12 }} />}
+        <View style={styles.headerTitleWrap}>
+          <Text accessibilityRole="header" style={[styles.headerTitle, { color: tokens.textPrimary }]}>{title}</Text>
+          {subtitle ? <Text style={[styles.headerSubtitle, { color: tokens.textSecondary }]}>{subtitle}</Text> : null}
+        </View>
         <View style={styles.headerRight}>{rightAction}</View>
       </View>
       {scroll ? (
@@ -82,7 +94,7 @@ export function AccountScreenScaffold({
         >
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={[styles.scroll, { paddingBottom: footer ? 12 : bottomInset + 12 }]}
+            contentContainerStyle={[styles.scroll, fillViewport && { flexGrow: 1 }, { paddingBottom: footer ? 12 : bottomInset + 12 }]}
             refreshControl={onRefresh ? (
               <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={tokens.primary} />
             ) : undefined}
@@ -115,9 +127,10 @@ export function AccountSubpage({ visible, title, tokens, onClose, children, foot
   );
 }
 
-export function AccountSectionCard({ tokens, title, description, children, collapsible = false }: {
+export function AccountSectionCard({ tokens, title, icon, description, children, collapsible = false }: {
   tokens: FluentTokens;
   title?: string;
+  icon?: ComponentProps<typeof MaterialCommunityIcons>['name'];
   description?: string;
   children: ReactNode;
   collapsible?: boolean;
@@ -127,10 +140,16 @@ export function AccountSectionCard({ tokens, title, description, children, colla
     <View style={[styles.card, collapsible && !expanded ? { paddingVertical: 2 } : undefined, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
       {collapsible ? (
         <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {icon ? <IconBlock icon={icon} size={32} /> : null}
           <Text style={[styles.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{title}</Text>
           <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.iconMuted} />
         </Pressable>
-      ) : title ? <Text style={[styles.cardTitle, { color: tokens.textPrimary }]}>{title}</Text> : null}
+      ) : title ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          {icon ? <IconBlock icon={icon} size={36} /> : null}
+          <Text accessibilityRole="header" style={[styles.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{title}</Text>
+        </View>
+      ) : null}
       {!collapsible || expanded ? <>
         {description ? <Text style={[styles.cardDescription, { color: tokens.textSecondary }]}>{description}</Text> : null}
         <View style={title || description ? styles.cardBody : undefined}>{children}</View>
@@ -179,7 +198,7 @@ export function AccountNavGroup({ tokens, title, children }: {
   return (
     <View style={styles.navGroup}>
       {title ? (
-        <Text accessibilityRole="header" style={[styles.navGroupTitle, { color: tokens.textSecondary }]}>{title}</Text>
+        <Text accessibilityRole="header" style={[styles.navGroupTitle, { color: tokens.textPrimary }]}>{title}</Text>
       ) : null}
       <View style={[styles.navGroupCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
         {children}
@@ -350,7 +369,7 @@ export function AccountSecondaryButton({
 export function AccountLoading({ tokens }: { tokens: FluentTokens }) {
   return (
     <View style={styles.loading}>
-      <ActivityIndicator color={tokens.primary} />
+      <ActivityIndicator color={tokens.accentText} />
     </View>
   );
 }
@@ -359,11 +378,11 @@ const styles = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1 },
   header: {
-    minHeight: 52,
+    minHeight: 56,
+    paddingVertical: 5,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 4,
-    borderBottomWidth: 1,
   },
   backButton: {
     width: 44,
@@ -371,10 +390,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  headerTitleWrap: { flex: 1, minWidth: 0 },
   headerTitle: {
-    flex: 1,
-    fontSize: 17,
-    fontWeight: '800',
+    ...heading, fontSize: 21, lineHeight: 28,
+  },
+  headerSubtitle: {
+    fontSize: 12,
+    lineHeight: 16,
   },
   headerRight: {
     minWidth: 44,
@@ -382,16 +404,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingRight: 8,
   },
-  scroll: { padding: 12, gap: 10 },
+  scroll: { padding: 14, gap: 14 },
   body: { flex: 1, padding: 12 },
   card: {
-    borderRadius: 14,
-    borderWidth: 1,
+    ...raised,
     overflow: 'hidden',
-    padding: 12,
+    padding: 14,
   },
-  cardTitle: { fontWeight: '800', fontSize: 15 },
-  cardDescription: { marginTop: 4, fontSize: 12, lineHeight: 16 },
+  cardTitle: { ...heading, fontSize: 17, lineHeight: 23 },
+  cardDescription: { marginTop: 4, fontSize: 13, lineHeight: 18 },
   cardBody: { marginTop: 10 },
   row: {
     minHeight: 48,
@@ -401,16 +422,11 @@ const styles = StyleSheet.create({
   },
   navGroup: { gap: 7 },
   navGroupTitle: {
-    paddingHorizontal: 8,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    ...heading, paddingHorizontal: 2, fontSize: 17, lineHeight: 24,
   },
-  navGroupCard: { borderRadius: 22, borderWidth: 1, overflow: 'hidden', paddingVertical: 5 },
+  navGroupCard: { ...raised, overflow: 'hidden', paddingVertical: 4 },
   navRow: {
-    minHeight: 56,
+    minHeight: 64,
     paddingHorizontal: 14,
     paddingVertical: 7,
     flexDirection: 'row',
@@ -418,17 +434,18 @@ const styles = StyleSheet.create({
     gap: 13,
   },
   navRowIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  navRowLabel: { fontSize: 16, lineHeight: 21, fontWeight: '700' },
+  navRowLabel: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '700' },
   rowText: { flex: 1, minWidth: 0 },
   rowLabel: { fontWeight: '700', fontSize: 15 },
-  rowSub: { marginTop: 2, fontSize: 12 },
-  field: { marginBottom: 10 },
-  fieldLabel: { fontSize: 12, fontWeight: '600' },
-  fieldValue: { marginTop: 2, fontSize: 15, fontWeight: '700' },
+  rowSub: { marginTop: 2, fontSize: 13, lineHeight: 18 },
+  field: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 12, rowGap: 3, paddingVertical: 7 },
+  fieldLabel: { flexGrow: 1, flexBasis: 92, fontSize: 13, fontWeight: '500' },
+  fieldValue: { flexGrow: 2, flexBasis: 130, textAlign: 'right', fontSize: 14, fontWeight: '700' },
   status: { fontSize: 13, fontWeight: '600' },
   button: {
     minHeight: 44,
-    borderRadius: 12,
+    borderRadius: 15,
+    paddingVertical: 10,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 14,

@@ -36,6 +36,10 @@ export function ChatReactionButton({ children, onPress, onLongPress, label, styl
       accessibilityState={{ selected, disabled }}
       accessibilityValue={count != null ? { text: `Реакций: ${count}` } : undefined}
       accessibilityHint={onLongPress ? 'Удерживайте, чтобы увидеть участников' : undefined}
+      accessibilityActions={onLongPress ? [{ name: 'longpress', label: 'Кто отреагировал' }] : undefined}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === 'longpress') onLongPress?.();
+      }}
       style={[{ minWidth: 44, minHeight: 44, justifyContent: 'center', alignItems: 'center' }, { transform: [{ scale }] }]}
     >
       <View style={style}>{children}</View>

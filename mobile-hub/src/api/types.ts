@@ -82,6 +82,8 @@ export type ChatAiBot = {
 
 export type ChatConversationSummary = {
   id: string;
+  task_id?: string | null;
+  task_missing?: boolean;
   kind?: ChatConversationKind;
   title?: string | null;
   peer_user_id?: number | null;

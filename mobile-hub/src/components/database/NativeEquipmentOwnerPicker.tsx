@@ -113,10 +113,10 @@ export function NativeEquipmentOwnerPicker({
               onPress={() => onManual?.(trimmed)}
               style={({ pressed }) => [styles.option, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid }, pressed && styles.pressed]}
             >
-              <Text style={[styles.optionText, { color: tokens.primary }]}>Указать вручную: «{trimmed}»</Text>
+              <Text style={[styles.optionText, { color: tokens.accentText }]}>Указать вручную: «{trimmed}»</Text>
             </Pressable>
           ) : null}
-          {loading ? <ActivityIndicator style={styles.loading} color={tokens.primary} /> : (
+          {loading ? <ActivityIndicator style={styles.loading} color={tokens.accentText} /> : (
             <FlatList
               style={styles.list}
               data={options}
@@ -144,7 +144,7 @@ export function NativeEquipmentOwnerPicker({
                       <Text style={[styles.optionText, { color: tokens.textPrimary }]}>{item.name}</Text>
                       {item.department ? <Text style={[styles.optionMeta, { color: tokens.textSecondary }]}>{item.department}</Text> : null}
                     </View>
-                    {selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.primary} /> : null}
+                    {selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.accentText} /> : null}
                   </Pressable>
                 );
               }}

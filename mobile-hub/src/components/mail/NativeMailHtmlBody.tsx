@@ -47,6 +47,7 @@ export function NativeMailHtmlBody({
   attachments,
   compact,
   flat = false,
+  readerTextMode,
   tokens,
 }: {
   bodyHtml: string;
@@ -54,20 +55,23 @@ export function NativeMailHtmlBody({
   attachments?: MailAttachment[];
   compact?: boolean;
   flat?: boolean;
+  readerTextMode?: boolean;
   tokens: FluentTokens;
 }) {
   const { height: windowHeight, fontScale } = useWindowDimensions();
   const textZoom = Math.round((Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1) * 100);
-  const [textOnly, setTextOnly] = useState(false);
+  const [localTextMode, setTextOnly] = useState(false);
+  const textOnly = readerTextMode ?? localTextMode;
   const [renderFailed, setRenderFailed] = useState(false);
   const [allowExternalImages, setAllowExternalImages] = useState(false);
   const [contentHeight, setContentHeight] = useState(compact ? 260 : 420);
   const [longContent, setLongContent] = useState(false);
-  const [measured, setMeasured] = useState(false);
+  const [measuredDocument, setMeasuredDocument] = useState<string | null>(null);
   const prepared = useMemo(() => prepareNativeMailHtml(bodyHtml, attachments, {
     allowExternalImages,
-    dark: tokens.pageBg === '#0f1115',
-  }), [allowExternalImages, attachments, bodyHtml, tokens.pageBg]);
+    dark: tokens.scheme === 'dark',
+  }), [allowExternalImages, attachments, bodyHtml, tokens.scheme]);
+  const surface = flat ? tokens.pageBg : tokens.panelSolid;
   const webFallback = useMemo(
     () => String(plainText || '').trim() || htmlToReadableText(bodyHtml) || 'В письме нет содержимого.',
     [bodyHtml, plainText],
@@ -76,8 +80,7 @@ export function NativeMailHtmlBody({
   useEffect(() => {
     setContentHeight(compact ? 260 : 420);
     setLongContent(false);
-    setMeasured(false);
-  }, [bodyHtml, compact]);
+  }, [prepared.document, compact]);
 
   useEffect(() => {
     setRenderFailed(false);
@@ -110,14 +113,14 @@ export function NativeMailHtmlBody({
 
   return (
     <View style={styles.container}>
-      {Platform.OS !== 'web' ? <View>
+      {Platform.OS !== 'web' && (readerTextMode === undefined || renderFailed) ? <View>
         {renderFailed ? <Text accessibilityRole="alert" style={{ color: tokens.textSecondary }}>Не удалось показать оформление. Текст письма доступен ниже.</Text> : null}
         <Pressable accessibilityRole="button" accessibilityLabel={textOnly || renderFailed ? 'Показать оформление письма' : 'Читать письмо как текст'}
           onPress={() => { setTextOnly(!(textOnly || renderFailed)); setRenderFailed(false); }} style={styles.privacyAction}>
-          <Text style={{ color: tokens.primary }}>{textOnly || renderFailed ? 'Показать оформление' : 'Читать как текст'}</Text>
+          <Text style={{ color: tokens.accentText }}>{textOnly || renderFailed ? 'Показать оформление' : 'Читать как текст'}</Text>
         </Pressable>
       </View> : null}
-      {prepared.hasBlockedExternalImages || allowExternalImages ? (
+      {!textOnly && !renderFailed && (prepared.hasBlockedExternalImages || allowExternalImages) ? (
         <View style={[styles.privacyBar, { backgroundColor: tokens.panelInset }]}>
           <Text style={[styles.privacyText, { color: tokens.textSecondary }]}>
             {allowExternalImages
@@ -131,7 +134,7 @@ export function NativeMailHtmlBody({
             onPress={() => setAllowExternalImages((current) => !current)}
             style={styles.privacyAction}
           >
-            <Text style={[styles.privacyActionText, { color: tokens.primary }]}>
+            <Text style={[styles.privacyActionText, { color: tokens.accentText }]}>
               {allowExternalImages ? 'Скрыть' : 'Показать'}
             </Text>
           </Pressable>
@@ -145,7 +148,10 @@ export function NativeMailHtmlBody({
         { borderColor: tokens.borderSoft, backgroundColor: flat ? tokens.pageBg : tokens.panelSolid },
       ]}>
         <WebView
+          key={tokens.scheme}
           testID="native-mail-html-body"
+          containerStyle={{ backgroundColor: surface }}
+          onLoadStart={() => setMeasuredDocument(null)}
           source={{ html: prepared.document, baseUrl: 'about:blank' }}
           originWhitelist={['about:blank', 'data:text/html*', 'http://*', 'https://*', 'mailto:*', 'tel:*']}
           onShouldStartLoadWithRequest={(request) => handleNavigation(request.url)}
@@ -158,7 +164,7 @@ export function NativeMailHtmlBody({
               const payload = JSON.parse(String(event.nativeEvent.data || '')) as { type?: string; height?: number; url?: string };
               const nextHeight = Number(payload.height || 0);
               if (payload.type === 'mail-height' && Number.isFinite(nextHeight) && nextHeight > 0) {
-                setMeasured(true);
+                setMeasuredDocument(prepared.document);
                 if (nextHeight > 20_000) {
                   setLongContent(true);
                   setContentHeight(longContentHeight);
@@ -187,8 +193,8 @@ export function NativeMailHtmlBody({
           accessibilityLabel={String(plainText || '').trim() || 'Содержимое HTML-письма'}
           style={{
             height: longContent ? longContentHeight : contentHeight,
-            opacity: measured ? 1 : 0,
-            backgroundColor: flat ? tokens.pageBg : tokens.panelSolid,
+            opacity: measuredDocument === prepared.document ? 1 : 0,
+            backgroundColor: surface,
           }}
         />
       </View>}

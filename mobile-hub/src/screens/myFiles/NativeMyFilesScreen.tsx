@@ -26,6 +26,7 @@ import {
   getMyFilePreview,
   getMyFilesQuota,
   listMyFileFolders,
+  listMyFileLibraries,
   listMyFiles,
   listMyFilesTrash,
   purgeMyFile,
@@ -38,6 +39,7 @@ import {
   updateMyFileFolder,
   updateMyFilesRetention,
   type MyFileFolder,
+  type MyFileLibrary,
   type MyFileRecord,
   type MyFilesQuota,
 } from '../../api/myFilesApi';
@@ -69,6 +71,7 @@ import {
   type MyFilesSheetAction,
 } from '../../components/myFiles/NativeMyFilesSheets';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
+import { FolderTransition } from '../../components/ui/FolderTransition';
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import { sanitizeNativeFileName } from '../../files/filePolicy';
 import {
@@ -111,7 +114,8 @@ import {
 } from '../../myFiles/nativeMyFilesSnapshot';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { shareNativeText } from '../../share/nativeOutgoingShare';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { IconBlock, ProgressTrack } from '../../components/ui/WorkspaceVisuals';
+import { identityColor, raised, useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import { AccountScreenScaffold, AccountSectionCard, AccountSubpage } from '../account/AccountChrome';
@@ -160,17 +164,80 @@ const VIEW_ICONS: Record<MyFilesViewMode, ComponentProps<typeof MaterialCommunit
 export function NativeMyFilesScreen() {
   const { user, hasPermission } = useAuth();
   const scope = ['my_files.read', 'my_files.write', 'my_files.share'].map(permission => hasPermission(permission)).join('|');
-  return <NativeMyFilesContent key={`${user?.id || 0}|${scope}`} />;
+  return <DriveSpace key={`${user?.id || 0}|${scope}`} />;
 }
 
-function NativeMyFilesContent() {
+function DriveSpace() {
+  const [libraryId, setLibraryId] = useState<string>();
+  return <NativeMyFilesContent key={libraryId ? `shared:${libraryId}` : 'personal'} libraryId={libraryId} onSwitch={setLibraryId} />;
+}
+
+const roleLabel = (role: string) => {
+  switch (role) {
+    case 'manage': return 'Управление';
+    case 'edit': return 'Правка';
+    case 'content': return 'Редактор содержимого';
+    case 'comment': return 'Комментарии';
+    default: return 'Просмотр';
+  }
+};
+
+function SharedFolders({ onClose, onSelect }: { onClose: () => void; onSelect: (id: string) => void }) {
+  const { offlineMode } = useAuth();
+  const { preferences } = usePreferences();
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
+  const [rows, setRows] = useState<MyFileLibrary[]>();
+  const [filter, setFilter] = useState('');
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (offlineMode) return;
+    const controller = new AbortController();
+    setRows(undefined);
+    setError('');
+    void listMyFileLibraries(controller.signal).then(items => {
+      if (!controller.signal.aborted) setRows(items);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(formatApiError(cause, 'Не удалось загрузить общие папки.'));
+    });
+    return () => controller.abort();
+  }, [attempt, offlineMode]);
+  const matches = rows?.filter(row => row.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  return <AccountSubpage visible title="Общие папки" tokens={tokens} onClose={onClose}>
+    {!offlineMode && rows?.length ? (
+      <TextInput accessibilityLabel="Поиск общих папок" placeholder="Найти общую папку" placeholderTextColor={tokens.textSecondary}
+        value={filter} onChangeText={setFilter} style={{ color: tokens.textPrimary, backgroundColor: tokens.panelSolid, borderRadius: 16, minHeight: 48, paddingHorizontal: 14 }} />
+    ) : null}
+    {offlineMode ? <Text style={{ color: tokens.warning }}>Для доступа к общим папкам нужна сеть.</Text>
+      : error ? <><Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text>
+        <Pressable accessibilityRole="button" style={styles.viewPickerTrigger} onPress={() => setAttempt(value => value + 1)}>
+          <Text style={{ color: tokens.accentText }}>Повторить</Text>
+        </Pressable></>
+      : !rows ? <ActivityIndicator color={tokens.accentText} />
+      : !rows.length ? <Text style={{ color: tokens.textSecondary }}>Вам пока не предоставили доступ к общим папкам.</Text>
+      : !matches?.length ? <Text style={{ color: tokens.textSecondary }}>Таких папок нет</Text>
+      : matches.map(row => <Pressable key={row.id} testID={`native-library-${row.id}`} accessibilityRole="button"
+          onPress={() => onSelect(row.id)} style={[styles.libraryRow, { backgroundColor: tokens.panelSolid }]}>
+          <IconBlock icon="folder-account-outline" color={identityColor(row.name)} />
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.sectionTitle, { color: tokens.textPrimary }]}>{row.name}</Text>
+            <Text style={{ color: tokens.textSecondary }}>{roleLabel(row.my_role)}</Text>
+          </View>
+          <MaterialCommunityIcons name="chevron-right" size={22} color={tokens.iconMuted} />
+        </Pressable>)}
+  </AccountSubpage>;
+}
+
+function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onSwitch: (id?: string) => void }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('my_files.read');
-  const canWrite = hasPermission('my_files.write');
-  const canShare = hasPermission('my_files.share');
+  const [library, setLibrary] = useState<MyFileLibrary>();
+  const [librariesOpen, setLibrariesOpen] = useState(false);
+  const canWrite = hasPermission('my_files.write') && (!libraryId || library?.my_role === 'edit' || library?.my_role === 'manage');
+  const canShare = hasPermission('my_files.share') && !libraryId;
   const userId = Number(user?.id || 0);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [viewPickerOpen, setViewPickerOpen] = useState(false);
@@ -221,6 +288,12 @@ function NativeMyFilesContent() {
   const offlineModeRef = useRef(offlineMode);
   offlineModeRef.current = offlineMode;
 
+  useLayoutEffect(() => {
+    setItems([]); setFolders([]); setCurrentFolder(null);
+    setLoading(true);
+    loadedScopeRef.current = '';
+  }, [currentFolderId, view]);
+
   const searchParams = useLocalSearchParams<{ expiring?: string | string[] }>();
   const expiringParam = Array.isArray(searchParams.expiring) ? searchParams.expiring[0] : searchParams.expiring;
   useEffect(() => {
@@ -230,7 +303,7 @@ function NativeMyFilesContent() {
   }, [expiringParam]);
   // The filter is meaningless for trash rows (already deleted) and the
   // offline view (local copies) — it simply does not apply there.
-  const expiringActive = expiringOnly && (view === 'files' || view === 'recent' || view === 'favorites');
+  const expiringActive = !libraryId && expiringOnly && (view === 'files' || view === 'recent' || view === 'favorites');
 
   useEffect(() => {
     mountedRef.current = true;
@@ -280,8 +353,8 @@ function NativeMyFilesContent() {
         loadedScopeRef.current = '';
         setItems([]); setFolders([]); setBreadcrumbs([]); setCurrentFolder(null);
       }
-      const cacheable = view === 'files' && !currentFolderId;
-      if (userId && !cached) {
+      const cacheable = !libraryId && view === 'files' && !currentFolderId;
+      if (!libraryId && userId && !cached) {
         const snapshot = await readNativeCollectionSnapshot<NativeMyFilesInboxSnapshot>('my-files-lists', userId, signature)
           || (cacheable ? await readNativeSnapshot<NativeMyFilesInboxSnapshot>('my-files-inbox', userId) : null);
         if (!current()) return;
@@ -297,11 +370,22 @@ function NativeMyFilesContent() {
           setLoading(false);
         }
       }
+      if (libraryId && offlineMode) throw new Error('Для доступа к общим папкам нужна сеть.');
       if (offlineMode) {
         setListUnavailable(!cached);
         if (!cached && !silent) setError('Нет подключения и сохранённого списка файлов.');
         setLoading(false);
         setRefreshing(false);
+        return;
+      }
+      if (libraryId) {
+        const page = await listMyFiles({ libraryId, folderId: currentFolderId, signal: controller.signal });
+        if (!current()) return;
+        if (page.library?.id !== libraryId) throw new Error('Общая папка недоступна.');
+        loadedScopeRef.current = signature;
+        setLibrary(page.library);
+        setItems(page.items); setFolders(page.folders); setBreadcrumbs(page.breadcrumbs); setCurrentFolder(page.folder);
+        setListUnavailable(false); setError('');
         return;
       }
       const listPromise = view === 'trash'
@@ -336,6 +420,8 @@ function NativeMyFilesContent() {
       if (userId && filesResult.status === 'fulfilled') {
         void writeNativeCollectionSnapshot<NativeMyFilesInboxSnapshot>('my-files-lists', userId, signature, {
           ...filesResult.value,
+          items: filesResult.value.items.filter(item => !item.library_id),
+          folders: filesResult.value.folders.filter(folder => !folder.library_id),
           quota: quotaResult.status === 'fulfilled' ? quotaResult.value : null,
         });
       }
@@ -350,6 +436,12 @@ function NativeMyFilesContent() {
       setRefreshing(false);
     } catch (cause) {
       if (current()) {
+        if (libraryId) {
+          setLibrary(undefined);
+          setItems([]); setFolders([]); setBreadcrumbs([]); setCurrentFolder(null);
+          setPreview(null); setFileActionsTarget(null); setFolderActionsTarget(null);
+          setPrompt(null); setUploadOpen(false);
+        }
         setListUnavailable(true);
         setError(formatApiError(cause, 'Не удалось обновить список файлов.'));
       }
@@ -359,17 +451,17 @@ function NativeMyFilesContent() {
         if (current()) { setLoading(false); setRefreshing(false); }
       }
     }
-  }, [canRead, currentFolderId, expiringActive, offlineMode, userId, view]);
+  }, [canRead, currentFolderId, expiringActive, libraryId, offlineMode, userId, view]);
 
   const loadAllFolders = useCallback(async () => {
-    if (!canRead || offlineMode) return;
+    if (!canRead || offlineMode || libraryId) return;
     try {
       const next = await listMyFileFolders();
       if (mountedRef.current) setAllFolders(next);
     } catch {
       // The move picker tolerates an empty list; the error surfaces on retry.
     }
-  }, [canRead, offlineMode]);
+  }, [canRead, libraryId, offlineMode]);
 
   useFocusEffect(useCallback(() => {
     focusedRef.current = true;
@@ -427,20 +519,28 @@ function NativeMyFilesContent() {
   }, []);
 
   const openFolder = useCallback((folder: MyFileFolder) => {
+    if (folder.library_id && folder.library_id !== libraryId) {
+      onSwitch(folder.library_id);
+      return;
+    }
     setFileQuery('');
     if (view !== 'files') setView('files');
     setCurrentFolderId(folder.id);
-  }, [view]);
+  }, [libraryId, onSwitch, view]);
 
   const navigateToFolder = useCallback((folderId: string | null) => {
     setFileQuery('');
     setCurrentFolderId(folderId);
   }, []);
 
+  const goUp = () => {
+    if (currentFolderId) navigateToFolder(breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null);
+    else onSwitch();
+  };
   useAndroidBackHandler(() => {
-    if (view === 'files' && currentFolderId) {
-      const parent = breadcrumbs.length >= 2 ? breadcrumbs[breadcrumbs.length - 2].id : null;
-      navigateToFolder(parent);
+    if (librariesOpen) { setLibrariesOpen(false); return true; }
+    if (view === 'files' && (currentFolderId || libraryId)) {
+      goUp();
       return true;
     }
     return false;
@@ -547,6 +647,7 @@ function NativeMyFilesContent() {
         const run = previous.then(() => uploadNativeMyFile(file, selectedRetention, {
           signal: controller.signal,
           folderId: uploadFolderId,
+          libraryId,
           onProgress: ({ loaded }) => {
             inflightBytes.set(index, Math.max(0, Number(loaded) || 0));
             reportProgress();
@@ -629,7 +730,7 @@ function NativeMyFilesContent() {
         }
       }
     }
-  }, [canWrite, loadData, offlineMode, packingFolder, pendingFiles, pickingFiles, quota, retentionDays, uploadFolderId, uploadState]);
+  }, [canWrite, libraryId, loadData, offlineMode, packingFolder, pendingFiles, pickingFiles, quota, retentionDays, uploadFolderId, uploadState]);
 
   const runFileAction = useCallback(async (
     item: MyFileRecord,
@@ -637,7 +738,7 @@ function NativeMyFilesContent() {
     operation: () => Promise<void>,
     options: { allowOffline?: boolean } = {},
   ) => {
-    if (!mountedRef.current || busyFile || (offlineMode && !options.allowOffline) || fileActionLockRef.current) return;
+    if (!mountedRef.current || busyFile || (offlineMode && (!options.allowOffline || item.library_id)) || fileActionLockRef.current) return;
     fileActionLockRef.current = true;
     setBusyFile({ id: item.id, action });
     setError('');
@@ -694,7 +795,7 @@ function NativeMyFilesContent() {
         if (mountedRef.current) setPreview({ kind: 'text', fileName: myFileName(item), text });
         return;
       }
-      const offlineFile = userId ? await getNativeMyFilesOfflineFile(userId, item) : null;
+      const offlineFile = userId && !item.library_id ? await getNativeMyFilesOfflineFile(userId, item) : null;
       if (!mountedRef.current) return;
       const mimeType = myFileMimeType(item).split(';', 1)[0].trim().toLowerCase();
       if (offlineFile && previewKind === 'image' && mimeType.startsWith('image/')) {
@@ -705,7 +806,7 @@ function NativeMyFilesContent() {
         await openNativeFile(offlineFile, mimeType);
         return;
       }
-      const cached = userId
+      const cached = userId && !item.library_id
         ? await readNativeEntitySnapshot<NativeMyFileDetailSnapshot>('my-file-details', userId, item.id)
         : null;
       if (!mountedRef.current) return;
@@ -713,7 +814,7 @@ function NativeMyFilesContent() {
       if (!offlineMode) {
         metadata = await getMyFilePreview(item.id);
         if (!mountedRef.current) return;
-        if (userId) {
+        if (userId && !item.library_id) {
           void writeNativeEntitySnapshot<NativeMyFileDetailSnapshot>('my-file-details', userId, item.id, {
             preview: metadata,
           });
@@ -1135,7 +1236,7 @@ function NativeMyFilesContent() {
     void (async () => {
       try {
         if (active.kind === 'create-folder') {
-          const created = await createMyFileFolder({ name: value, parentId: currentFolderId });
+          const created = await createMyFileFolder({ name: value, parentId: currentFolderId, libraryId });
           if (!mountedRef.current) return;
           setFolders((current) => [...current, created].sort((a, b) => a.name.localeCompare(b.name, 'ru')));
           setAllFolders((current) => [...current, created]);
@@ -1161,7 +1262,7 @@ function NativeMyFilesContent() {
         }
       }
     })();
-  }, [currentFolderId, loadAllFolders, loadData, prompt]);
+  }, [currentFolderId, libraryId, loadAllFolders, loadData, prompt]);
 
   const openMoveSheet = useCallback((item: MyFileRecord) => {
     if (!allFolders.length) void loadAllFolders();
@@ -1221,7 +1322,7 @@ function NativeMyFilesContent() {
     const ready = item.status === 'ready' && item.security_scan_status !== 'blocked';
     const offline = offlineFileIds.has(item.id);
     const actions: MyFilesSheetAction[] = [];
-    if (ready && !offline && view !== 'offline') {
+    if (ready && !offline && view !== 'offline' && !item.library_id && !libraryId) {
       actions.push({
         key: 'save-offline',
         label: 'Сохранить офлайн',
@@ -1242,6 +1343,17 @@ function NativeMyFilesContent() {
       });
     }
     if (view === 'offline') return actions;
+    if (libraryId || item.library_id) {
+      if (ready) actions.push({
+        key: 'open', label: 'Открыть', icon: 'open-in-new', disabled: offlineMode,
+        onPress: () => { setFileActionsTarget(null); openFile(item); },
+      });
+      if (libraryId && canWrite) actions.push({
+        key: 'rename', label: 'Переименовать', icon: 'pencil-outline', disabled: offlineMode,
+        onPress: () => { setFileActionsTarget(null); setPrompt({ kind: 'rename-file', file: item }); },
+      });
+      return actions;
+    }
     if (ready && canShare) {
       actions.push({
         key: 'share-link',
@@ -1321,7 +1433,7 @@ function NativeMyFilesContent() {
   }, [
     canShare, canWrite, confirmDelete, confirmRevoke, confirmRotate, fileActionsTarget,
     offlineFileIds, offlineMode, openMoveSheet, removeOffline, restoreFile, confirmPurgeFile,
-    saveOffline, shareLink, toggleFileFavorite, view,
+    saveOffline, shareLink, toggleFileFavorite, view, libraryId, openFile,
   ]);
 
   const folderActions = useMemo((): MyFilesSheetAction[] => {
@@ -1355,6 +1467,13 @@ function NativeMyFilesContent() {
         onPress: () => { setFolderActionsTarget(null); openFolder(folder); },
       },
     ];
+    if (libraryId || folder.library_id) {
+      if (libraryId && canWrite) actions.push({
+        key: 'rename', label: 'Переименовать', icon: 'pencil-outline', disabled: offlineMode,
+        onPress: () => { setFolderActionsTarget(null); setPrompt({ kind: 'rename-folder', folder }); },
+      });
+      return actions;
+    }
     if (canShare) {
       actions.push({
         key: 'share-link',
@@ -1422,7 +1541,7 @@ function NativeMyFilesContent() {
   }, [
     canShare, canWrite, confirmDeleteFolder, confirmFolderRevoke, confirmFolderRotate,
     confirmPurgeFolder, deliverFolderShareLink, downloadFolderArchive, folderActionsTarget,
-    offlineMode, openFolder, restoreFolder, runFolderAction, toggleFolderFavorite, view,
+    offlineMode, openFolder, restoreFolder, runFolderAction, toggleFolderFavorite, view, libraryId,
   ]);
 
   const refreshFiles = useCallback(() => {
@@ -1431,20 +1550,21 @@ function NativeMyFilesContent() {
 
   const normalizedQuery = fileQuery.trim().toLocaleLowerCase('ru-RU');
   const filteredFolders = useMemo(() => {
-    if (!normalizedQuery) return folders;
-    return folders.filter((folder) => folder.name.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
-  }, [folders, normalizedQuery]);
+    const visible = offlineMode ? folders.filter(folder => !folder.library_id) : folders;
+    if (!normalizedQuery) return visible;
+    return visible.filter((folder) => folder.name.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
+  }, [folders, normalizedQuery, offlineMode]);
   const filteredFiles = useMemo(() => {
     // Страховка от устаревшего backend, который игнорирует expiring=1:
     // фильтруем и на клиенте — для актуального сервера это no-op.
-    let rows = items;
+    let rows = offlineMode ? items.filter(item => !item.library_id) : items;
     if (expiringActive) {
       const now = Date.now();
       rows = rows.filter((item) => isMyFileExpiringSoon(item, now));
     }
     if (!normalizedQuery) return rows;
     return rows.filter((item) => `${item.original_file_name}\n${item.download_file_name}`.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
-  }, [expiringActive, items, normalizedQuery]);
+  }, [expiringActive, items, normalizedQuery, offlineMode]);
 
   const listRows = useMemo<ListRow[]>(() => [
     ...filteredFolders.map((folder): ListRow => ({ kind: 'folder', folder })),
@@ -1504,20 +1624,26 @@ function NativeMyFilesContent() {
 
   return (
     <AccountScreenScaffold
-      title="Мои файлы"
+      title={libraryId ? library?.name || 'Общая папка' : 'Мой диск'}
+      onBack={libraryId || currentFolderId ? goUp : undefined}
       tokens={tokens}
       scroll={false}
       contentUnderNav
     >
       <NativeMyFilePreviewModal preview={preview} tokens={tokens} onClose={() => setPreview(null)} />
-      {offlineMode ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Автономный режим: показан сохранённый список. Файлы со статусом «Офлайн» можно открыть и отправить без сети.</Text> : null}
+      {librariesOpen ? <SharedFolders onClose={() => setLibrariesOpen(false)} onSelect={id => { setLibrariesOpen(false); onSwitch(id); }} /> : null}
+      {offlineMode && !libraryId ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Автономный режим: показан сохранённый список. Файлы со статусом «Офлайн» можно открыть и отправить без сети.</Text> : null}
       {error && !uploadOpen ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {notice && !uploadOpen ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: tokens.success }]}>{notice}</Text> : null}
 
-      <View style={styles.headerActions}>
-        <Text numberOfLines={2} style={[styles.quotaText, { color: quotaPercent >= 90 ? tokens.warning : tokens.textSecondary }]}>
-          {view === 'offline' ? `На устройстве: ${items.length} файлов` : quota ? `${formatMyFileSize(quota.used_bytes)} из ${formatMyFileSize(quota.limit_bytes)} · ${quotaPercent}%` : 'Квота временно недоступна'}
+      <View style={[styles.headerActions, { backgroundColor: tokens.panelSolid }]}>
+        <View style={{ flexGrow: 1, flexBasis: 118 }}>
+        <Text style={[styles.quotaText, { color: quotaPercent >= 90 ? tokens.warning : tokens.textPrimary }]}>
+          {libraryId ? library ? roleLabel(library.my_role) : 'Общая папка'
+            : view === 'offline' ? `На устройстве: ${items.length} файлов` : quota ? `${formatMyFileSize(quota.used_bytes)} из ${formatMyFileSize(quota.limit_bytes)} · ${quotaPercent}%` : 'Квота временно недоступна'}
         </Text>
+        {!libraryId && view !== 'offline' && quota ? <ProgressTrack tokens={tokens} value={quotaPercent} color={quotaPercent >= 90 ? tokens.warning : tokens.accentText} /> : null}
+        </View>
         {canWrite && view === 'files' ? (
           <Pressable
             testID="native-my-files-create-folder"
@@ -1528,11 +1654,11 @@ function NativeMyFilesContent() {
             accessibilityState={{ disabled: offlineMode }}
             style={[styles.iconActionButton, { borderColor: tokens.primary, opacity: offlineMode ? 0.55 : 1 }]}
           >
-            <MaterialCommunityIcons name="folder-plus-outline" size={19} color={tokens.primary} />
+            <MaterialCommunityIcons name="folder-plus-outline" size={19} color={tokens.accentText} />
           </Pressable>
         ) : null}
         {canWrite && view !== 'trash' && view !== 'offline' ? (
-          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
+          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(libraryId ? 0 : null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
             <MaterialCommunityIcons name="cloud-upload-outline" size={18} color="#fff" />
             <Text style={styles.uploadButtonText}>{uploadState || packingFolder ? 'Загрузка…' : 'Загрузить'}</Text>
           </Pressable>
@@ -1560,11 +1686,13 @@ function NativeMyFilesContent() {
         {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
         {notice ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.success }}>{notice}</Text> : null}
         <Text style={{ color: tokens.textSecondary, marginBottom: 12 }}>
-          Выберите срок хранения перед загрузкой. При выборе «Навсегда» файлы не удаляются автоматически и занимают место в квоте; остальные сроки удаляются автоматически, максимум через 30 дней.
+          {libraryId ? `Общая папка «${library?.name}». Файлы хранятся бессрочно и доступны участникам папки.`
+            : 'Выберите срок хранения перед загрузкой. При выборе «Навсегда» файлы не удаляются автоматически и занимают место в квоте; остальные сроки удаляются автоматически, максимум через 30 дней.'}
           {currentFolder ? ` Загрузка в папку «${currentFolder.name}».` : ''}
         </Text>
       {canWrite ? (
         <View style={styles.uploadBlock}>
+          {!libraryId ? <>
           <Text style={[styles.sectionLabel, { color: tokens.textSecondary }]}>Срок хранения нового файла</Text>
           <NativeSegmentedControl
             options={MY_FILES_RETENTION_OPTIONS.map((days) => ({ value: String(days), label: formatMyFilesRetentionLabel(days, russianPlural) }))}
@@ -1581,6 +1709,7 @@ function NativeMyFilesContent() {
           <Text testID="native-my-files-upload-quota" style={{ color: tokens.textSecondary, marginTop: 8, fontSize: 12 }}>
             {quota ? `Свободно ${formatMyFileSize(quota.remaining_bytes)} из ${formatMyFileSize(quota.limit_bytes)}` : 'Квота временно недоступна'}
           </Text>
+          </> : null}
           {pendingFiles.length ? (
             <View testID="native-my-files-pending-list" style={styles.pendingList}>
               {pendingFiles.map((file, index) => (
@@ -1621,8 +1750,8 @@ function NativeMyFilesContent() {
               accessibilityState={{ disabled: pickerControlsDisabled, busy: pickingFiles }}
               style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: pickerControlsDisabled ? 0.55 : 1 }]}
             >
-              {pickingFiles ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="file-plus-outline" size={20} color={tokens.primary} />}
-              <Text style={[styles.folderUploadButtonText, { color: tokens.primary }]}>{pendingFiles.length ? 'Добавить файлы' : 'Выбрать файлы'}</Text>
+              {pickingFiles ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="file-plus-outline" size={20} color={tokens.accentText} />}
+              <Text style={[styles.folderUploadButtonText, { color: tokens.accentText }]}>{pendingFiles.length ? 'Добавить файлы' : 'Выбрать файлы'}</Text>
             </Pressable>
             <Pressable
               testID="native-my-files-add-folder"
@@ -1633,8 +1762,8 @@ function NativeMyFilesContent() {
               accessibilityState={{ disabled: pickerControlsDisabled, busy: packingFolder }}
               style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: pickerControlsDisabled ? 0.55 : 1 }]}
             >
-              {packingFolder ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="folder-zip-outline" size={20} color={tokens.primary} />}
-              <Text style={[styles.folderUploadButtonText, { color: tokens.primary }]}>{packingFolder ? 'Упаковка…' : 'Папка в ZIP'}</Text>
+              {packingFolder ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="folder-zip-outline" size={20} color={tokens.accentText} />}
+              <Text style={[styles.folderUploadButtonText, { color: tokens.accentText }]}>{packingFolder ? 'Упаковка…' : 'Папка в ZIP'}</Text>
             </Pressable>
           </View>
           <View style={styles.uploadActions}>
@@ -1679,8 +1808,8 @@ function NativeMyFilesContent() {
             accessibilityLabel="К корню файлов"
             style={styles.breadcrumbItem}
           >
-            <MaterialCommunityIcons name="home-outline" size={16} color={tokens.primary} />
-            <Text style={[styles.breadcrumbText, { color: tokens.primary }]}>Все файлы</Text>
+            <MaterialCommunityIcons name="home-outline" size={16} color={tokens.accentText} />
+            <Text style={[styles.breadcrumbText, { color: tokens.accentText }]}>Все файлы</Text>
           </Pressable>
           {breadcrumbs.map((crumb, index) => {
             const isLast = index === breadcrumbs.length - 1;
@@ -1706,17 +1835,17 @@ function NativeMyFilesContent() {
       <View style={styles.listHeading}>
         <Pressable
           testID="native-my-files-view-picker"
-          onPress={() => setViewPickerOpen(true)}
+          onPress={() => libraryId ? setLibrariesOpen(true) : setViewPickerOpen(true)}
           accessibilityRole="button"
-          accessibilityLabel={`Выбор раздела файлов. Текущий: ${VIEW_OPTIONS.find((option) => option.value === view)?.label}`}
+          accessibilityLabel={libraryId ? 'Выбрать общую папку' : `Выбор раздела файлов. Текущий: ${VIEW_OPTIONS.find((option) => option.value === view)?.label}`}
           accessibilityState={{ expanded: viewPickerOpen }}
           style={({ pressed }) => [styles.viewPickerTrigger, { opacity: pressed ? 0.7 : 1 }]}
         >
           <Text numberOfLines={1} style={[styles.sectionTitle, { color: tokens.textPrimary }]}>{listTitle}</Text>
-          <MaterialCommunityIcons name={viewPickerOpen ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.primary} />
+          <MaterialCommunityIcons name={viewPickerOpen ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.accentText} />
         </Pressable>
         <Pressable onPress={refreshFiles} disabled={refreshing || offlineMode} accessibilityRole="button" accessibilityLabel="Обновить список файлов" style={styles.refreshButton}>
-          {refreshing ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="refresh" size={21} color={tokens.primary} />}
+          {refreshing ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="refresh" size={21} color={tokens.accentText} />}
         </Pressable>
       </View>
 
@@ -1730,8 +1859,10 @@ function NativeMyFilesContent() {
         </Pressable> : null}
       </View>
 
-      {view === 'files' || view === 'recent' || view === 'favorites' ? (
+      {!libraryId && (view === 'files' || view === 'recent' || view === 'favorites') ? (
         <View style={styles.filterRow}>
+          <NativeFilterChip label="Общие папки" selected={false} tokens={tokens} testID="native-my-files-libraries"
+            onPress={() => setLibrariesOpen(true)} />
           <NativeFilterChip
             label="Скоро будут удалены"
             selected={expiringOnly}
@@ -1742,8 +1873,9 @@ function NativeMyFilesContent() {
         </View>
       ) : null}
 
+      <FolderTransition scope={`${view}:${currentFolderId || ''}`} pending={loading}>
       {loading && !listRows.length ? (
-        <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
+        <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View>
       ) : (
         <FlatList
           testID="native-my-files-list"
@@ -1772,6 +1904,7 @@ function NativeMyFilesContent() {
               <Text style={[styles.emptyText, { color: tokens.textSecondary }]}>
                 {listUnavailable && !listRows.length ? 'Проверьте соединение и повторите.'
                   : normalizedQuery ? 'Попробуйте другое название или очистите поиск.'
+                  : libraryId && !canWrite ? 'Здесь появятся файлы участников папки.'
                   : view === 'offline' ? 'Сохраните нужные файлы офлайн через меню файла при наличии сети.'
                   : view === 'trash' ? 'Удалённые файлы и папки появятся здесь.'
                   : view === 'favorites' ? 'Отмечайте файлы и папки звёздочкой — они соберутся здесь.'
@@ -1784,17 +1917,20 @@ function NativeMyFilesContent() {
         />
       )}
 
+      </FolderTransition>
       {viewPickerOpen ? (
         <NativeMyFilesActionSheet
           title="Раздел файлов"
-          actions={VIEW_OPTIONS.map((option) => ({
+          actions={[{ key: 'libraries', label: 'Общие папки', icon: 'folder-account-outline', onPress: () => {
+            setViewPickerOpen(false); setLibrariesOpen(true);
+          } }, ...VIEW_OPTIONS.map((option) => ({
             key: option.value,
             label: option.label,
             icon: VIEW_ICONS[option.value],
             selected: view === option.value,
             testID: `native-my-files-view-${option.value}`,
             onPress: () => selectView(option.value),
-          }))}
+          }))]}
           tokens={tokens}
           onClose={() => setViewPickerOpen(false)}
         />
@@ -1885,8 +2021,9 @@ const styles = StyleSheet.create({
   error: { marginBottom: 7, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   notice: { marginBottom: 7, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   viewPickerTrigger: { flexShrink: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  quotaText: { flex: 1, minWidth: 0, fontSize: 12, fontWeight: '700' },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  quotaText: { fontSize: 13, fontWeight: '700', lineHeight: 18 },
+  headerActions: { ...raised, padding: 11, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 10 },
+  libraryRow: { minHeight: 68, padding: 12, borderRadius: 14, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 12 },
   uploadButton: { minHeight: 44, borderRadius: 12, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   iconActionButton: { width: 44, minHeight: 44, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   emptyTrashButton: { minHeight: 44, borderRadius: 12, borderWidth: 1, paddingHorizontal: 14, marginBottom: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },

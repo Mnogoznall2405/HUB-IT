@@ -146,17 +146,19 @@ export function useInboxFolders({
     if (nextKey) changeFolder(nextKey);
   }, [activeFolderKey, changeFolder, customFolders, workspace]);
 
-  const createFolder = useCallback(async (name: string) => {
+  const createFolder = useCallback(async (name: string, onCreated?: (folder: ChatCustomFolder) => void) => {
+    const scope = foldersScopeRef.current;
     setFolderBusy(true);
     try {
-      await chatApi.createChatFolder(name);
+      const folder = await chatApi.createChatFolder(name);
       await loadFolders();
+      if (mountedRef.current && ownerRef.current === userId && foldersScopeRef.current === scope) onCreated?.(folder);
     } catch (cause) {
       showNativeToast('Не удалось создать папку', formatApiError(cause, 'Повторите попытку'));
     } finally {
       if (mountedRef.current) setFolderBusy(false);
     }
-  }, [loadFolders, mountedRef]);
+  }, [loadFolders, mountedRef, ownerRef, userId]);
 
   const renameFolder = useCallback(async (folderId: string, name: string) => {
     setFolderBusy(true);
@@ -194,9 +196,13 @@ export function useInboxFolders({
     });
   }, [activeFolderKey, changeFolder, customFolders, loadFolders, mountedRef]);
 
-  const toggleFolderMembership = useCallback(async (folderId: string, included: boolean) => {
-    const conversationId = String(assignConversation?.id || '').trim();
-    if (!conversationId) return;
+  const membershipPending = useRef(false);
+  const toggleFolderMembership = useCallback(async (folderId: string, included: boolean, targetId = assignConversation?.id) => {
+    const conversationId = String(targetId || '').trim();
+    if (!conversationId || membershipPending.current || ownerRef.current !== userId) return;
+    const scope = foldersScopeRef.current;
+    membershipPending.current = true;
+    setFolderBusy(true);
     setConversationIdsByFolder((current) => (
       toggleConversationIdInFolderMap(current, folderId, conversationId, included)
     ));
@@ -205,6 +211,7 @@ export function useInboxFolders({
       else await chatApi.removeFolderConversation(folderId, conversationId);
       await loadFolders();
     } catch (cause) {
+      if (!mountedRef.current || scope !== foldersScopeRef.current || ownerRef.current !== userId) return;
       // CHAT-INBOX-05: roll the optimistic membership edit back before the
       // resync — a failed toggle must not leave phantom membership.
       setConversationIdsByFolder((current) => (
@@ -212,8 +219,11 @@ export function useInboxFolders({
       ));
       await loadFolders();
       showNativeToast('Не удалось обновить папку', formatApiError(cause, 'Повторите попытку'));
+    } finally {
+      membershipPending.current = false;
+      if (mountedRef.current) setFolderBusy(false);
     }
-  }, [assignConversation?.id, loadFolders]);
+  }, [assignConversation?.id, loadFolders, mountedRef, ownerRef, userId]);
 
   const openFolderAssign = useCallback((item: ChatConversationSummary) => {
     if (!customFolders.length) {

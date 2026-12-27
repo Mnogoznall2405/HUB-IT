@@ -133,7 +133,7 @@ export function OfflineQueueCard({ userId, tokens, canReadChat, offline, busy, r
             onPress={onBattery}
             style={({ pressed }) => [styles.storageAction, pressed && { backgroundColor: tokens.actionHover }]}
           >
-            <MaterialCommunityIcons name="battery-outline" size={20} color={tokens.primary} />
+            <MaterialCommunityIcons name="battery-outline" size={20} color={tokens.accentText} />
             <Text style={[styles.storageLabel, { color: tokens.textPrimary }]}>Настройки батареи и фона</Text>
             <MaterialCommunityIcons name="open-in-new" size={17} color={tokens.iconMuted} />
           </Pressable>

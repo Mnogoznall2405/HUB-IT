@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { ChatMessage } from '../../api/types';
+import { ChatMessageExcerpt } from './ChatMessageExcerpt';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useChatTokens, type ChatTokens } from '../../theme/chatTokens';
 
@@ -11,6 +13,8 @@ import { useChatTokens, type ChatTokens } from '../../theme/chatTokens';
 export type ChatConfirmOptions = {
   title: string;
   message?: string;
+  excerpt?: ChatMessage;
+  own?: boolean;
   confirmText: string;
   cancelText?: string;
   destructive?: boolean;
@@ -91,8 +95,11 @@ export function ChatConfirmHost() {
           accessibilityLabel="Закрыть подтверждение"
         />
         <View style={styles.card} accessibilityViewIsModal>
-          <Text style={styles.title}>{request?.title}</Text>
-          {request?.message ? <Text style={styles.message}>{request.message}</Text> : null}
+          <ScrollView style={styles.content}>
+            <Text style={styles.title} accessibilityRole="header">{request?.title}</Text>
+            {request?.excerpt ? <View style={styles.quote}><ChatMessageExcerpt message={request.excerpt} own={request.own} /></View> : null}
+            {request?.message ? <Text style={styles.message}>{request.message}</Text> : null}
+          </ScrollView>
           <View style={styles.actions}>
             <Pressable
               onPress={() => finish(false)}
@@ -132,13 +139,16 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 420,
-    borderRadius: 14,
+    maxHeight: '100%',
+    borderRadius: 22,
     padding: 20,
     backgroundColor: chatTokens.panelBg,
   },
-  title: { fontSize: 17, fontWeight: '700', color: chatTokens.textPrimary },
+  quote: { marginTop: 10 },
+  content: { flexGrow: 0, flexShrink: 1 },
+  title: { fontSize: 19, fontWeight: '700', color: chatTokens.textPrimary },
   message: { marginTop: 8, fontSize: 14, lineHeight: 20, color: chatTokens.textSecondary },
-  actions: { marginTop: 20, flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+  actions: { marginTop: 16, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 },
   button: { minHeight: 44, minWidth: 44, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
   cancelText: { fontSize: 15, fontWeight: '600', color: chatTokens.accentText },
   confirmText: { fontSize: 15, fontWeight: '600', color: chatTokens.accentText },

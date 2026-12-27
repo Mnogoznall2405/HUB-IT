@@ -67,7 +67,7 @@ export function NativeEquipmentOptionPicker({
             autoCorrect={false}
             style={[styles.search, { color: tokens.textPrimary, backgroundColor: tokens.panelInset, borderColor: tokens.border }]}
           />
-          {loading ? <ActivityIndicator style={styles.loading} color={tokens.primary} /> : (
+          {loading ? <ActivityIndicator style={styles.loading} color={tokens.accentText} /> : (
             <FlatList
               data={filtered}
               keyExtractor={(item) => String(item.id)}
@@ -87,7 +87,7 @@ export function NativeEquipmentOptionPicker({
                     }, pressed && styles.pressed]}
                   >
                     <Text style={[styles.optionText, { color: tokens.textPrimary }]}>{item.name}</Text>
-                    {selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.primary} /> : null}
+                    {selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.accentText} /> : null}
                   </Pressable>
                 );
               }}

@@ -18,6 +18,7 @@ import {
   listChatFolders,
   markConversationRead,
   removeFolderConversation,
+  searchMessages,
   searchMessagesGlobal,
   setPinnedMessage,
   saveAttachmentToMyFiles,
@@ -57,6 +58,18 @@ const mockedClient = apiClient as unknown as {
 };
 
 describe('native Chat API contract', () => {
+  it('sends both inclusive UTC bounds of the selected local calendar day', async () => {
+    mockedClient.get.mockResolvedValueOnce({ data: { items: [] } });
+    await searchMessages('thread', '', new Date(2026, 2, 29, 13, 42));
+    expect(mockedClient.get).toHaveBeenCalledWith('/chat/conversations/thread/messages/search', {
+      params: {
+        q: '',
+        created_from: new Date(2026, 2, 29).toISOString(),
+        created_to: new Date(new Date(2026, 2, 30).getTime() - 1000).toISOString().slice(0, 19) + '.999999Z',
+      },
+    });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });

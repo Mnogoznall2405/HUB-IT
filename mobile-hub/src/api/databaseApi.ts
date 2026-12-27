@@ -1192,6 +1192,16 @@ export async function getEquipmentTransferJob(jobId: string, databaseId?: string
 
 export const UPLOADED_ACT_PARSE_TIMEOUT_MS = 180_000;
 
+export async function getTransferActReminder(reminderId: string, signal: AbortSignal) {
+  const { data } = await apiClient.get<{
+    reminder_id: string;
+    task_id: string;
+    db_id?: string | null;
+    completed_groups: Array<{ matched_doc_no?: number; matched_doc_number?: string; inv_nos: string[] }>;
+  }>(`/equipment/transfer/reminders/${encodeURIComponent(reminderId)}`, { signal });
+  return data;
+}
+
 export async function parseUploadedEquipmentAct(
   file: UploadedActFile,
   options: { manualMode?: boolean; databaseId?: string } = {},

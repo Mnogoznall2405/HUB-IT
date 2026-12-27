@@ -58,11 +58,26 @@ describe('file shares (photos and documents from other apps)', () => {
     expect(normalizeIncomingTextShare({ ...fileShare, files: [] })).toBeNull();
   });
 
-  it('bounds the number of files and cleans their names', () => {
-    const many = Array.from({ length: 25 }, (_, index) => ({ name: `a/b:${index}.txt`, mimeType: 'text/plain', size: 10 }));
+  it('keeps up to 50 files and cleans their names', () => {
+    const many = Array.from({ length: 50 }, (_, index) => ({ name: `a/b:${index}.txt`, mimeType: 'text/plain', size: 10 }));
     const normalized = normalizeIncomingTextShare({ ...fileShare, files: many });
-    expect(normalized?.files).toHaveLength(10);
+    expect(normalized?.files).toHaveLength(50);
     expect(normalized?.files?.[0].name).toBe('a_b_0.txt');
+  });
+
+  it('turns 51 files into an overflow marker instead of dropping the 51st silently', () => {
+    const many = Array.from({ length: 51 }, (_, index) => ({ name: `file-${index}.txt`, mimeType: 'text/plain', size: 10 }));
+    const normalized = normalizeIncomingTextShare({ ...fileShare, files: many });
+    expect(normalized?.tooManyFiles).toBe(true);
+    expect(normalized?.files).toBeUndefined();
+    expect(normalized?.text).toBe('');
+    expect(normalized?.subject).toBe('');
+    expect(normalized?.id).toBe(fileShare.id);
+    const flagged = normalizeIncomingTextShare({
+      id: 'share-overflow', text: '', subject: '', mimeType: 'text/plain', receivedAt: fileShare.receivedAt, tooManyFiles: true,
+    });
+    expect(flagged?.tooManyFiles).toBe(true);
+    expect(flagged?.files).toBeUndefined();
   });
 
   it('hands a chat share only to the conversation it was addressed to, once', () => {

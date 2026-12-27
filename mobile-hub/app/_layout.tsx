@@ -3,7 +3,7 @@ import '../src/notifications/notificationBackgroundTask';
 import '../src/lifecycle/mobileBackgroundSync';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
-import { Stack } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -48,6 +48,10 @@ function ThemedRoot() {
   const tokens = useFluentTokens(preferences.theme_mode);
   const dark = tokens.scheme === 'dark';
   const theme = useMemo(() => createPaperTheme(tokens.scheme), [tokens.scheme]);
+  const navigationTheme = useMemo(() => {
+    const base = dark ? DarkTheme : DefaultTheme;
+    return { ...base, colors: { ...base.colors, background: tokens.pageBg, card: tokens.panelSolid } };
+  }, [dark, tokens.pageBg, tokens.panelSolid]);
 
   return (
     <FluentThemeContext.Provider value={tokens}>
@@ -60,6 +64,7 @@ function ThemedRoot() {
           <AppLifecycle />
           <AppPrivacyShield />
           <EquipmentPhotoQueueProvider>
+            <ThemeProvider value={navigationTheme}>
             <Stack
               layout={Platform.OS !== 'android' ? undefined : ({ children, state }) => (
                 <>
@@ -91,6 +96,7 @@ function ThemedRoot() {
                 },
               })}
             />
+            </ThemeProvider>
           </EquipmentPhotoQueueProvider>
         </DiagnosticsErrorBoundary>
         </ScreenSheetHost>

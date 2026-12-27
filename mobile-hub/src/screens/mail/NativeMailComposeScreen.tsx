@@ -37,7 +37,14 @@ import { listMailboxes, type MailMailbox } from '../../api/mailMailboxesApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
-import { downloadMailAttachment, pickMailAttachments } from '../../mail/nativeMailFiles';
+import { pickNativeAttachments } from '../../files/nativeFilePicker';
+import { downloadMailAttachment, pickMailAttachments, validateMailUploadFiles } from '../../mail/nativeMailFiles';
+import {
+  checkMailAttachmentLimits,
+  DEFAULT_MAIL_LIMITS,
+  loadMailAttachmentLimits,
+  type MailAttachmentLimits,
+} from '../../mail/mailAttachmentLimits';
 import { getNativeMailAttachmentImageSource, getNativeMailAttachmentKind, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
 import type { NativeMailComposeMode } from '../../mail/nativeMailFeature';
 import { useMailContactSuggestions } from '../../mail/useMailContactSuggestions';
@@ -53,18 +60,22 @@ import {
   splitMailRecipients,
 } from '../../mail/nativeMailModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 
 const AUTOSAVE_DELAY_MS = 2_500;
 
-function requiresMailboxPassword(cause: unknown): boolean {
-  if (!axios.isAxiosError(cause) || cause.response?.status !== 409) return false;
+function mailConflictCode(cause: unknown): unknown {
+  if (!axios.isAxiosError(cause) || cause.response?.status !== 409) return undefined;
   const headers = cause.response.headers;
-  const code = typeof headers?.get === 'function'
+  return typeof headers?.get === 'function'
     ? headers.get('x-mail-error-code')
     : headers?.['x-mail-error-code'] ?? headers?.['X-Mail-Error-Code'];
+}
+
+function requiresMailboxPassword(cause: unknown): boolean {
+  const code = mailConflictCode(cause);
   return code === 'MAIL_PASSWORD_REQUIRED' || code === 'MAIL_AUTH_INVALID';
 }
 
@@ -84,6 +95,10 @@ function composeTitle(mode: NativeMailComposeMode): string {
 
 function attachmentRefs(items: MailAttachment[]): string[] {
   return items.map((item) => String(item.download_token || item.id || '').trim()).filter(Boolean);
+}
+
+function hasMissingAttachmentRefs(items: MailAttachment[]): boolean {
+  return new Set(attachmentRefs(items)).size !== items.length;
 }
 
 function createSendIdempotencyKey(): string {
@@ -125,7 +140,7 @@ function MailEditor() {
   const localSourceId = initialShareId ? `share:${initialShareId}` : sourceMessageId || initialDraftId;
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { width, fontScale } = useWindowDimensions();
   const allowed = hasPermission('mail.access');
   const currentAccessRef = useRef({ userId: user?.id, allowed, offlineMode });
@@ -153,6 +168,7 @@ function MailEditor() {
   const [files, setFiles] = useState<MailUploadFile[]>([]);
   const [retainedAttachments, setRetainedAttachments] = useState<MailAttachment[]>([]);
   const [forwardedAttachments, setForwardedAttachments] = useState<MailAttachment[]>([]);
+  const [attachmentLimits, setAttachmentLimits] = useState<MailAttachmentLimits>(DEFAULT_MAIL_LIMITS);
   const [forwardAttachmentsPruned, setForwardAttachmentsPruned] = useState(false);
   // Kept refs restored from the server draft context: they drive the payload
   // until the forward source message is fetched and the kept attachments are
@@ -533,10 +549,17 @@ function MailEditor() {
       setForwardAttachmentsPruned(true);
       void getMailMessage(forwardSourceId, String(source.mailbox_id || initialMailboxId)).then((forwardSource) => {
         if (forwardRefsSeqRef.current !== refsSeq) return;
-        setForwardedAttachments((forwardSource.attachments || []).filter((attachment) => (
+        const matched = (forwardSource.attachments || []).filter((attachment) => (
           refSet.has(String(attachment.download_token || attachment.id || '').trim())
+        ));
+        setForwardedAttachments(matched);
+        // Refs without a matching source attachment must stay in the payload:
+        // dropping them here would silently narrow the user's selection, while
+        // the server can still validate them against the original message.
+        const matchedTokens = new Set(matched.map((attachment) => (
+          String(attachment.download_token || attachment.id || '').trim()
         )));
-        setRestoredForwardRefs([]);
+        setRestoredForwardRefs([...refSet].filter((ref) => !matchedTokens.has(ref)));
       }).catch(() => undefined);
     } else {
       setRestoredForwardRefs([]);
@@ -608,7 +631,7 @@ function MailEditor() {
       forwardMessageId,
       retainExistingAttachments: attachmentRefs(retainedAttachments),
       forwardAttachmentRefs: forwardAttachmentsPruned
-        ? (forwardedAttachments.length ? attachmentRefs(forwardedAttachments) : restoredForwardRefs)
+        ? [...new Set([...attachmentRefs(forwardedAttachments), ...restoredForwardRefs])]
         : undefined,
       files: includeFiles ? files : [],
     };
@@ -634,6 +657,12 @@ function MailEditor() {
       if (snapshot) {
         setBody(snapshot.text); setBodyHtml(snapshot.html);
         savedFingerprint = JSON.stringify({ ...JSON.parse(fingerprint), body: snapshot.text, bodyHtml: snapshot.html });
+      }
+      if (forwardedAttachments.length && hasMissingAttachmentRefs(forwardedAttachments)) {
+        throw new Error('Не все вложения исходного письма доступны. Откройте письмо заново.');
+      }
+      if (retainedAttachments.length && hasMissingAttachmentRefs(retainedAttachments)) {
+        throw new Error('Не все вложения черновика доступны. Прикрепите их заново.');
       }
       let result = await saveMailDraft(payload(includeFiles, snapshot));
       if (!ownsEditor()) return false;
@@ -683,7 +712,7 @@ function MailEditor() {
       saveInFlightRef.current = false;
       if (requestId === saveRequestRef.current) setSaveMode('idle');
     }
-  }, [checkCurrentEditor, draftId, files, fingerprint, mailboxId, offlineMode, payload, retainedAttachments.length, richDraftRequiresWeb, richEditing, richReady, sendPending, saving, sendFingerprint, sending, user?.id]);
+  }, [checkCurrentEditor, draftId, files, fingerprint, forwardedAttachments, mailboxId, offlineMode, payload, retainedAttachments, richDraftRequiresWeb, richEditing, richReady, sendPending, saving, sendFingerprint, sending, user?.id]);
 
   useEffect(() => {
     if (!initialized || !hasUnsavedChanges || sending || saving || sendPending || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return;
@@ -817,19 +846,43 @@ function MailEditor() {
     return true;
   });
 
-  const pickFiles = useCallback(async () => {
+  // Server-driven attachment limits: refreshed for the signed-in user while the
+  // editor is online. Offline and account switches fall back to the shipped defaults.
+  useEffect(() => {
+    let active = true;
+    setAttachmentLimits(DEFAULT_MAIL_LIMITS);
+    if (!allowed || offlineMode) return undefined;
+    void loadMailAttachmentLimits().then((limits) => {
+      if (active) setAttachmentLimits(limits);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [allowed, offlineMode, user?.id]);
+
+  const combinedAttachmentEntries = useCallback((pickedFiles: readonly { name: string; size?: number | null }[]) => ([
+    ...retainedAttachments,
+    ...forwardedAttachments,
+    ...pickedFiles,
+  ]), [forwardedAttachments, retainedAttachments]);
+
+  const pickFiles = useCallback(async (source?: 'gallery' | 'camera') => {
     if (offlineMode || sending || saving || !checkCurrentEditor()) return;
     const session = localSessionRef.current;
     const ownsEditor = () => mountedRef.current && currentAccessRef.current.userId === user?.id
       && currentAccessRef.current.allowed && localSessionRef.current === session;
     setError('');
     try {
-      const picked = await pickMailAttachments(files);
-      if (ownsEditor()) setFiles(picked);
+      const picked = source
+        ? validateMailUploadFiles([...files, ...await pickNativeAttachments(source)], attachmentLimits)
+        : await pickMailAttachments(files, attachmentLimits);
+      if (!ownsEditor()) return;
+      // The picker validates its own batch; the letter as a whole also counts
+      // the retained and forwarded attachments the server will merge at send time.
+      checkMailAttachmentLimits(combinedAttachmentEntries(picked), attachmentLimits);
+      setFiles(picked);
     } catch (cause) {
       if (ownsEditor()) setError(formatApiError(cause, 'Не удалось добавить вложения.'));
     }
-  }, [checkCurrentEditor, files, offlineMode, saving, sending, user?.id]);
+  }, [attachmentLimits, checkCurrentEditor, combinedAttachmentEntries, files, offlineMode, saving, sending, user?.id]);
 
   const send = useCallback(async () => {
     if (loading || saving || sending || offlineMode || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady)) return;
@@ -842,6 +895,15 @@ function MailEditor() {
     const invalid = invalidMailRecipients(allRecipients);
     if (invalid.length) {
       setError(`Проверьте адреса: ${invalid.join(', ')}`);
+      return;
+    }
+    try {
+      // The server merges picked files with retained/forwarded attachments at
+      // send time, so the combined set must fit the count/size budget before
+      // the idempotency prepare starts any irreversible work.
+      checkMailAttachmentLimits(combinedAttachmentEntries(files), attachmentLimits);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Вложения превышают допустимые ограничения.');
       return;
     }
     const confirmSubjectAndSend = () => {
@@ -863,7 +925,7 @@ function MailEditor() {
       return;
     }
     confirmSubjectAndSend();
-  }, [bcc, body, bodyHtml, cc, files.length, forwardedAttachments.length, loading, offlineMode, retainedAttachments, richDraftRequiresWeb, richEditing, richReady, saving, sending, subject, to]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [attachmentLimits, bcc, body, bodyHtml, cc, combinedAttachmentEntries, files, files.length, forwardedAttachments.length, loading, offlineMode, retainedAttachments, richDraftRequiresWeb, richEditing, richReady, saving, sending, subject, to]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const performSend = useCallback(async (retryApproved = false): Promise<void> => {
     if (!checkCurrentEditor() || (richDraftRequiresWeb && !richEditing) || (richEditing && !richReady) || sendInFlightRef.current || saveInFlightRef.current) return;
@@ -880,6 +942,22 @@ function MailEditor() {
       if (!ownsEditor()) return;
       if (snapshot) { setBody(snapshot.text); setBodyHtml(snapshot.html); }
       if (!localSession) throw new Error('Локальный черновик недоступен. Отправка приостановлена для сохранности письма.');
+      // On send the visible forward list is sent as an exact allowlist so the
+      // server validates it against the source message instead of silently
+      // forwarding whatever still happens to be there. A selected file without
+      // a usable token must block before the pending send is even prepared.
+      if (forwardMessageId && forwardedAttachments.length && hasMissingAttachmentRefs(forwardedAttachments)) {
+        if (ownsEditor()) setError('Не все вложения исходного письма доступны. Откройте письмо заново.');
+        return;
+      }
+      if (retainedAttachments.length && hasMissingAttachmentRefs(retainedAttachments)) {
+        if (ownsEditor()) setError('Не все вложения черновика доступны. Прикрепите их заново.');
+        return;
+      }
+      let exactForwardRefs: string[] | undefined;
+      if (forwardMessageId && !forwardAttachmentsPruned && forwardedAttachments.length) {
+        exactForwardRefs = attachmentRefs(forwardedAttachments);
+      }
       const preparedOrError = await localSession.prepareSend({ ...localState, ...(snapshot ? { body: snapshot.text, bodyHtml: snapshot.html } : {}) }, createSendIdempotencyKey).then(
         (value) => ({ ok: true as const, value }),
         (cause: unknown) => ({ ok: false as const, cause }),
@@ -916,14 +994,34 @@ function MailEditor() {
       }
       const sendKey = prepared.sendAttempt!.key;
       sendAttemptRef.current = { fingerprint: sendFingerprint, key: sendKey };
-      await sendMailMessage({ ...payload(true, snapshot), files: prepared.state.files }, {
-        idempotencyKey: sendKey,
-        onUploadProgress: (event) => {
+      try {
+        await sendMailMessage({
+          ...payload(true, snapshot),
+          ...(exactForwardRefs ? { forwardAttachmentRefs: exactForwardRefs } : {}),
+          files: prepared.state.files,
+        }, {
+          idempotencyKey: sendKey,
+          onUploadProgress: (event) => {
+            if (!ownsEditor()) return;
+            const total = Number(event.total || 0);
+            setUploadProgress(total > 0 ? Math.min(1, Number(event.loaded || 0) / total) : null);
+          },
+        });
+      } catch (cause) {
+        // MAIL_SEND_SOURCE_UNAVAILABLE is raised strictly before the message
+        // leaves the outbox, so the pending guard can be released safely: the
+        // user fixes the source/attachments and sends again without a duplicate.
+        if (mailConflictCode(cause) === 'MAIL_SEND_SOURCE_UNAVAILABLE' && ownsEditor()) {
+          await localSession.resolvePending(sendKey);
           if (!ownsEditor()) return;
-          const total = Number(event.total || 0);
-          setUploadProgress(total > 0 ? Math.min(1, Number(event.loaded || 0) / total) : null);
-        },
-      });
+          sendPendingRef.current = false;
+          setSendPending(false);
+          sendAttemptRef.current = null;
+          setError(formatApiError(cause, 'Письмо не отправлено. Проверьте исходное письмо и вложения.'));
+          return;
+        }
+        throw cause;
+      }
       if (localSessionRef.current === localSession) localPendingRef.current = null;
       await localSession.completeSend(sendKey).catch(() => undefined);
       if (user?.id) void acknowledgeMailComposeTransfer(first(params.transferId), user.id).catch(() => undefined);
@@ -941,7 +1039,7 @@ function MailEditor() {
       sendInFlightRef.current = false;
       if (mountedRef.current) { setSending(false); setUploadProgress(null); }
     }
-  }, [checkCurrentEditor, fingerprint, localState, mailboxId, payload, richDraftRequiresWeb, richEditing, richReady, sendFingerprint]);
+  }, [checkCurrentEditor, fingerprint, forwardAttachmentsPruned, forwardMessageId, forwardedAttachments, localState, mailboxId, payload, retainedAttachments, richDraftRequiresWeb, richEditing, richReady, sendFingerprint]);
 
   const deleteDraft = useCallback(() => {
     if (!draftId || sending || offlineMode) return;
@@ -974,7 +1072,7 @@ function MailEditor() {
 
   if (offlineMode && !initialMailboxId && !hasOpenEditor) {
     return <AccountScreenScaffold title="Локальные черновики" tokens={tokens} onBack={attemptClose}>
-      {loading ? <ActivityIndicator color={tokens.primary} /> : <AccountSectionCard tokens={tokens}
+      {loading ? <ActivityIndicator color={tokens.accentText} /> : <AccountSectionCard tokens={tokens}
         title="Сохранено на устройстве" description="Выберите письмо, чтобы продолжить редактирование без подключения.">
         {error ? <Text accessibilityRole="alert" style={{ color: tokens.textPrimary }}>{error}</Text> : null}
         {!error && offlineDrafts.length === 0 ? <Text style={{ color: tokens.textSecondary }}>Локальных черновиков пока нет.</Text> : null}
@@ -999,7 +1097,7 @@ function MailEditor() {
       <AccountSectionCard tokens={tokens} title="Не удалось открыть редактор"
         description={error || 'Данные письма пока недоступны. Вернитесь к списку и повторите открытие.'}>
         <Pressable accessibilityRole="button" onPress={() => goBackOrReplace('/(shell)/mail')} style={styles.secondaryButton}>
-          <Text style={{ color: tokens.primary }}>К списку писем</Text>
+          <Text style={{ color: tokens.accentText }}>К списку писем</Text>
         </Pressable>
       </AccountSectionCard>
     </AccountScreenScaffold>;
@@ -1039,7 +1137,7 @@ function MailEditor() {
       key: `forward:${attachment.download_token || attachment.id || index}`,
       name: attachment.name || 'Вложение',
       size: Number(attachment.size || 0),
-      note: 'из исходного письма · добавится при отправке',
+      note: 'из письма',
       onRemove: () => {
         setForwardedAttachments((current) => current.filter((item) => item !== attachment));
         setForwardAttachmentsPruned(true);
@@ -1078,30 +1176,60 @@ function MailEditor() {
             : draftStatus;
   const localSaveFailed = localDraftStatus.includes('Не удалось');
   const status = visibleDraftStatus || (!localSaveFailed && localDraftStatus);
-  const actionColor = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const statusIsProblem = Boolean(status && (needsMailboxPassword || status.includes('Не удалось')));
+  const hasContent = Boolean(to || cc || bcc || subject || body || bodyHtml || files.length || draftId || mode !== 'new');
+  const headerSubtitle = status && !statusIsProblem && (visibleDraftStatus || hasContent) ? status : '';
+  const narrowHeader = width / fontScale < 360;
+  const actionColor = tokens.accentText;
   const sender = selectedMailbox?.mailbox_email || selectedMailbox?.label || 'Ящик';
 
   return (
     <AccountScreenScaffold
       title={composeTitle(mode)}
+      fillViewport
       tokens={tokens}
       onBack={attemptClose}
+      backIcon="close"
+      subtitle={headerSubtitle || undefined}
+      footer={(
+        <View testID="native-mail-compose-toolbar" style={styles.toolbar}>
+          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" accessibilityState={{ disabled: loading || sending || saving || offlineMode }} style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}>
+            <MaterialCommunityIcons name="paperclip" size={22} color={actionColor} />
+          </Pressable>
+          {(['gallery', 'camera'] as const).map(source => (
+            <Pressable key={source} testID={`native-mail-add-${source}`} accessibilityRole="button"
+              accessibilityLabel={source === 'camera' ? 'Сделать снимок' : 'Добавить фото или видео'}
+              disabled={loading || sending || saving || offlineMode}
+              onPress={() => { void pickFiles(source); }}
+              style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}>
+              <MaterialCommunityIcons name={source === 'camera' ? 'camera-outline' : 'image-outline'} size={22} color={actionColor} />
+            </Pressable>
+          ))}
+          {!richEditing ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="Форматировать текст" disabled={sending || saving} onPress={() => { setBodyHtml(buildNativeMailOutgoingHtml(body)); setRichEditing(true); }} style={[styles.headerAction, { opacity: sending || saving ? 0.45 : 1 }]}>
+              <MaterialCommunityIcons name="format-text" size={21} color={actionColor} />
+            </Pressable>
+          ) : null}
+          <View style={styles.toolbarSpacer} />
+          {files.length || moreOpen ? <Text numberOfLines={2} style={[styles.toolbarHint, { color: tokens.textSecondary }]}>{`До ${attachmentLimits.max_files} файлов, по ${mailByteLabel(attachmentLimits.max_file_bytes)}`}</Text> : null}
+        </View>
+      )}
       rightAction={(
         <View style={styles.headerActions}>
-          <Pressable testID="native-mail-add-files" disabled={loading || sending || saving || offlineMode} onPress={() => { void pickFiles(); }} accessibilityRole="button" accessibilityLabel="Добавить вложения" accessibilityState={{ disabled: loading || sending || saving || offlineMode }} style={[styles.headerAction, { opacity: loading || sending || saving || offlineMode ? 0.45 : 1 }]}><MaterialCommunityIcons name="paperclip-plus" size={22} color={actionColor} /></Pressable>
-          <Pressable testID="native-mail-compose-more" accessibilityRole="button" accessibilityLabel="Действия с черновиком" accessibilityState={{ expanded: moreOpen }} onPress={() => setMoreOpen(!moreOpen)} style={styles.headerAction}><MaterialCommunityIcons name="dots-horizontal" size={23} color={tokens.iconMuted} /></Pressable>
-          <Pressable testID="native-mail-send" onPress={() => { void send(); }} disabled={sending || saving || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" accessibilityLabel="Отправить письмо" accessibilityState={{ disabled: sending || saving || offlineMode || loading || (richEditing && !richReady), busy: sending }} style={[styles.headerAction, { opacity: sending || saving || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}>
-            {sending ? <ActivityIndicator size="small" color={actionColor} /> : <MaterialCommunityIcons name="send" size={23} color={actionColor} />}
+          <Pressable testID="native-mail-compose-more" accessibilityRole="button" accessibilityLabel="Действия с черновиком" accessibilityState={{ expanded: moreOpen }} onPress={() => setMoreOpen(!moreOpen)} style={styles.headerAction}><MaterialCommunityIcons name="dots-vertical" size={23} color={tokens.iconMuted} /></Pressable>
+          <Pressable testID="native-mail-send" onPress={() => { void send(); }} disabled={sending || saving || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" accessibilityLabel="Отправить письмо" accessibilityState={{ disabled: sending || saving || offlineMode || loading || (richEditing && !richReady), busy: sending }} style={[styles.sendButton, { backgroundColor: tokens.primary, opacity: sending || saving || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}>
+            {sending ? <ActivityIndicator size="small" color="#fff" /> : <MaterialCommunityIcons name="send" size={18} color="#fff" />}
+            {narrowHeader ? null : <Text style={styles.sendButtonText}>Отправить</Text>}
           </Pressable>
         </View>
       )}
     >
-      {loading ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : (
+      {loading ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : (
         <>
           {offlineMode ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Нет сети: отправка и сохранение на сервере недоступны. Состояние локальной копии показано ниже.</Text> : null}
           {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
           {sendPending ? <View><Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Предыдущая отправка ещё не подтверждена. Проверьте «Отправленные» перед повтором. Сохранение на сервере приостановлено.</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Проверить отправленные" disabled={sending || saving} style={styles.secondaryButton} onPress={() => router.push({ pathname: '/(shell)/mail', params: { mailboxId, folder: 'sent' } } as never)}><Text style={{ color: tokens.primary }}>Проверить отправленные</Text></Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Проверить отправленные" disabled={sending || saving} style={styles.secondaryButton} onPress={() => router.push({ pathname: '/(shell)/mail', params: { mailboxId, folder: 'sent' } } as never)}><Text style={{ color: tokens.accentText }}>Проверить отправленные</Text></Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Сохранить как черновик" disabled={sending || saving} style={styles.secondaryButton} onPress={() => {
               void (async () => {
                 // User checked «Отправленные» and chose to keep editing: lift
@@ -1112,11 +1240,11 @@ function MailEditor() {
                 setSendPending(false);
                 void saveDraft({ includeFiles: true });
               })();
-            }}><Text style={{ color: tokens.primary }}>Сохранить как черновик</Text></Pressable>
+            }}><Text style={{ color: tokens.accentText }}>Сохранить как черновик</Text></Pressable>
           </View> : null}
-          {hasExternalRecipients ? <Text accessibilityLiveRegion="polite" style={[styles.externalNotice, { color: tokens.primary }]}>В письме есть внешние получатели. Проверьте адреса перед отправкой.</Text> : null}
+          {hasExternalRecipients ? <Text accessibilityLiveRegion="polite" style={[styles.externalNotice, { color: tokens.accentText }]}>В письме есть внешние получатели. Проверьте адреса перед отправкой.</Text> : null}
           {localSaveFailed ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{localDraftStatus}</Text> : null}
-          {status ? (
+          {status && statusIsProblem ? (
             <Text accessibilityLiveRegion="polite" style={[styles.draftStatus, {
               color: needsMailboxPassword ? tokens.warning : status.includes('Не удалось') ? tokens.error : tokens.textSecondary,
             }]}>{status}</Text>
@@ -1147,9 +1275,10 @@ function MailEditor() {
             </View>
           ) : null}
           {moreOpen ? <View style={styles.footerActions}>
-            <Pressable testID="native-mail-save-draft" disabled={saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" onPress={() => { void saveDraft({ includeFiles: true }); }} style={[styles.secondaryButton, { borderColor: tokens.border, opacity: saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}><MaterialCommunityIcons name="content-save-outline" size={20} color={tokens.primary} /><Text style={[styles.secondaryText, { color: tokens.primary }]}>Сохранить</Text></Pressable>
+            <Pressable testID="native-mail-save-draft" disabled={saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady)} accessibilityRole="button" onPress={() => { void saveDraft({ includeFiles: true }); }} style={[styles.secondaryButton, { borderColor: tokens.border, opacity: saving || sending || sendPending || offlineMode || loading || (richEditing && !richReady) ? 0.5 : 1 }]}><MaterialCommunityIcons name="content-save-outline" size={20} color={tokens.accentText} /><Text style={[styles.secondaryText, { color: tokens.accentText }]}>Сохранить</Text></Pressable>
           </View> : null}
           {moreOpen && draftId ? <Pressable disabled={saving || sending || offlineMode} accessibilityRole="button" onPress={deleteDraft} style={styles.deleteDraft}><MaterialCommunityIcons name="trash-can-outline" size={19} color={tokens.error} /><Text style={[styles.deleteDraftText, { color: tokens.error }]}>Удалить черновик</Text></Pressable> : null}
+          <View style={[styles.composeCard, { backgroundColor: tokens.panelSolid, flexGrow: 1 }]}>
           {mailboxes.length > 1 ? (
             <View>
               <Pressable accessibilityRole="button" accessibilityLabel="Выбрать ящик отправителя" accessibilityState={{ expanded: mailboxPickerOpen, disabled: sending || saving }} disabled={sending || saving} testID="native-mail-sender-picker" onPress={() => setMailboxPickerOpen((value) => !value)} style={[styles.fieldLine, { borderBottomColor: tokens.borderSoft }]}>
@@ -1167,7 +1296,7 @@ function MailEditor() {
                         <Text numberOfLines={1} style={[styles.pickerOptionTitle, { color: tokens.textPrimary }]}>{label}</Text>
                         {mailbox.mailbox_email && mailbox.label ? <Text numberOfLines={1} style={[styles.pickerOptionEmail, { color: tokens.textSecondary }]}>{mailbox.mailbox_email}{mailbox.is_primary ? ' · основной' : ''}</Text> : null}
                       </View>
-                      {active ? <MaterialCommunityIcons name="check" size={20} color={tokens.primary} /> : null}
+                      {active ? <MaterialCommunityIcons name="check" size={20} color={tokens.accentText} /> : null}
                     </Pressable>;
                   })}
                 </View>
@@ -1206,17 +1335,7 @@ function MailEditor() {
             </>
           ) : null}
           <ComposeField disabled={textLocked || loading} label="Тема" value={subject} tokens={tokens} testID="native-mail-subject" onChangeText={setSubject} />
-          {attachmentRows.length > 0 ? (
-            <AttachmentList
-              key={JSON.stringify([user?.id, mailboxId])}
-              rows={attachmentRows}
-              draftId={draftId}
-              mailboxId={mailboxId}
-              offlineMode={offlineMode}
-              disabled={sending || saving}
-              tokens={tokens}
-            />
-          ) : null}
+          <View style={styles.bodyCard}>
           {richEditing ? (
             <NativeMailRichEditor
               ref={richEditor} key={`${user?.id}:${initialMailboxId}:${sourceMessageId}:${initialDraftId}:${mode}`}
@@ -1237,17 +1356,24 @@ function MailEditor() {
                 accessibilityLabel="Текст письма"
                 style={[styles.bodyInput, { color: tokens.textPrimary }]}
               />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Форматировать текст"
-                disabled={sending || saving}
-                style={styles.inlineAction}
-                onPress={() => { setBodyHtml(buildNativeMailOutgoingHtml(body)); setRichEditing(true); }}
-              >
-                <MaterialCommunityIcons name="format-text" size={21} color={actionColor} />
-              </Pressable>
             </View>
           )}
+          </View>
+          </View>
+          {attachmentRows.length > 0 ? (
+            <View style={[styles.composeCard, { backgroundColor: tokens.panelSolid }]}>
+              <AttachmentList
+                key={JSON.stringify([user?.id, mailboxId])}
+                rows={attachmentRows}
+                draftId={draftId}
+                mailboxId={mailboxId}
+                offlineMode={offlineMode}
+                disabled={sending || saving}
+                tokens={tokens}
+                limits={attachmentLimits}
+              />
+            </View>
+          ) : null}
           {quoteHtml ? (
             <View style={[styles.quoteCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}> 
               <Pressable
@@ -1295,13 +1421,14 @@ type ComposeAttachment = {
   onRemove: () => void;
 };
 
-function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, tokens }: {
+function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, tokens, limits }: {
   rows: ComposeAttachment[];
   draftId: string;
   mailboxId: string;
   offlineMode: boolean;
   disabled: boolean;
   tokens: FluentTokens;
+  limits: MailAttachmentLimits;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState<{ key: string; attachment?: MailAttachment; uri?: string }>({ key: '' });
@@ -1335,9 +1462,12 @@ function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, token
   const visibleRows = expanded ? rows : rows.slice(0, 2);
   return (
     <View style={styles.localFiles}>
-      <Text style={[styles.attachmentTitle, { color: tokens.textSecondary }]}>
-        Вложения · {rows.length} · {mailByteLabel(totalSize)}
-      </Text>
+      <View style={styles.attachmentHeaderRow}>
+        <Text style={[styles.attachmentTitle, { color: tokens.textPrimary }]}>
+          Вложения <Text style={{ color: tokens.textSecondary, fontWeight: '500' }}>{rows.length}</Text>
+        </Text>
+        <Text style={[styles.attachmentLimitCaption, { color: tokens.textSecondary }]}>{mailByteLabel(totalSize)} из {mailByteLabel(limits.max_total_bytes)}</Text>
+      </View>
       {visibleRows.map(({ key, ...row }) => {
         const image = images.find(item => item.rowKey === key);
         return (
@@ -1368,14 +1498,14 @@ function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, token
           onPress={() => setExpanded((value) => !value)}
           style={styles.toggleFiles}
         >
-          <Text style={{ color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }}>
-            {expanded ? 'Свернуть вложения' : `Показать ещё · ${rows.length - 2}`}
+          <Text style={{ color: tokens.accentText }}>
+            {expanded ? 'Свернуть вложения' : `Показать ещё ${rows.length - 2}`}
           </Text>
         </Pressable>
       ) : null}
       {rows.some((row) => !row.file) ? (
         <Text style={[styles.attachmentHint, { color: tokens.textSecondary }]}>
-          До 10 файлов, 15 МБ каждый, 25 МБ суммарно
+          {`До ${limits.max_files} файлов, ${mailByteLabel(limits.max_file_bytes)} каждый, ${mailByteLabel(limits.max_total_bytes)} суммарно`}
         </Text>
       ) : null}
     </View>
@@ -1419,6 +1549,15 @@ function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemo
 }
 
 const styles = StyleSheet.create({
+  composeCard: { borderRadius: 19, paddingHorizontal: 12, paddingVertical: 4, overflow: 'hidden' },
+  bodyCard: { flexGrow: 1, minHeight: 196, paddingVertical: 10, marginBottom: 0 },
+  sendButton: { minHeight: 40, minWidth: 44, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  sendButtonText: { color: '#fff', fontSize: 14, lineHeight: 19, fontWeight: '600' },
+  toolbar: { minHeight: 48, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 2 },
+  toolbarSpacer: { flex: 1 },
+  toolbarHint: { flexShrink: 1, paddingRight: 4, fontSize: 12, lineHeight: 16 },
+  attachmentHeaderRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  attachmentLimitCaption: { flexShrink: 0, fontSize: 12, lineHeight: 16 },
   headerActions: { flexDirection: 'row', alignItems: 'center' },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   loading: { minHeight: 260, alignItems: 'center', justifyContent: 'center' },
@@ -1431,11 +1570,11 @@ const styles = StyleSheet.create({
   inlineAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center' },
   copyToggle: { minHeight: 44, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexShrink: 1 },
   copyLabel: { flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  inlineActionText: { fontSize: 12, fontWeight: '800' },
+  inlineActionText: { fontSize: 12, fontWeight: '700' },
   // Поля письма — как в Яндекс Почте: плоская строка с нижней волосной
   // линией вместо карточки с рамкой; тело вообще без обводки.
   input: { flex: 1, minHeight: 48, paddingHorizontal: 0, fontSize: 16 },
-  bodyRow: { flexDirection: 'row', alignItems: 'flex-start', marginTop: 4 },
+  bodyRow: { flexGrow: 1, flexDirection: 'row', alignItems: 'stretch', marginTop: 4 },
   bodyInput: { flex: 1, minHeight: 220, paddingHorizontal: 0, paddingVertical: 10, fontSize: 16, lineHeight: 22 },
   fieldLine: { minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 8 },
   sender: { flex: 1, fontSize: 15 },
@@ -1447,15 +1586,15 @@ const styles = StyleSheet.create({
   quoteCard: { marginBottom: 12, overflow: 'hidden', borderWidth: 1, borderRadius: 12 },
   quoteHeader: { minHeight: 60, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 9 },
   quoteHeaderText: { flex: 1, minWidth: 0 },
-  quoteTitle: { fontSize: 13, lineHeight: 18, fontWeight: '800' },
+  quoteTitle: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
   quoteHint: { marginTop: 1, fontSize: 12, lineHeight: 18 },
   quotePreview: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, lineHeight: 20 },
   suggestions: { marginTop: 4, marginBottom: 12, borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   suggestion: { minHeight: 52, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 9 },
   suggestionText: { flex: 1, minWidth: 0 },
-  suggestionName: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
+  suggestionName: { fontSize: 14, lineHeight: 19, fontWeight: '700' },
   suggestionEmail: { marginTop: 1, fontSize: 13, lineHeight: 18 },
-  attachmentTitle: { fontSize: 14, fontWeight: '900' },
+  attachmentTitle: { fontSize: 14, fontWeight: '700' },
   attachmentHint: { marginTop: 2, fontSize: 12, lineHeight: 18 },
   localFiles: { gap: 6 },
   toggleFiles: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
@@ -1468,7 +1607,7 @@ const styles = StyleSheet.create({
   removeAttachment: { width: 44, height: 50, alignItems: 'center', justifyContent: 'center' },
   footerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 14 },
   secondaryButton: { flexGrow: 1, flexBasis: 140, minHeight: 50, borderWidth: 1, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  secondaryText: { fontSize: 13, fontWeight: '900' },
+  secondaryText: { fontSize: 13, fontWeight: '700' },
   deleteDraft: { minHeight: 48, marginTop: 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7 },
-  deleteDraftText: { fontSize: 12, fontWeight: '800' },
+  deleteDraftText: { fontSize: 12, fontWeight: '700' },
 });

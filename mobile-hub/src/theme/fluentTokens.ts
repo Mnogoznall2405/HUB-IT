@@ -31,11 +31,15 @@ const LIGHT = {
   actionHover: '#f3f2f1',
   textPrimary: '#201f1e',
   textSecondary: '#605e5c',
-  textTertiary: '#8a8886',
+  textTertiary: '#696765',
   textDisabled: 'rgba(96, 94, 92, 0.55)',
   iconPrimary: '#201f1e',
   iconMuted: '#605e5c',
   onPrimary: '#ffffff',
+  accentText: '#0f6cbd',
+  errorSoft: '#fbe9ea',
+  warningSoft: '#f5ede7',
+  star: '#a86e00',
   error: '#c50f1f',
   warning: '#8e562e',
   success: '#107c10',
@@ -80,6 +84,10 @@ const DARK = {
   iconPrimary: '#f3f2f1',
   iconMuted: '#d2d0ce',
   onPrimary: '#ffffff',
+  accentText: '#62abf5',
+  errorSoft: '#3a2227',
+  warningSoft: '#352c15',
+  star: '#f4b400',
   error: '#ff99a4',
   warning: '#ffb900',
   success: '#6ccb5f',
@@ -94,7 +102,9 @@ const DARK = {
   bottomNavHeight: NATIVE_BOTTOM_NAV_CONTENT_HEIGHT,
 } as const;
 
-export type FluentTokens = typeof LIGHT | typeof DARK;
+export type FluentTokens = {
+  [K in keyof typeof LIGHT]: K extends 'scheme' ? FluentColorScheme : (typeof LIGHT)[K] extends number ? number : string;
+};
 
 export const FluentThemeContext = createContext<FluentTokens>(
   getFluentTokens(resolveFluentScheme('system', Appearance.getColorScheme() || 'light')),

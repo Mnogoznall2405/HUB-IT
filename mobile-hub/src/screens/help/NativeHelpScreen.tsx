@@ -24,7 +24,8 @@ import { NativeKbArticleSheet } from '../../components/help/NativeKbArticleSheet
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import { downloadNativeKbAttachment } from '../../help/nativeKbFiles';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { identityColor, useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { formatWarehouse1cDate } from '../../components/warehouse1c/NativeWarehouse1CCards';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
@@ -54,7 +55,7 @@ function articleMatchesQuery(article: KbArticle, categoryTitle: string, query: s
 export function NativeHelpScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('kb.read');
 
@@ -264,7 +265,7 @@ export function NativeHelpScreen() {
         ) : null}
         {loading && articles.length === 0 ? (
           <View style={styles.loading}>
-            <ActivityIndicator color={tokens.primary} />
+            <ActivityIndicator color={tokens.accentText} />
             <Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем базу знаний…</Text>
           </View>
         ) : null}
@@ -289,7 +290,7 @@ export function NativeHelpScreen() {
             </Text>
           ) : null
         }
-        renderItem={({ item }) => (
+        renderItem={({ item, section }) => (
           <Pressable
             testID={`native-help-article-${item.id}`}
             accessibilityRole="button"
@@ -301,7 +302,7 @@ export function NativeHelpScreen() {
               pressed && styles.pressed,
             ]}
           >
-            <MaterialCommunityIcons name="book-open-page-variant-outline" size={22} color={tokens.primary} />
+            <IconBlock icon="book-open-page-variant-outline" color={identityColor(section.title)} />
             <View style={styles.cardBody}>
               <Text numberOfLines={2} style={[styles.cardTitle, { color: tokens.textPrimary }]}>{item.title}</Text>
               {item.summary && item.summary !== item.title ? (
@@ -361,7 +362,7 @@ const styles = StyleSheet.create({
     marginBottom: 9,
   },
   cardBody: { flex: 1, minWidth: 0 },
-  cardTitle: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
+  cardTitle: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '800' },
   cardSummary: { marginTop: 2, fontSize: 12, lineHeight: 17 },
   cardMeta: { marginTop: 3, fontSize: 11, lineHeight: 15 },
 });

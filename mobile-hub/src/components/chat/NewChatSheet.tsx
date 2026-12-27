@@ -6,6 +6,7 @@ import type { ChatUserSummary } from '../../api/types';
 import { useNewGroupDraft } from '../../chat/useNewGroupDraft';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ScreenSheet } from './ScreenSheet';
+import { PresenceAvatar } from './PresenceAvatar';
 import { type SheetCloseReason, useSheetDeviceLog } from './sheetDeviceLog';
 
 export function NewChatSheet({
@@ -142,27 +143,34 @@ export function NewChatSheet({
       onDismissReason={(reason) => { if (!busy) markClose(reason); }}
       dismissAccessibilityLabel="Закрыть создание диалога"
       sheetStyle={styles.card}
+      contentStyle={{ flexShrink: 1 }}
     >
-        <View accessibilityViewIsModal>
-          <Text style={styles.title}>Новый диалог</Text>
+        <View accessibilityViewIsModal style={{ flexShrink: 1 }}>
+          <Text style={styles.title}>{mode === 'direct' ? 'Новый диалог' : offline ? 'Черновик группы' : 'Новая группа'}</Text>
           {offline ? <Text accessibilityLiveRegion="polite" style={styles.busy}>Без сети можно сохранить черновик группы. Для создания диалога нужна сеть.</Text> : null}
-          <View style={styles.modeRow}>
-            {(['direct', 'group'] as const).map((m) => (
-              <Pressable
-                key={m}
-                disabled={busy}
-                onPress={() => setMode(m)}
-                style={[styles.modeBtn, mode === m && styles.modeBtnActive, busy && styles.disabled]}
-                accessibilityRole="button"
-                accessibilityState={{ selected: mode === m, disabled: busy }}
-                accessibilityLabel={m === 'direct' ? 'Личный диалог' : 'Групповой диалог'}
-              >
-                <Text style={mode === m ? styles.modeTextActive : styles.modeText}>
-                  {m === 'direct' ? 'Личный' : 'Группа'}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
+          <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+          {mode === 'group' ? <>
+            {!offline ? <Pressable accessibilityRole="button" accessibilityLabel="Личный диалог" disabled={busy}
+              onPress={() => setMode('direct')} style={styles.modeBtn}>
+              <MaterialCommunityIcons name="arrow-left" size={22} color={chatTokens.accentText} />
+              <Text style={styles.modeText}>Личный диалог</Text>
+            </Pressable> : null}
+            <TextInput placeholder="Название группы" value={groupTitle}
+              onChangeText={title => draft.edit({ title, members })} editable={!busy && draft.ready}
+              style={styles.search} accessibilityLabel="Название группы" placeholderTextColor={chatTokens.textSecondary} />
+            {members.length ? <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.chips}>
+              {members.map(person => {
+                const label = person.full_name || person.username;
+                return <Pressable key={person.id} accessibilityRole="button" accessibilityLabel={`Исключить из группы: ${label}`}
+                  disabled={busy || !draft.ready} style={styles.chip}
+                  onPress={() => draft.edit({ title: groupTitle, members: members.filter(item => item.id !== person.id) })}>
+                  <PresenceAvatar label={label} size={32} />
+                  <Text numberOfLines={1} style={styles.modeText}>{label.split(' ')[0]}</Text>
+                  <MaterialCommunityIcons name="close" color={chatTokens.accentText} size={17} />
+                </Pressable>;
+              })}
+            </ScrollView> : null}
+          </> : null}
           <TextInput
             placeholder="Поиск по имени, логину или почте"
             value={query}
@@ -178,20 +186,13 @@ export function NewChatSheet({
           {userSearchError ? (
             <Text accessibilityLiveRegion="polite" style={styles.searchError}>{userSearchError}</Text>
           ) : null}
-          <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+          {mode === 'direct' ? <Pressable accessibilityRole="button" accessibilityLabel="Групповой диалог" disabled={busy}
+            onPress={() => setMode('group')} style={styles.modeBtn}>
+            <MaterialCommunityIcons name="account-multiple-plus-outline" size={24} color={chatTokens.accentText} />
+            <Text style={styles.modeText}>Создать группу</Text>
+          </Pressable> : null}
             {draft.error ? <Text accessibilityRole="alert" style={styles.searchError}>{draft.error}</Text> : null}
             {draft.error && !draft.ready ? <Button onPress={draft.retryRead}>Повторить чтение</Button> : null}
-            {mode === 'group' ? (
-              <TextInput
-                placeholder="Название группы"
-                value={groupTitle}
-                onChangeText={title => draft.edit({ title, members })}
-                editable={!busy && draft.ready}
-                style={styles.search}
-                accessibilityLabel="Название группы"
-                placeholderTextColor={chatTokens.textSecondary}
-              />
-            ) : null}
             {filtered.map((user) => {
               const label = user.full_name || user.username;
               const picked = selected.includes(user.id);
@@ -216,13 +217,14 @@ export function NewChatSheet({
                     disabled,
                   }}
                 >
-                  <Text style={styles.userName}>
-                    {label}
-                  </Text>
-                  {mode === 'group' && picked ? (
-                    <MaterialCommunityIcons name="check" size={18} color={chatTokens.accentText} style={styles.pickedIcon} />
+                  <PresenceAvatar label={label} avatarUrl={user.avatar_url} size={42} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.userName} numberOfLines={2}>{label}</Text>
+                    <Text style={styles.userMeta} numberOfLines={1}>@{user.username}</Text>
+                  </View>
+                  {mode === 'group' ? (
+                    <MaterialCommunityIcons name={picked ? 'check-circle' : 'circle-outline'} size={23} color={picked ? chatTokens.accentText : chatTokens.textSecondary} />
                   ) : null}
-                  <Text style={styles.userMeta}>@{user.username}</Text>
                 </Pressable>
               );
             })}
@@ -259,18 +261,16 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     maxHeight: '88%',
   },
   title: { fontSize: 20, fontWeight: '700', color: chatTokens.textPrimary, marginBottom: 12 },
-  modeRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  chips: { gap: 8, paddingVertical: 6 },
+  chip: { minHeight: 44, flexDirection: 'row', gap: 6, alignItems: 'center', paddingHorizontal: 8, borderRadius: 22, backgroundColor: chatTokens.sidebarRowSoftActive },
   modeBtn: {
-    flex: 1,
-    minHeight: 44,
+    flexDirection: 'row',
+    gap: 12,
+    minHeight: 48,
     paddingVertical: 10,
-    borderRadius: 10,
     alignItems: 'center',
-    backgroundColor: chatTokens.sidebarSearchBg,
   },
-  modeBtnActive: { backgroundColor: chatTokens.composerActionBg },
-  modeText: { color: chatTokens.textPrimary },
-  modeTextActive: { color: '#fff', fontWeight: '700' },
+  modeText: { color: chatTokens.accentText, fontWeight: '600', fontSize: 15 },
   search: {
     borderWidth: 1,
     borderColor: chatTokens.borderSoft,
@@ -281,19 +281,16 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     color: chatTokens.textPrimary,
     backgroundColor: chatTokens.composerInputBg,
   },
-  list: { maxHeight: 360 },
+  list: { flexShrink: 1, maxHeight: 540 },
   userRow: {
-    minHeight: 48,
-    paddingVertical: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: chatTokens.sidebarDivider,
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    minHeight: 62, borderRadius: 14, padding: 8,
   },
   userRowSelected: { backgroundColor: chatTokens.sidebarRowSoftActive },
   disabled: { opacity: 0.55 },
   busy: { color: chatTokens.textSecondary, paddingVertical: 8, textAlign: 'center' },
   searchError: { color: chatTokens.dangerText, paddingVertical: 8, textAlign: 'center' },
   userName: { fontSize: 16, fontWeight: '600', color: chatTokens.textPrimary },
-  pickedIcon: { position: 'absolute', right: 10, top: 4 },
   userMeta: { fontSize: 13, color: chatTokens.textSecondary, marginTop: 2 },
   empty: { color: chatTokens.textSecondary, paddingVertical: 12, textAlign: 'center' },
   footerBtn: { marginVertical: 8 },

@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { router } from 'expo-router';
 import { Alert, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { NATIVE_CHAT_ENABLED } from '../../chat/nativeChatFeature';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import type { DiagnosticSummary } from '../../diagnostics/diagnosticSummary';
 import { useNativeCommands } from '../../native/useNativeCommands';
 import type { OfflinePreparationProgressEvent } from '../../offline/nativeOfflinePreparation';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { heading, ink, useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { hasPendingMobileUpdate } from '../../updates/useMobileUpdater';
 import { accountNavTone } from '../../account/accountNavigation';
 import {
@@ -44,23 +45,24 @@ const SECTION_TO_GROUP: Record<string, StateGroup> = {
   diagnostics: 'diagnostics',
 };
 
-export function NativeAppSettingsScreen({ initialSection }: { initialSection?: 'offline' } = {}) {
+type AppSettingsProps = { initialSection?: 'offline' | 'network' };
+
+export function NativeAppSettingsScreen({ initialSection }: AppSettingsProps = {}) {
   const { user } = useAuth();
   return <AppSettingsContent key={user?.id} initialSection={initialSection} />;
 }
 
-function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) {
-  const { user, hasPermission, offlineMode, checkServerNow } = useAuth();
+function AppSettingsContent({ initialSection }: AppSettingsProps) {
+  const { user, hasPermission, offlineMode, connectivityOffline, sessionNetworkRestricted, checkServerNow } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { execute, updater } = useNativeCommands();
   const { width: screenWidth, fontScale: screenFontScale } = useWindowDimensions();
   const compactTitles = screenWidth / Math.max(screenFontScale, 1) < 260;
-  const [activeSection, setActiveSection] = useState<'updates' | 'offline' | 'diagnostics' | null>(initialSection ?? null);
+  const [activeSection, setActiveSection] = useState<'updates' | 'offline' | 'diagnostics' | 'network' | null>(initialSection ?? null);
   const [updateState, setUpdateState] = useState<CommandState | null>(null);
   const [offlineState, setOfflineState] = useState<CommandState | null>(null);
   const [diagnosticsState, setDiagnosticsState] = useState<CommandState | null>(null);
-  const [networkState, setNetworkState] = useState<CommandState | null>(null);
   const [offlinePreparation, setOfflinePreparation] = useState<OfflinePreparationDisplayState | null>(null);
   const [busyCommands, setBusyCommands] = useState<string[]>([]);
   const [statuses, setStatuses] = useState<Partial<Record<StateGroup, { error: string; message: string }>>>({});
@@ -78,7 +80,6 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
     if (group === 'update') setUpdateState(current => ({ ...(current || {}), ...result }));
     if (group === 'offline') setOfflineState(result);
     if (group === 'diagnostics') setDiagnosticsState(result);
-    if (group === 'network') setNetworkState(result);
   }, []);
 
   const loadState = useCallback(async (group: StateGroup) => {
@@ -175,18 +176,13 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
     setStatusFor('network', { error: '', message: '' });
     try {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const boundedRead = Promise.race([
-        execute('network.getState'),
+      const [, reachable] = await Promise.race([
+        Promise.all([execute('network.getState'), Promise.resolve(checkServerNow()).catch(() => false)]),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('network-timeout')), SETTINGS_STATE_TIMEOUT_MS);
+          timer = setTimeout(() => reject(new Error('Сервер не ответил вовремя. Повторите проверку.')), SETTINGS_STATE_TIMEOUT_MS);
         }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
-      const [result, reachable] = await Promise.all([
-        boundedRead,
-        Promise.resolve(checkServerNow()).catch(() => false),
-      ]);
       if (!current()) return;
-      applyState('network', result as CommandState);
       setStatusFor('network', reachable
         ? { error: '', message: 'Связь с HUB-IT есть.' }
         : { error: 'Сервер пока недоступен.', message: '' });
@@ -198,7 +194,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
         if (mounted.current) setCommandBusy('network.getState', false);
       }
     }
-  }, [applyState, checkServerNow, execute, setCommandBusy, setStatusFor]);
+  }, [checkServerNow, execute, setCommandBusy, setStatusFor]);
 
   useEffect(() => {
     mounted.current = true;
@@ -206,7 +202,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
     for (const group of Object.keys(STATE_LABELS) as StateGroup[]) {
       if (group === 'update' && Platform.OS !== 'android') continue;
       // Direct offline entry must not pull unrelated diagnostics/update reads.
-      if (initialSection === 'offline' && (group === 'update' || group === 'diagnostics')) continue;
+      if (initialSection && (group === 'update' || group === 'diagnostics')) continue;
       void loadState(group);
     }
     return () => { mounted.current = false; stateRequests.current.clear(); commands.current.clear(); };
@@ -227,7 +223,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
 
   useEffect(() => {
     setStatusFor('network', { error: '', message: '' });
-  }, [offlineMode, setStatusFor]);
+  }, [offlineMode, connectivityOffline, sessionNetworkRestricted, setStatusFor]);
 
   const updateAvailable = Boolean(updater?.state && hasPendingMobileUpdate(updater.state))
     && ['available', 'paused', 'ready', 'error'].includes(String(updateState?.status || ''));
@@ -369,8 +365,24 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
 
   const offlineFeedback = statuses.offline || { error: '', message: '' };
   const networkFeedback = statuses.network || { error: '', message: '' };
+  const checking = commandBusy('network.getState');
+  const connection: { icon: ComponentProps<typeof IconBlock>['icon']; title: string; body: string; color: string } = checking
+    ? { icon: 'sync', title: 'Проверяем связь…', body: 'Ждём ответа HUB-IT.', color: ink.blue }
+    : sessionNetworkRestricted
+      ? { icon: 'shield-lock-outline', title: 'Доступ из этой сети запрещён', body: 'Подключитесь к разрешённой сети. Сохранённый вход не удалён.', color: ink.orange }
+      : connectivityOffline
+        ? { icon: 'wifi-off', title: 'Нет сети', body: 'Сохранённые данные доступны для чтения. Повторим проверку, когда сеть вернётся.', color: ink.blue }
+        : networkFeedback.error
+          ? { icon: 'cloud-alert-outline', title: 'Не удалось подтвердить связь', body: networkFeedback.error, color: ink.orange }
+          : offlineMode
+            ? { icon: 'cloud-off-outline', title: 'Офлайн-режим', body: 'Пока доступны только сохранённые данные.', color: ink.slate }
+            : { icon: 'cloud-check-outline', title: networkFeedback.message ? 'Связь подтверждена' : 'На связи с HUB-IT', body: 'Можно работать с данными сервера.', color: ink.mint };
   const offlineSubtitle = offlineMode ? 'Что можно открыть без сети' : 'Подготовка к работе без сети';
   const closeSection = (section: string) => {
+    if (initialSection === 'network' && section === 'offline') {
+      setActiveSection('network');
+      return;
+    }
     if (section === initialSection) {
       goBackOrReplace('/(shell)/menu/settings');
       return;
@@ -388,13 +400,15 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
         <AccountNavRow
           tokens={tokens}
           icon="cloud-download-outline"
-          iconColor={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary}
+          iconColor={tokens.accentText}
           iconBackground={tokens.accentSoft}
           label="Офлайн-данные"
           subtitle={offlineSubtitle}
           testID="native-settings-app-offline"
           onPress={() => setActiveSection('offline')}
         />
+        <AccountNavRow tokens={tokens} icon="access-point" label="Подключение" subtitle={connection.title}
+          testID="native-settings-app-network" onPress={() => setActiveSection('network')} />
         {Platform.OS === 'android' ? (
           <AccountNavRow
             tokens={tokens}
@@ -424,6 +438,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
       <AccountSectionCard
         tokens={tokens}
         title="Обновление APK"
+        icon="cellphone-arrow-down"
         description={`Установлена версия ${String(updateState?.currentVersion || '—')} (${String(updateState?.currentBuild || '—')}).`}
       >
         <Text style={{ color: tokens.textSecondary, marginBottom: 10 }}>
@@ -478,6 +493,18 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
         </View>
       </AccountSectionCard>
       </AccountSubpage>
+      <AccountSubpage visible={activeSection === 'network'} title="Подключение" tokens={tokens} onClose={() => closeSection('network')}>
+        <View style={{ alignItems: 'center', gap: 12, paddingVertical: 24 }}>
+          <IconBlock icon={connection.icon} size={78} color={connection.color} />
+          <View accessible accessibilityLiveRegion="polite" style={{ gap: 8 }}>
+            <Text style={[heading, { fontSize: 23, textAlign: 'center', color: tokens.textPrimary }]}>{connection.title}</Text>
+            <Text style={{ fontSize: 15, lineHeight: 22, textAlign: 'center', color: tokens.textSecondary }}>{connection.body}</Text>
+          </View>
+        </View>
+        <AccountPrimaryButton tokens={tokens} label="Проверить снова" loading={checking}
+          onPress={() => { void checkNetworkNow(); }} />
+        <AccountSecondaryButton tokens={tokens} label="Сохранённые разделы" onPress={() => setActiveSection('offline')} />
+      </AccountSubpage>
       <AccountSubpage visible={activeSection === 'offline'} title={compactTitles ? 'Офлайн' : 'Офлайн-данные'} tokens={tokens} onClose={() => closeSection('offline')}>
         <OfflineCenter
           tokens={tokens}
@@ -525,7 +552,7 @@ function AppSettingsContent({ initialSection }: { initialSection?: 'offline' }) 
         <AccountStatusText tokens={tokens} error={statuses.diagnostics?.error || ''} message={statuses.diagnostics?.message || ''} />
 
 
-      <AccountSectionCard tokens={tokens} title="Отчёт" description="Только обезличенные технические данные; периоды измерений указаны ниже.">
+      <AccountSectionCard tokens={tokens} icon="pulse" title="Отчёт" description="Только обезличенные технические данные; периоды измерений указаны ниже.">
         <View style={[styles.actions, { marginBottom: 14 }]}>
           <AccountSecondaryButton tokens={tokens} loading={commandBusy('diagnostics.share')} label="Поделиться отчётом" onPress={() => { void run('diagnostics.share'); }} />
           <AccountSecondaryButton tokens={tokens} loading={Boolean(loadingStates.diagnostics)} label="Обновить сводку" onPress={() => { void loadState('diagnostics'); }} />

@@ -123,6 +123,15 @@ it('keeps additional filters discoverable and preserves them when collapsed', as
   await view.unmount();
 });
 
+it('does not present a previous successful supply measurement as live after ping loss', async () => {
+  (mfuApi.getMfuDevices as jest.Mock).mockResolvedValue({
+    ...payload, devices: [{ ...device, ping: { ...device.ping, status: 'offline' } }],
+  });
+  const view = await render(<NativeMfuScreen />);
+  expect(await view.findByText(/Нет свежего ответа устройства · Последние данные:/)).toBeTruthy();
+  expect(view.queryByText('Black toner 17%')).toBeNull();
+});
+
 it.each([
   ['error', 'Ошибка опроса SNMP'],
   ['no_data', 'Нет данных SNMP'],

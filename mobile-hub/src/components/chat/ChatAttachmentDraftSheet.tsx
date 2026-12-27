@@ -13,6 +13,7 @@ import { formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachme
 export function ChatAttachmentDraftSheet({
   visible,
   files,
+  recipient,
   replyContext,
   mentions,
   caption,
@@ -27,6 +28,7 @@ export function ChatAttachmentDraftSheet({
 }: {
   visible: boolean;
   files: NativePickedFile[];
+  recipient?: string;
   replyContext?: ReactNode;
   mentions?: ReactNode;
   caption: string;
@@ -81,14 +83,15 @@ export function ChatAttachmentDraftSheet({
     >
           {!compact ? header : null}
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.files}>
+            {recipient ? <Text style={styles.recipient} numberOfLines={2}>Кому: {recipient}</Text> : null}
             {replyContext}
             {files.map((file, index) => (
               <View key={`${file.uri}:${index}`} style={styles.fileCard}>
                 {file.mimeType.startsWith('image/') ? (
                   <Image source={{ uri: file.uri }} style={styles.preview} resizeMode="cover" accessible={false} />
                 ) : (
-                  <View style={styles.fileIcon}>
-                    <Text adjustsFontSizeToFit numberOfLines={1} style={styles.fileIconText}>
+                  <View style={[styles.fileIcon, { backgroundColor: /\.pdf$/i.test(file.name) ? '#bb3848' : /\.(xlsx?|csv)$/i.test(file.name) ? '#147358' : '#2165a4' }]}>
+                    <Text adjustsFontSizeToFit numberOfLines={1} style={[styles.fileIconText, { color: '#fff' }]}>
                       {getChatFileExtension(file.name, file.mimeType)}
                     </Text>
                   </View>
@@ -178,6 +181,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   body: { flexGrow: 0, flexShrink: 1 },
   header: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   title: { flexShrink: 1, color: chatTokens.textPrimary, fontSize: 17, fontWeight: '700' },
+  recipient: { fontSize: 14, color: chatTokens.accentText, fontWeight: '600', marginBottom: 6 },
   headerButton: { minWidth: 48, minHeight: 44, alignItems: 'flex-end', justifyContent: 'center' },
   cancelText: { color: chatTokens.accentText, fontSize: 15, fontWeight: '600' },
   files: { gap: 10, paddingVertical: 10 },

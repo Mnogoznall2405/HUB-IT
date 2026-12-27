@@ -1,3 +1,9 @@
+import { getMailAttachmentLimits } from '../api/mailApi';
+import {
+  checkMailAttachmentLimits,
+  DEFAULT_MAIL_LIMITS,
+  loadMailAttachmentLimits,
+} from './mailAttachmentLimits';
 import {
   MAIL_UPLOAD_MAX_FILE_BYTES,
   buildMailCacheKey,
@@ -6,6 +12,20 @@ import {
   validateDownloadedMailAttachment,
   validateMailUploadFiles,
 } from './nativeMailFiles';
+
+jest.mock('../api/mailApi', () => ({
+  getMailAttachmentLimits: jest.fn(),
+  getMailAttachmentPreview: jest.fn(),
+}));
+
+const mockedGetLimits = getMailAttachmentLimits as jest.Mock;
+
+const smallFile = (index: number) => ({
+  uri: `file:///file-${index}.txt`,
+  name: `file-${index}.txt`,
+  mimeType: 'text/plain',
+  size: 128,
+});
 
 const longMessageId = (suffix: string) => `AAMkAGQzZDJlMTBmLWQxYzYtNDU5NS1hZjdkLWRhNzFmNGVjMTY2Zg${suffix}`;
 const longReference = (suffix: string) => `att2_AAMkAD${'X'.repeat(180)}${suffix}`;
@@ -79,4 +99,56 @@ it('rejects an individual oversized or executable mail attachment', () => {
   expect(() => validateMailUploadFiles([
     { uri: 'file:///run.exe', name: 'run.exe', mimeType: 'application/x-msdownload', size: 128 },
   ])).toThrow('нельзя отправить');
+});
+
+describe('MAIL-50 attachment count and dynamic limits', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('accepts 11 and 50 small files under the raised default count', () => {
+    expect(validateMailUploadFiles(Array.from({ length: 11 }, (_, index) => smallFile(index)))).toHaveLength(11);
+    expect(validateMailUploadFiles(Array.from({ length: 50 }, (_, index) => smallFile(index)))).toHaveLength(50);
+  });
+
+  it('rejects 51 files under the default count and names the actual limit', () => {
+    expect(() => validateMailUploadFiles(Array.from({ length: 51 }, (_, index) => smallFile(index))))
+      .toThrow('не больше 50 файлов');
+  });
+
+  it('applies a smaller server-configured count', () => {
+    const limits = { ...DEFAULT_MAIL_LIMITS, max_files: 2 };
+    expect(validateMailUploadFiles([smallFile(1), smallFile(2)], limits)).toHaveLength(2);
+    expect(() => validateMailUploadFiles([smallFile(1), smallFile(2), smallFile(3)], limits))
+      .toThrow('не больше 2 файлов');
+  });
+
+  it('enforces per-file and total byte boundaries including inline bytes', () => {
+    const atFileLimit = { uri: 'file:///big.pdf', name: 'big.pdf', mimeType: 'application/pdf', size: DEFAULT_MAIL_LIMITS.max_file_bytes };
+    expect(validateMailUploadFiles([atFileLimit])).toHaveLength(1);
+    expect(() => validateMailUploadFiles([{ ...atFileLimit, size: DEFAULT_MAIL_LIMITS.max_file_bytes + 1 }])).toThrow('15 МБ');
+    const entries = [
+      { name: 'a.bin', size: 14 * 1024 * 1024 },
+      { name: 'inline.png', size: 12 * 1024 * 1024, is_inline: true },
+    ];
+    expect(() => checkMailAttachmentLimits(entries, DEFAULT_MAIL_LIMITS)).toThrow('25 МБ');
+    // Inline images do not consume the count even though their bytes count toward the total.
+    expect(() => checkMailAttachmentLimits(
+      [...Array.from({ length: 50 }, (_, index) => ({ name: `f${index}.bin`, size: 100 })), { name: 'i.png', size: 100, is_inline: true }],
+      DEFAULT_MAIL_LIMITS,
+    )).not.toThrow();
+  });
+
+  it('falls back to the shipped defaults when the server payload is malformed or unreachable', async () => {
+    mockedGetLimits.mockResolvedValueOnce({ max_files: 999, max_file_bytes: 123, max_total_bytes: 'big' });
+    await expect(loadMailAttachmentLimits()).resolves.toEqual(DEFAULT_MAIL_LIMITS);
+    mockedGetLimits.mockResolvedValueOnce({ max_files: 7, max_file_bytes: 2 * 1024 * 1024, max_total_bytes: 3 * 1024 * 1024 });
+    await expect(loadMailAttachmentLimits()).resolves.toEqual({
+      max_files: 7,
+      max_file_bytes: 2 * 1024 * 1024,
+      max_total_bytes: 3 * 1024 * 1024,
+    });
+    mockedGetLimits.mockResolvedValueOnce({ max_files: true });
+    await expect(loadMailAttachmentLimits()).resolves.toEqual(DEFAULT_MAIL_LIMITS);
+    mockedGetLimits.mockRejectedValueOnce(new Error('network down'));
+    await expect(loadMailAttachmentLimits()).resolves.toEqual(DEFAULT_MAIL_LIMITS);
+  });
 });

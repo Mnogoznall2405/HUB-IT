@@ -10,6 +10,8 @@ jest.setTimeout(20_000);
 
 const mockExecute = jest.fn();
 let mockOfflineMode = false;
+let mockRestricted = false;
+let mockDisconnected = false;
 let mockChatAccess = true;
 let mockDeniedPermissions: string[] = [];
 const mockNativeUpdaterState = {
@@ -30,6 +32,8 @@ jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
     user: { id: 1, role: 'user' },
     offlineMode: mockOfflineMode,
+    connectivityOffline: mockDisconnected,
+    sessionNetworkRestricted: mockRestricted,
     hasPermission: (permission: string) => !mockDeniedPermissions.includes(permission) && (permission !== 'chat.read' || mockChatAccess),
     checkServerNow: mockCheckServerNow,
   }),
@@ -53,6 +57,8 @@ describe('NativeAppSettingsScreen', () => {
   beforeEach(() => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
     mockOfflineMode = false;
+    mockRestricted = false;
+    mockDisconnected = false;
     mockChatAccess = true;
     mockDeniedPermissions = [];
     mockExecute.mockReset();
@@ -638,6 +644,48 @@ it('does not treat stale complete inventory as ready when scopes are missing', a
   await waitFor(() => expect(view.getByTestId('native-offline-readiness')).toBeTruthy());
   expect(view.queryByText('Списки сохранены')).toBeNull();
   expect(view.getByTestId('native-offline-readiness')).toHaveTextContent(/Не хватает: список писем/);
+});
+
+it('distinguishes connectivity loss, network policy and restored access without losing offline navigation', async () => {
+  mockOfflineMode = true;
+  mockDisconnected = true;
+  const view = await render(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByTestId('native-settings-app-network'));
+  expect(view.getByText(/Повторим проверку, когда сеть вернётся/)).toBeTruthy();
+  mockDisconnected = false;
+  mockRestricted = true;
+  await view.rerender(<NativeAppSettingsScreen />);
+  expect(view.getByText(/Подключитесь к разрешённой сети/)).toBeTruthy();
+  mockRestricted = false;
+  mockOfflineMode = false;
+  await view.rerender(<NativeAppSettingsScreen />);
+  await fireEvent.press(view.getByText('Проверить снова'));
+  expect(mockCheckServerNow).toHaveBeenCalledTimes(1);
+  expect(await view.findAllByText('Связь подтверждена')).not.toHaveLength(0);
+  await fireEvent.press(view.getByText('Сохранённые разделы'));
+  expect(await view.findByTestId('native-offline-coverage')).toBeTruthy();
+});
+
+it('allows a new connection check after timeout and ignores the late result of the first one', async () => {
+  jest.useFakeTimers();
+  try {
+    let finish!: (value: boolean) => void;
+    mockCheckServerNow.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    const view = await render(<NativeAppSettingsScreen initialSection="network" />);
+    expect(mockExecute).not.toHaveBeenCalledWith('update.getState');
+    expect(mockExecute).not.toHaveBeenCalledWith('diagnostics.getState');
+    await fireEvent.press(view.getByText('Проверить снова'));
+    await act(async () => { jest.advanceTimersByTime(SETTINGS_STATE_TIMEOUT_MS); });
+    expect(view.getByText(/Сервер не ответил вовремя/)).toBeTruthy();
+    await fireEvent.press(view.getByText('Проверить снова'));
+    await act(async () => { finish(false); });
+    expect(view.queryByText('Сервер пока недоступен.')).toBeNull();
+    expect(view.getByText('Можно работать с данными сервера.')).toBeTruthy();
+    expect(mockCheckServerNow).toHaveBeenCalledTimes(2);
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('reports an unreachable server honestly instead of fake success', async () => {

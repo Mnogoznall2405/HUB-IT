@@ -143,7 +143,7 @@ it.each(['search', 'summary'])('clears results on a 403 from %s even if the othe
   expect(view.queryByText('PC-01')).toBeNull();
   await act(async () => { finish(); });
   expect(view.queryByText('PC-01')).toBeNull();
-  expect(view.queryByText(/Всего: 1/)).toBeNull();
+  expect(view.queryByLabelText('Всего: 1')).toBeNull();
   await fireEvent.press(view.getByTestId('native-computers-retry'));
   await view.findByText('PC-01');
 });
@@ -199,7 +199,7 @@ it('shows and paginates results while summary is pending and ignores late statis
   await fireEvent(input, 'submitEditing');
   await waitFor(() => expect(view.queryByText('PC-01')).toBeNull());
   await act(async () => { finish({ total: 2, unassigned: 0, statuses: {}, branches: {}, outlook: {} }); });
-  expect(view.getByText(/Всего: 1/)).toBeTruthy();
+  expect(view.getByLabelText('Всего: 1')).toBeTruthy();
   expect(view.getByText('PC-02')).toBeTruthy();
 });
 

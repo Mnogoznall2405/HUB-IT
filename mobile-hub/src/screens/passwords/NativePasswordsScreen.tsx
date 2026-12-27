@@ -39,7 +39,7 @@ import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import { NativePasswordEntryCard } from '../../components/passwords/NativePasswordEntryCard';
 import { generateVaultPasswordWithCrypto } from '../../passwords/vaultPasswordGenerator';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { NativeAppliedChip, NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
@@ -77,7 +77,7 @@ function SheetActionButton({
   label: string;
   icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
   onPress: () => void;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   disabled?: boolean;
   primary?: boolean;
   danger?: boolean;
@@ -120,7 +120,7 @@ function PasswordVisibilityCountdown({ until, color }: { until: number; color: s
 export function NativePasswordsScreen() {
   const { biometricEnabled, hasPermission, offlineMode, user } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('passwords.read');
   const canWrite = hasPermission('passwords.write');
@@ -729,7 +729,7 @@ export function NativePasswordsScreen() {
             >
               <Text style={styles.primaryActionText}>Повторить защиту</Text>
             </Pressable>
-          ) : <ActivityIndicator color={tokens.primary} />}
+          ) : <ActivityIndicator color={tokens.accentText} />}
         </AccountSectionCard>
       </AccountScreenScaffold>
     );
@@ -777,7 +777,7 @@ export function NativePasswordsScreen() {
           onPress={() => setFiltersOpen(true)}
         />
       </View>
-      {loading && entries.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем метаданные…</Text></View> : null}
+      {loading && entries.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем метаданные…</Text></View> : null}
       {!loading && error && entries.length === 0 ? <Pressable testID="native-passwords-retry" onPress={() => { void load(); }} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
     </View>
   );
@@ -798,10 +798,10 @@ export function NativePasswordsScreen() {
               onPress={openCreateEditor}
               style={[styles.iconButton, { opacity: offlineMode ? 0.4 : 1 }]}
             >
-              <MaterialCommunityIcons name="plus" size={25} color={tokens.primary} />
+              <MaterialCommunityIcons name="plus" size={25} color={tokens.accentText} />
             </Pressable>
           ) : null}
-          <Pressable accessibilityRole="button" accessibilityLabel="Защита паролей" onPress={() => Alert.alert('Защищено отпечатком', 'Пароль загружается после подтверждения личности. Он не сохраняется в офлайн-кэше и скрывается при сворачивании приложения.')} style={styles.iconButton}><MaterialCommunityIcons name="shield-lock-outline" size={23} color={tokens.primary} /></Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Защита паролей" onPress={() => Alert.alert('Защищено отпечатком', 'Пароль загружается после подтверждения личности. Он не сохраняется в офлайн-кэше и скрывается при сворачивании приложения.')} style={styles.iconButton}><MaterialCommunityIcons name="shield-lock-outline" size={23} color={tokens.accentText} /></Pressable>
         </View>
       )}
       scroll={false}
@@ -873,7 +873,7 @@ export function NativePasswordsScreen() {
                   offlineMode && { opacity: 0.5 },
                 ]}
               >
-                <MaterialCommunityIcons name="folder-cog-outline" size={21} color={tokens.primary} />
+                <MaterialCommunityIcons name="folder-cog-outline" size={21} color={tokens.accentText} />
                 <Text style={[styles.manageGroupsText, { color: tokens.textPrimary }]}>Управление группами</Text>
                 <View style={styles.flex} />
                 <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
@@ -951,8 +951,8 @@ export function NativePasswordsScreen() {
                             pressed && { opacity: 0.8 },
                           ]}
                         >
-                          <MaterialCommunityIcons name="plus" size={17} color={tokens.primary} />
-                          <Text style={[styles.groupChipText, { color: tokens.primary }]}>Новая</Text>
+                          <MaterialCommunityIcons name="plus" size={17} color={tokens.accentText} />
+                          <Text style={[styles.groupChipText, { color: tokens.accentText }]}>Новая</Text>
                         </Pressable>
                       ) : null}
                     </View>
@@ -1168,7 +1168,7 @@ export function NativePasswordsScreen() {
                     </View>
                     {actionBusy && actionBusy !== 'unlock' ? (
                       <View accessibilityLiveRegion="polite" style={styles.busyRow}>
-                        <ActivityIndicator size="small" color={tokens.primary} />
+                        <ActivityIndicator size="small" color={tokens.accentText} />
                         <Text style={[styles.busyText, { color: tokens.textSecondary }]}>Защищённая операция…</Text>
                       </View>
                     ) : null}
@@ -1225,7 +1225,7 @@ export function NativePasswordsScreen() {
                   <Text style={styles.primaryActionText}>Добавить</Text>
                 </Pressable>
               </View>
-              {groupsLoading ? <ActivityIndicator color={tokens.primary} /> : null}
+              {groupsLoading ? <ActivityIndicator color={tokens.accentText} /> : null}
               {!groupsLoading && !adminGroups.length ? <Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Групп пока нет.</Text> : null}
               {adminGroups.map((item) => {
                 const draft = groupDrafts[item.id] ?? item.name;
@@ -1256,7 +1256,7 @@ export function NativePasswordsScreen() {
                           accessibilityState={{ disabled: groupSaving || !dirty }}
                           style={[styles.groupRowButton, { borderColor: tokens.border, opacity: (groupSaving || !dirty) ? 0.5 : 1 }]}
                         >
-                          <Text style={[styles.groupRowButtonText, { color: tokens.primary }]}>Сохранить</Text>
+                          <Text style={[styles.groupRowButtonText, { color: tokens.accentText }]}>Сохранить</Text>
                         </Pressable>
                         <Pressable
                           testID={`native-passwords-group-archive-${item.id}`}

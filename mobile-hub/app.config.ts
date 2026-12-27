@@ -61,7 +61,17 @@ const config: ExpoConfig = {
       },
     ],
     'expo-asset',
-    'expo-font',
+    ['expo-font', {
+      android: {
+        fonts: [{
+          fontFamily: 'Manrope',
+          fontDefinitions: [
+            { path: './assets/Manrope-Bold.ttf', weight: 700 },
+            { path: './assets/Manrope-ExtraBold.ttf', weight: 800 },
+          ],
+        }],
+      },
+    }],
     'expo-video',
     [
       'expo-camera',

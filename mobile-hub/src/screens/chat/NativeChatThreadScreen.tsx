@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   FlatList,
   Image,
@@ -160,11 +159,11 @@ import {
   getTrailingMentionQuery,
   replaceTrailingMention,
 } from '../../components/chat/ChatMentionSuggestions';
-import { ChatMessageSearch } from '../../components/chat/ChatMessageSearch';
+import { ChatMessageSearch, ChatSearchNavigation } from '../../components/chat/ChatMessageSearch';
 import { ChatImageEditorSheet } from '../../components/chat/ChatImageEditorSheet';
 import { ChatTaskShareSheet } from '../../components/chat/ChatTaskShareSheet';
 import { ForwardMessageSheet } from '../../components/chat/ForwardMessageSheet';
-import { MessageActionsSheet } from '../../components/chat/MessageActionsSheet';
+import { MessagePeopleSheet, type MessagePeopleTarget } from '../../components/chat/MessagePeopleSheet';
 import { SwipeableChatBubble } from '../../components/chat/SwipeableChatBubble';
 import {
   NativeFilePermissionError,
@@ -214,6 +213,10 @@ type ChatThreadSnapshot = NativeChatThreadSnapshot;
 
 const CHAT_LIST_MAINTAIN_VISIBLE_POSITION = { minIndexForVisible: 0 };
 const CHAT_LIST_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 10 };
+const CHAT_THREAD_PATTERN_SOURCE = {
+  light: require('../../../assets/chat-doodle-light.png'),
+  dark: require('../../../assets/chat-doodle-dark.png'),
+} as const;
 // The backend watch set is global: the newest focused thread owns it. A stale
 // blur/unmount cleanup must not clear the watch a newer screen just set.
 let presenceWatchToken = 0;
@@ -353,6 +356,7 @@ export function NativeChatThreadScreen({
     cancelComposerMode,
     handleVoiceRecordingChange,
   } = composerState;
+  const [people, setPeople] = useState<MessagePeopleTarget | null>(null);
   const [actionMessage, setActionMessage] = useState<ChatMessage | null>(null);
   const [actionAnchor, setActionAnchor] = useState<ChatMenuAnchor | null>(null);
   const [attachmentTransfers, setAttachmentTransfers] = useState<Record<string, ChatAttachmentTransfer>>({});
@@ -864,7 +868,6 @@ export function NativeChatThreadScreen({
     copyMessageText,
     copyMessageLink,
     prepareReport,
-    showMessageReads,
     togglePinnedMessage,
     unpinMessage,
     runAiAction,
@@ -954,6 +957,7 @@ export function NativeChatThreadScreen({
     setSelectedMessageIds([]);
     setAiBots([]);
     setActionMessage(null);
+    setPeople(null);
     setActionAnchor(null);
     setHighlightedMessageId(null);
     setFocusAnchorId(null);
@@ -964,19 +968,12 @@ export function NativeChatThreadScreen({
   }, [conversationId, user?.id, setAttachmentActionTarget, setSaveToMyFilesTarget, setHasNewer, setNewerCursor,
     setHasOlder, setOlderCursor, setMediaViewer, setSelectedMessageIds]);
 
-  // F-REACTORS: long-press a reaction chip → "who reacted" (names from the
-  // member/user directory already loaded for mentions and the header).
-  const reactorNameById = useMemo(() => {
-    const map = new Map<number, string>();
-    (chatUsers || []).forEach((entry) => {
-      map.set(Number(entry.id), String(entry.full_name || entry.username || `Участник ${entry.id}`));
-    });
-    (conversation?.members || []).forEach((member) => {
-      map.set(Number(member.user.id), String(member.user.full_name || member.user.username || `Участник ${member.user.id}`));
-    });
-    if (user?.id) map.set(Number(user.id), 'Вы');
+  const reactorUsers = useMemo(() => {
+    const map = new Map<number, ChatUserSummary>();
+    chatUsers.forEach((entry) => map.set(entry.id, entry));
+    conversation?.members?.forEach((member) => map.set(member.user.id, member.user));
     return map;
-  }, [chatUsers, conversation?.members, user?.id]);
+  }, [chatUsers, conversation?.members]);
   // F-MENTION-JUMP: "@" button → first (oldest) unread mention of me.
   const unreadMentionMessageId = useMemo(
     () => findUnreadMentionMessageId(
@@ -987,14 +984,9 @@ export function NativeChatThreadScreen({
     [conversation?.viewer_last_read_seq, messages, user?.id],
   );
 
-  const showReactionUsers = useCallback((message: ChatMessage, emoji: string, userIds: number[]) => {
-    const names = (userIds || [])
-      .map((id) => reactorNameById.get(Number(id)) || `Участник ${id}`);
-    Alert.alert(
-      `Реакция ${emoji}`,
-      names.length ? names.join('\n') : 'Нет данных об авторах реакции',
-    );
-  }, [reactorNameById]);
+  const showReactionUsers = useCallback((message: ChatMessage, emoji: string) => {
+    setPeople({ message, emoji });
+  }, []);
 
   const { renderMessage, renderLiftedBubble } = useThreadRender({
     conversation,
@@ -1079,6 +1071,11 @@ export function NativeChatThreadScreen({
         testID="native-chat-thread-keyboard"
         style={styles.container}
       >
+        <View
+          style={[styles.container, actionMessage && styles.menuBackground]}
+          importantForAccessibility={actionMessage ? 'no-hide-descendants' : 'auto'}
+          accessibilityElementsHidden={Boolean(actionMessage)}
+        >
         {selectedMessages.length ? (
           <ChatSelectionHeader
             // Count by ids that still resolve to the visible window — a
@@ -1099,7 +1096,7 @@ export function NativeChatThreadScreen({
             onCopy={copySelected}
             onDelete={deleteSelected}
           />
-        ) : (
+        ) : searchOpen ? null : (
           <ChatHeader
             title={title}
             subtitle={headerSubtitle}
@@ -1118,6 +1115,10 @@ export function NativeChatThreadScreen({
         )}
         {searchOpen ? (
           <ChatMessageSearch
+            day={searchState.searchDay}
+            onDay={(day) => void runSearch(day)}
+            onClearDay={searchState.clearDay}
+            focused={searchState.resultIndex !== null}
             query={searchQuery}
             onChangeQuery={(value) => {
               setSearchQuery(value);
@@ -1133,8 +1134,18 @@ export function NativeChatThreadScreen({
             results={searchResults}
             loading={searching}
             searched={searchCompleted}
-            onSelect={(message) => void focusSearchResult(message)}
+            onSelect={(message, index) => void focusSearchResult(message, index)}
           />
+        ) : null}
+        {conversationReady && conversation?.kind === 'task' && conversation.task_id && !conversation.task_missing
+          && !searchOpen && !selectedMessageIds.length && hasPermission('tasks.read') ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Открыть карточку задачи"
+            onPress={() => openTask(conversation.task_id!)}
+            style={({ pressed }) => [styles.taskLink, pressed && { opacity: 0.75 }]}>
+            <MaterialCommunityIcons name="clipboard-check-outline" size={20} color={chatTokens.accentText} />
+            <Text style={[styles.pinnedLabel, { flex: 1, fontSize: 14 }]}>Открыть карточку задачи</Text>
+            <MaterialCommunityIcons name="chevron-right" size={21} color={chatTokens.accentText} />
+          </Pressable>
         ) : null}
         {pinnedMessageId ? (
           <View style={styles.pinnedBar}>
@@ -1179,7 +1190,7 @@ export function NativeChatThreadScreen({
         ) : (
           <Animated.View style={[styles.listWrap, listKeyboardStyle]}>
           <Image
-            source={require('../../../assets/chat-pattern.png')}
+            source={CHAT_THREAD_PATTERN_SOURCE[chatTokens.scheme]}
             style={styles.pattern}
             resizeMode="repeat"
             accessibilityElementsHidden
@@ -1261,7 +1272,15 @@ export function NativeChatThreadScreen({
         ) : null}
 
         <KeyboardStickyView>
-        {canCompose ? (
+        {searchOpen && searchState.resultIndex !== null ? (
+          <ChatSearchNavigation
+            index={searchState.resultIndex}
+            count={searchResults.length}
+            busy={searching}
+            onList={() => searchState.setResultIndex(null)}
+            onJump={(index) => void focusSearchResult(searchResults[index], index)}
+          />
+        ) : canCompose ? (
           <>
           {offlineMode ? (
             <Text
@@ -1337,7 +1356,21 @@ export function NativeChatThreadScreen({
           </View>
         )}
         </KeyboardStickyView>
+        </View>
+        {people && people.message.conversation_id === conversationId ? (
+          <MessagePeopleSheet
+            key={`${people.message.id}:${people.emoji || 'reads'}`}
+            target={people}
+            userId={user?.id}
+            users={reactorUsers}
+            onClose={() => setPeople(null)}
+          />
+        ) : null}
         <ChatThreadOverlays
+          offline={offlineMode}
+          onSearch={() => setSearchOpen(true)}
+          canEmail={hasPermission('mail.access')}
+          onReads={(message) => setPeople({ message })}
           attachmentMentions={mentionSuggestions}
           attachmentContext={canCompose && composerMode ? (
             <ChatComposerContext
@@ -1373,14 +1406,16 @@ export function NativeChatThreadScreen({
       </View>
       </ChatInteractiveBackGesture>
       <NativeToastHost />
-      <ChatConfirmHost />
+      <ChatConfirmHost key={`${conversationId}:${user?.id}`} />
     </SafeAreaView>
   );
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: chatTokens.threadBg },
+  taskLink: { backgroundColor: chatTokens.panelBg, paddingHorizontal: 16, minHeight: 44, gap: 10, flexDirection: 'row', alignItems: 'center' },
   container: { flex: 1, backgroundColor: chatTokens.threadBg, overflow: 'visible' },
+  menuBackground: Platform.OS === 'android' && Number(Platform.Version) >= 31 ? { filter: [{ blur: 4 }] } : {},
   listWrap: { flex: 1 },
   pattern: {
     position: 'absolute',
@@ -1388,7 +1423,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    opacity: chatTokens.scheme === 'dark' ? 0.10 : 0.05,
+    opacity: chatTokens.scheme === 'dark' ? 0.07 : 0.13,
   },
   list: { flexGrow: 1, justifyContent: 'flex-start', paddingHorizontal: 12, paddingVertical: 8 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
@@ -1455,14 +1490,23 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 12,
-    color: chatTokens.textSecondary,
+    color: '#ffffff',
     backgroundColor: chatTokens.datePillBg,
     fontSize: 12,
     fontWeight: '700',
   },
-  unreadSeparator: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 8 },
-  unreadLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: chatTokens.composerActionBg },
-  unreadText: { color: chatTokens.accentText, fontSize: 12, fontWeight: '700' },
+  unreadSeparator: {
+    marginHorizontal: -12,
+    marginVertical: 8,
+    paddingVertical: 5,
+    backgroundColor: chatTokens.panelBg,
+  },
+  unreadText: {
+    color: chatTokens.accentText,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
   pinnedBar: {
     minHeight: 52,
     flexDirection: 'row',

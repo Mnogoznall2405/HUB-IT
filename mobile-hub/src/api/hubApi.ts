@@ -8,6 +8,10 @@ export type HubDashboardTask = {
   is_overdue?: boolean;
   has_unread_comments?: boolean;
   created_by_user_id?: number | null;
+  created_by_full_name?: string | null;
+  created_by_username?: string | null;
+  integration_kind?: string | null;
+  integration_payload?: { pending_groups_total?: number } | null;
   controller_user_id?: number | null;
   [key: string]: unknown;
 };

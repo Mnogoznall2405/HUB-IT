@@ -29,7 +29,7 @@ export const NativeEquipmentWorkHistoryCard = memo(function NativeEquipmentWorkH
       style={[styles.card, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
     >
       <View style={[styles.icon, { backgroundColor: tokens.accentSoft }]}>
-        <MaterialCommunityIcons name={ICONS[history.kind]} size={22} color={tokens.primary} />
+        <MaterialCommunityIcons name={ICONS[history.kind]} size={22} color={tokens.accentText} />
       </View>
       <View style={styles.body}>
         <Text style={[styles.title, { color: tokens.textPrimary }]}>{label}</Text>

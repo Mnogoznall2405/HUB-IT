@@ -91,7 +91,7 @@ export function NativeScanBatchPanel({
           onPress={onToggleExpanded}
           style={[styles.strip, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
         >
-          <MaterialCommunityIcons name="qrcode-scan" size={17} color={tokens.primary} />
+          <MaterialCommunityIcons name="qrcode-scan" size={17} color={tokens.accentText} />
           <Text style={[styles.stripText, { color: tokens.textPrimary }]}>Выбрано: {items.length}</Text>
           <MaterialCommunityIcons name="chevron-up" size={19} color={tokens.iconMuted} />
         </Pressable>

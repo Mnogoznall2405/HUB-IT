@@ -89,7 +89,7 @@ function InlineMarkdown({ text, tokens }: { text: string; tokens: FluentTokens }
               key={index}
               accessibilityRole="link"
               onPress={() => { void Linking.openURL(url); }}
-              style={[styles.link, { color: tokens.primary }]}
+              style={[styles.link, { color: tokens.accentText }]}
             >
               {link[1]}
             </Text>
@@ -119,7 +119,7 @@ export function FeedMarkdownText({ value, tokens }: { value: string; tokens: Flu
           return <View key={block.key} style={styles.listRow}><MaterialCommunityIcons name={block.checked ? 'checkbox-marked' : 'checkbox-blank-outline'} size={18} color={block.checked ? tokens.primary : tokens.iconMuted} /><Text style={[styles.listText, { color: tokens.textPrimary }]}><InlineMarkdown text={block.text} tokens={tokens} /></Text></View>;
         }
         if (block.kind === 'bullet' || block.kind === 'number') {
-          return <View key={block.key} style={styles.listRow}><Text style={[styles.marker, { color: tokens.primary }]}>{block.kind === 'number' ? `${block.level}.` : '•'}</Text><Text style={[styles.listText, { color: tokens.textPrimary }]}><InlineMarkdown text={block.text} tokens={tokens} /></Text></View>;
+          return <View key={block.key} style={styles.listRow}><Text style={[styles.marker, { color: tokens.accentText }]}>{block.kind === 'number' ? `${block.level}.` : '•'}</Text><Text style={[styles.listText, { color: tokens.textPrimary }]}><InlineMarkdown text={block.text} tokens={tokens} /></Text></View>;
         }
         return <Text key={block.key} style={[styles.paragraph, { color: tokens.textPrimary }]}><InlineMarkdown text={block.text} tokens={tokens} /></Text>;
       })}

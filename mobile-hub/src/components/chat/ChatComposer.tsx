@@ -131,7 +131,6 @@ export function ChatComposer({
   };
   return (
     <View style={styles.dock} onLayout={onLayout}>
-      <ChatComposerContext mode={voiceRecording ? null : mode} label={contextLabel} preview={contextPreview} onCancel={onCancelMode} onOpen={onOpenContext} busy={busy} />
       {uploadLabel ? (
         <View style={styles.upload} accessibilityLiveRegion="polite">
           <Text style={styles.uploadLabel} numberOfLines={1}>{uploadLabel}</Text>
@@ -171,14 +170,13 @@ export function ChatComposer({
               accessibilityRole="button"
               accessibilityLabel="Отменить запись"
             >
-              <MaterialCommunityIcons name="close" size={22} color={chatTokens.dangerText} />
+              <MaterialCommunityIcons name="delete-outline" size={23} color={chatTokens.dangerText} />
             </Pressable>
             <View
               style={styles.recordingShell}
               accessibilityLiveRegion="polite"
               accessibilityLabel={`Запись голосового сообщения ${voiceDurationLabel}`}
             >
-              <ChatVoiceRecordingMeter level={voiceLevel} />
               <View style={styles.recordingMeta}>
                 <Text style={styles.recordingLabel}>{voiceDurationLabel}</Text>
                 {!voiceHoldLocked ? (
@@ -189,10 +187,11 @@ export function ChatComposer({
                       voiceHoldHint === 'lock' && styles.holdHintLock,
                     ]}
                   >
-                    {voiceHoldHintLabel(voiceHoldHint)}
+                    {voiceHoldHint === 'record' ? '← Отмена' : voiceHoldHintLabel(voiceHoldHint)}
                   </Text>
                 ) : null}
               </View>
+              <ChatVoiceRecordingMeter level={voiceLevel} />
             </View>
             {voiceHoldLocked ? (
               <Pressable
@@ -211,58 +210,65 @@ export function ChatComposer({
               </Pressable>
             ) : (
               <View style={styles.holdLockBadge} accessibilityElementsHidden>
+                <View style={styles.lockGuide} pointerEvents="none">
+                  <MaterialCommunityIcons name="chevron-up" color={chatTokens.accentText} size={22} />
                 <MaterialCommunityIcons
                   name={voiceHoldHint === 'lock' ? 'lock' : 'lock-outline'}
                   size={18}
                   color={voiceHoldHint === 'lock' ? chatTokens.accentText : chatTokens.textSecondary}
                 />
+                </View>
+                <MaterialCommunityIcons name="microphone" color={chatTokens.composerActionText} size={24} />
               </View>
             )}
           </>
         ) : (
           <>
             <View style={styles.inputShell}>
-              {onEmojiPress ? (
-                <Pressable
-                  onPress={onEmojiPress}
-                  disabled={busy}
-                  style={({ pressed }) => [styles.emojiButton, pressed && styles.sendBtnPressed]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Открыть эмодзи"
-                >
-                  <MaterialCommunityIcons name="emoticon-outline" size={24} color={chatTokens.textSecondary} />
-                </Pressable>
-              ) : null}
-              <AnimatedInput
-                ref={inputRef}
-                value={value}
-                onChangeText={onChangeText}
-                placeholder={placeholder}
-                placeholderTextColor={chatTokens.textSecondary}
-                accessibilityLabel="Текст сообщения"
-                style={[styles.input, { height: inputHeight }]}
-                onContentSizeChange={(event) => resizeInput(event.nativeEvent.contentSize.height)}
-                onFocus={onInputFocus}
-                multiline
-                maxLength={10000}
-                editable={!busy}
-              />
-              {onAttachmentPress ? (
-                <Pressable
-                  onPress={onAttachmentPress}
-                  disabled={busy}
-                  style={({ pressed }) => [
-                    styles.attachmentButton,
-                    busy && styles.sendBtnDisabled,
-                    pressed && !busy && styles.sendBtnPressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Добавить вложение"
-                  accessibilityState={{ disabled: busy }}
-                >
-                  <MaterialCommunityIcons name="paperclip" size={25} color={chatTokens.textSecondary} />
-                </Pressable>
-              ) : null}
+              <ChatComposerContext mode={voiceRecording ? null : mode} label={contextLabel} preview={contextPreview} onCancel={onCancelMode} onOpen={onOpenContext} busy={busy} />
+              <View style={styles.inputRow}>
+                {onEmojiPress ? (
+                  <Pressable
+                    onPress={onEmojiPress}
+                    disabled={busy}
+                    style={({ pressed }) => [styles.emojiButton, pressed && styles.sendBtnPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Открыть эмодзи"
+                  >
+                    <MaterialCommunityIcons name="emoticon-outline" size={24} color={chatTokens.textSecondary} />
+                  </Pressable>
+                ) : null}
+                <AnimatedInput
+                  ref={inputRef}
+                  value={value}
+                  onChangeText={onChangeText}
+                  placeholder={placeholder}
+                  placeholderTextColor={chatTokens.textSecondary}
+                  accessibilityLabel="Текст сообщения"
+                  style={[styles.input, { height: inputHeight }]}
+                  onContentSizeChange={(event) => resizeInput(event.nativeEvent.contentSize.height)}
+                  onFocus={onInputFocus}
+                  multiline
+                  maxLength={10000}
+                  editable={!busy}
+                />
+                {onAttachmentPress ? (
+                  <Pressable
+                    onPress={onAttachmentPress}
+                    disabled={busy}
+                    style={({ pressed }) => [
+                      styles.attachmentButton,
+                      busy && styles.sendBtnDisabled,
+                      pressed && !busy && styles.sendBtnPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel="Добавить вложение"
+                    accessibilityState={{ disabled: busy }}
+                  >
+                    <MaterialCommunityIcons name="paperclip" size={25} color={chatTokens.textSecondary} />
+                  </Pressable>
+                ) : null}
+              </View>
             </View>
             <Pressable
               style={({ pressed }) => [
@@ -336,11 +342,11 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     paddingTop: 6,
     paddingBottom: 7,
   },
+  inputRow: { flexDirection: 'row', alignItems: 'flex-end' },
   inputShell: {
     flex: 1,
+    minWidth: 0,
     minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
     overflow: 'hidden',
     borderRadius: 22,
     backgroundColor: chatTokens.composerInputBg,
@@ -352,7 +358,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     flex: 1,
     maxHeight: 120,
     minHeight: 44,
-    paddingLeft: 14,
+    paddingLeft: 6,
     paddingRight: 4,
     paddingVertical: 10,
     fontSize: 16,
@@ -374,7 +380,7 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     justifyContent: 'center',
   },
   emojiButton: {
-    width: 42,
+    width: 44,
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
@@ -407,9 +413,12 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   holdLockBadge: {
     width: 44,
     height: 44,
+    borderRadius: 22,
+    backgroundColor: chatTokens.composerActionBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  lockGuide: { position: 'absolute', bottom: 52, alignItems: 'center', gap: 4, padding: 10, borderRadius: 22, backgroundColor: chatTokens.composerInputBg },
   sendBtnPressed: { transform: [{ scale: 0.96 }], opacity: 0.9 },
   sendBtnDisabled: { opacity: 0.45 },
 });

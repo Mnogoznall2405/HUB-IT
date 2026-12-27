@@ -13,7 +13,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { NativeGroupsAccessGroupCard } from '../../components/groupsAccess/NativeGroupsAccessCards';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { NativeAppliedChip, NativeFilterButton } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
@@ -29,7 +29,7 @@ function formatDateTime(value: string): string {
 export function NativeGroupsAccessScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const emptyListInset = useNativeBottomNavInset();
   const canRead = hasPermission('groups_access.read');
   const [branch, setBranch] = useState('');
@@ -221,7 +221,7 @@ export function NativeGroupsAccessScreen() {
       ) : null}
       <AccountSectionCard tokens={tokens} title="О данных доступа" collapsible>
       <View style={[styles.boundaryBanner, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <MaterialCommunityIcons name="shield-check-outline" size={23} color={tokens.primary} />
+        <MaterialCommunityIcons name="shield-check-outline" size={23} color={tokens.accentText} />
         <View style={styles.flex}>
           <Text style={[styles.boundaryTitle, { color: tokens.textPrimary }]}>Безопасный просмотр снимка AD</Text>
           <Text style={[styles.boundaryText, { color: tokens.textSecondary }]}>Доступны постраничный поиск папок и уровни доступа. Сотрудники, состав групп, Excel и синхронизация пока не поддерживаются на мобильном устройстве.</Text>
@@ -249,7 +249,7 @@ export function NativeGroupsAccessScreen() {
           />
         ) : null}
       </View>
-      {loading && groups.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : null}
+      {loading && groups.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
       {!loading && error && groups.length === 0 ? <Pressable testID="native-groups-access-retry" onPress={refresh} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
     </View>
   );
@@ -267,7 +267,7 @@ export function NativeGroupsAccessScreen() {
         contentContainerStyle={groups.length ? [styles.list, { paddingBottom: emptyListInset }] : [styles.emptyList, { paddingBottom: emptyListInset }]}
         ListHeaderComponent={header}
         ListEmptyComponent={!loading && !error && !offlineMode ? <Text style={[styles.emptyText, { color: tokens.textSecondary }]}>По выбранным фильтрам ничего не найдено.</Text> : null}
-        ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.footer} color={tokens.primary} /> : null}
+        ListFooterComponent={loadingMore ? <ActivityIndicator style={styles.footer} color={tokens.accentText} /> : null}
         renderItem={({ item }) => <NativeGroupsAccessGroupCard group={item} tokens={tokens} />}
         onEndReached={() => { void loadMore(); }}
         onEndReachedThreshold={0.45}

@@ -4,6 +4,7 @@ import type { ComponentProps, ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,14 +14,16 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { resolveAvatarUrl } from '../account/accountFormat';
 import * as docflowApi from '../api/docflowApi';
 import type { DocflowInboxSummary } from '../api/docflowApi';
 import * as hubApi from '../api/hubApi';
-import type { HubDashboard } from '../api/hubApi';
+import type { HubDashboard, HubDashboardTask } from '../api/hubApi';
 import { formatApiError } from '../api/formatError';
 import { useAuth } from '../auth/AuthContext';
 import { formatNativeSnapshotSavedAt, readNativeSnapshot, writeNativeSnapshot } from '../cache/nativeSnapshotCache';
 import { NativeDocflowAbsencesSection } from '../components/docflow/NativeDocflowAbsencesSection';
+import { Cover } from '../components/ui/WorkspaceVisuals';
 import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
 import { NATIVE_DATABASE_ENABLED } from '../database/nativeDatabaseFeature';
 import { openNativeNotifications, openPortalPath } from '../navigation/moduleRegistry';
@@ -31,7 +34,8 @@ import {
   normalizeDashboardLayoutSections,
   type DashboardSectionKey,
 } from '../preferences/preferenceNormalizers';
-import { useFluentTokens, type FluentTokens } from '../theme/fluentTokens';
+import { heading, identityColor, ink, raised, useWorkspaceTokens, type FluentTokens } from '../theme/workspaceTokens';
+import { radius, type as typeScale } from '../theme/typography';
 import { hubRealtimeSocket } from '../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../realtime/useFocusedRealtimeRefresh';
 import { DashboardCustomizeSheet, SECTION_META } from './DashboardCustomizeSheet';
@@ -43,6 +47,8 @@ import {
   formatShortDateTime,
   formatTodayLabel,
   getFirstName,
+  getAccountDisplayName,
+  getAccountInitials,
   getGreeting,
 } from './dashboardFormat';
 import {
@@ -77,7 +83,7 @@ export function DashboardScreen() {
 function DashboardContent() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences, loading: preferencesLoading, savePreferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
   const [payload, setPayload] = useState<HubDashboard>(EMPTY_DASHBOARD);
   const [communicationCounts, setCommunicationCounts] = useState({ chat: 0, mail: 0 });
@@ -343,29 +349,37 @@ function DashboardContent() {
           />
         )}
       >
-        <DashboardLocalSearch tokens={tokens} />
         <TodayHeader
           tokens={tokens}
           greeting={`${getGreeting()}, ${getFirstName(user)}`}
+          summary={showSummary && !loading ? [
+            tasksVisible && canReadTasks && `Задачи: ${unreadCounts.tasks_open_total ?? unreadCounts.tasks_open ?? payload.my_tasks?.total ?? nearestTasks.length}`,
+            canReadMail && `Почта: ${communicationCounts.mail}`,
+          ].filter(Boolean).join('   ·   ') : ''}
           todayLabel={formatTodayLabel()}
-          loading={loading}
           offline={offlineMode}
-          updatedAt={updatedAt}
+          onRefresh={() => { void loadDashboard(); }}
+          customizeDisabled={preferencesLoading}
+          onCustomize={() => { setCustomizeError(''); setCustomizeOpen(true); }}
+        />
+
+        {offlineMode ? <OfflineSummary tokens={tokens} updatedAt={updatedAt} loading={loading} /> : null}
+
+        <QuickActions
+          tokens={tokens}
+          offline={offlineMode}
           showTasks={offlineMode ? canReadTasks : canCreateTasks}
           canReadChat={canReadChat}
           canReadMail={canReadMail}
           canScanQr={canScanInventoryQr}
           onScanQr={() => openPortalPath('/database?scan=1')}
-          onRefresh={() => { void loadDashboard(); }}
-          customizeDisabled={preferencesLoading}
-          onCustomize={() => { setCustomizeError(''); setCustomizeOpen(true); }}
         />
 
         <HomePinsStatus tokens={tokens} />
         <HomePins tokens={tokens} />
 
         {error ? (
-          <View style={[styles.errorBox, { backgroundColor: 'rgba(197, 15, 31, 0.08)' }]}>
+          <View style={[styles.errorBox, { backgroundColor: tokens.errorSoft }]}>
             <Text style={[styles.errorText, { color: tokens.error }]}>{error}</Text>
           </View>
         ) : null}
@@ -461,12 +475,12 @@ function OfflineSummary({ tokens, updatedAt, loading }: { tokens: FluentTokens; 
   const title = sessionNetworkRestricted ? 'Доступ из этой сети запрещён'
     : checking ? 'Проверяем связь…' : failed ? 'Сервер пока не отвечает' : 'Офлайн';
   return (
-    <View style={[styles.offline, { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft }]}>
-      <View style={styles.headerTop}>
+    <View style={[styles.card, { backgroundColor: tokens.panelSolid }]}>
+      <View style={styles.offlineTop}>
         <MaterialCommunityIcons name="cloud-off-outline" size={22} color={tokens.textSecondary} />
         <View style={styles.headerText} accessibilityLiveRegion="polite" accessible>
-          <Text style={[styles.offlineTitle, { color: tokens.textPrimary }]}>{title}</Text>
-          <Text style={[styles.offlineDetail, { color: tokens.textSecondary }]}>
+          <Text style={[typeScale.body, { color: tokens.textPrimary }]}>{title}</Text>
+          <Text style={[typeScale.caption, { color: tokens.textSecondary, marginTop: 2 }]}>
             {updatedAt ? `Сводка от ${formatNativeSnapshotSavedAt(updatedAt)}` : loading ? 'Открываем данные…' : 'Нет сохранённой сводки'}
           </Text>
         </View>
@@ -478,7 +492,7 @@ function OfflineSummary({ tokens, updatedAt, loading }: { tokens: FluentTokens; 
         onPress={() => router.push({ pathname: '/(shell)/menu/settings/app', params: { section: 'offline' } } as never)}
         style={({ pressed }) => [styles.offlineLink, pressed && { opacity: 0.7 }]}
       >
-        <Text style={[styles.offlineLinkText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>
+        <Text style={[styles.offlineLinkText, { color: tokens.accentText }]}>
           Офлайн-данные и очередь
         </Text>
         <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
@@ -490,96 +504,197 @@ function OfflineSummary({ tokens, updatedAt, loading }: { tokens: FluentTokens; 
 function TodayHeader({
   tokens,
   greeting,
+  summary,
   todayLabel,
-  loading,
   offline,
-  updatedAt,
-  showTasks,
-  canReadChat,
-  canReadMail,
-  canScanQr,
-  onScanQr,
   onRefresh,
   customizeDisabled = false,
   onCustomize,
 }: {
   tokens: FluentTokens;
   greeting: string;
+  summary: string;
   todayLabel: string;
-  loading: boolean;
   offline: boolean;
-  updatedAt: number;
+  onRefresh: () => void;
+  customizeDisabled?: boolean;
+  onCustomize: () => void;
+}) {
+  const { user } = useAuth();
+  const avatar = resolveAvatarUrl(user?.avatar_url);
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
+  const name = getAccountDisplayName(user);
+  const department = user?.department?.trim() || user?.job_title?.trim();
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = width / fontScale < 355;
+  return (
+    <View testID="dashboard-today-header" style={{ gap: 10 }}>
+      <View style={styles.headerRow}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Мой профиль" onPress={() => router.push('/(shell)/menu/profile' as never)}
+          accessibilityHint={[name, department].filter(Boolean).join(', ')}
+          style={({ pressed }) => [styles.profileLink, pressed && styles.pressed]}>
+          <View style={[styles.roundButton, { backgroundColor: tokens.primary, borderRadius: 22 }]}>
+            {avatar && avatar !== failedAvatar
+              ? <Image source={{ uri: avatar }} onError={() => setFailedAvatar(avatar)} style={styles.profilePhoto} />
+              : <Text maxFontSizeMultiplier={1.3} style={{ color: tokens.onPrimary, fontWeight: '800' }}>{getAccountInitials(user)}</Text>}
+          </View>
+          <View style={styles.headerText}>
+            <Text numberOfLines={stacked ? 2 : 1} style={[heading, { fontSize: 16, color: tokens.textPrimary }]}>{name}</Text>
+            {department ? <Text numberOfLines={1} style={[typeScale.meta, { color: tokens.textSecondary }]}>{department}</Text> : null}
+          </View>
+        </Pressable>
+        <DashboardLocalSearch tokens={tokens} compact />
+        <RoundButton tokens={tokens} icon="bell-outline" label="Центр уведомлений" onPress={openNativeNotifications} />
+        {!stacked ? <RoundButton tokens={tokens} icon="tune-variant" label="Настроить главную" loading={customizeDisabled} onPress={onCustomize} /> : null}
+      </View>
+      <View style={styles.greeting}>
+        <Cover />
+        <View testID="dashboard-greeting-block"
+        style={{ gap: 6 }}
+        accessible
+        accessibilityActions={offline ? undefined : [{ name: 'refresh', label: 'Обновить главную' }]}
+        onAccessibilityAction={(event) => {
+          if (!offline && event.nativeEvent.actionName === 'refresh') onRefresh();
+        }}
+      >
+        <Text style={[typeScale.caption, { color: '#e3efff', marginRight: stacked ? 44 : 0 }]}>{todayLabel}</Text>
+        <Text style={styles.welcome}>{greeting}</Text>
+        {summary ? <Text style={styles.summary}>{summary}</Text> : null}
+        </View>
+        {stacked ? <View style={[styles.compactCustomize, { backgroundColor: tokens.panelSolid }]}>
+          <RoundButton tokens={tokens} icon="tune-variant" label="Настроить главную" loading={customizeDisabled} onPress={onCustomize} />
+        </View> : null}
+      </View>
+    </View>
+  );
+}
+
+function QuickActions({
+  tokens,
+  offline,
+  showTasks,
+  canReadChat,
+  canReadMail,
+  canScanQr,
+  onScanQr,
+}: {
+  tokens: FluentTokens;
+  offline: boolean;
   showTasks: boolean;
   canReadChat: boolean;
   canReadMail: boolean;
   canScanQr?: boolean;
   onScanQr?: () => void;
-  onRefresh: () => void;
-  customizeDisabled?: boolean;
-  onCustomize: () => void;
 }) {
   const { width, fontScale } = useWindowDimensions();
-  const singleColumn = (width - 50) / fontScale < 222;
-  const actionStyle = [styles.quickAction, singleColumn && styles.singleAction, { borderColor: tokens.actionBorder }];
-  const foreground = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const twoColumns = (width - 24) / fontScale < 320;
+  const actions: Array<{
+    key: string;
+    label: string;
+    accessibilityLabel: string;
+    icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
+    main?: boolean;
+    onPress: () => void;
+  }> = [];
+  if (showTasks) {
+    actions.push({
+      key: 'tasks',
+      label: offline ? 'Задачи' : 'Задача',
+      accessibilityLabel: offline ? 'Открыть задачи' : 'Создать задачу',
+      icon: offline ? 'clipboard-list-outline' : 'clipboard-plus-outline',
+      main: true,
+      onPress: () => openPortalPath(offline ? '/tasks' : '/tasks?create=1'),
+    });
+  }
+  if (canReadMail) {
+    actions.push({
+      key: 'mail',
+      label: offline ? 'Почта' : 'Письмо',
+      accessibilityLabel: offline ? 'Открыть почту' : 'Написать письмо',
+      icon: offline ? 'email-outline' : 'pencil-outline',
+      onPress: () => openPortalPath(offline ? '/mail' : '/mail?compose=new'),
+    });
+  }
+  if (canReadChat) {
+    actions.push({
+      key: 'chat',
+      label: 'Чат',
+      accessibilityLabel: 'Открыть чат',
+      icon: 'forum-outline',
+      onPress: () => openPortalPath('/chat'),
+    });
+  }
+  if (canScanQr && onScanQr) {
+    actions.push({
+      key: 'scan',
+      label: 'Сканер',
+      accessibilityLabel: 'Сканировать QR',
+      icon: 'qrcode-scan',
+      onPress: onScanQr,
+    });
+  }
+  if (!actions.length) return null;
   return (
-    <View
-      testID="dashboard-today-header"
-      style={[styles.headerCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
-    >
-      <View style={[styles.headerGlow, { backgroundColor: tokens.primary }]} />
-      <View style={styles.headerTop}>
-        <View style={styles.headerText}>
-          <Text style={[styles.greeting, { color: tokens.textPrimary }]}>{greeting}</Text>
-          <Text style={[styles.today, { color: tokens.textSecondary }]}>{todayLabel}</Text>
-        </View>
-        <View style={styles.headerActions}>
-          {!offline ? <RoundButton
-            tokens={tokens}
-            icon={loading ? undefined : 'refresh'}
-            label="Обновить главную"
-            onPress={onRefresh}
-            loading={loading}
-          /> : null}
-          <RoundButton tokens={tokens} icon="tune" label="Настроить главную" loading={customizeDisabled} onPress={onCustomize} />
-        </View>
-      </View>
-      {offline ? <OfflineSummary tokens={tokens} updatedAt={updatedAt} loading={loading} /> : null}
-      {showTasks || canReadChat || canReadMail || canScanQr ? (
-        <View style={styles.quickRow}>
-          {showTasks ? (
-            <Pressable
-              testID="dashboard-primary-action"
-              accessibilityRole="button"
-              accessibilityLabel={offline ? 'Открыть задачи' : 'Создать задачу'}
-              onPress={() => openPortalPath(offline ? '/tasks' : '/tasks?create=1')}
-              style={[actionStyle, { backgroundColor: tokens.primary, borderColor: tokens.primary }]}
-            >
-              <MaterialCommunityIcons name={offline ? 'clipboard-list-outline' : 'clipboard-plus-outline'} size={19} color="#fff" />
-              <Text style={styles.primaryActionText}>{offline ? 'Задачи' : 'Создать задачу'}</Text>
-            </Pressable>
-          ) : null}
-          {canReadChat ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Открыть чат" onPress={() => openPortalPath('/chat')} style={actionStyle}>
-              <MaterialCommunityIcons name="forum-outline" size={19} color={foreground} />
-              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>Чат</Text>
-            </Pressable>
-          ) : null}
-          {canReadMail ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={offline ? 'Открыть почту' : 'Написать письмо'}
-              onPress={() => openPortalPath(offline ? '/mail' : '/mail?compose=new')} style={actionStyle}>
-              <MaterialCommunityIcons name={offline ? 'email-outline' : 'send-outline'} size={19} color={foreground} />
-              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>{offline ? 'Почта' : 'Написать письмо'}</Text>
-            </Pressable>
-          ) : null}
-          {canScanQr && onScanQr ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="Сканировать QR" onPress={onScanQr} style={actionStyle}>
-              <MaterialCommunityIcons name="qrcode-scan" size={19} color={foreground} />
-              <Text style={[styles.primaryActionText, { color: tokens.textPrimary }]}>Сканер QR</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+    <View style={styles.quickRow}>
+      {actions.map((action) => (
+        <Pressable
+          key={action.key}
+          testID={action.main ? 'dashboard-primary-action' : undefined}
+          accessibilityRole="button"
+          accessibilityLabel={action.accessibilityLabel}
+          onPress={action.onPress}
+          style={[styles.quickTile, twoColumns ? styles.quickTileHalf : styles.quickTileQuarter]}
+        >
+          <View style={[
+            styles.quickIconBox,
+            { backgroundColor: action.key === 'mail' ? ink.mint : action.key === 'chat' ? ink.coral : action.key === 'scan' ? ink.iris : tokens.primary },
+          ]}
+          >
+            <MaterialCommunityIcons
+              name={action.icon}
+              size={24}
+              color={tokens.onPrimary}
+            />
+          </View>
+          <Text numberOfLines={1} style={[styles.quickLabel, { color: tokens.textPrimary }]}>{action.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+type TileTone = 'accent' | 'error' | 'warning' | 'muted';
+
+function IconTile({ tokens, icon, tone = 'accent' }: {
+  tokens: FluentTokens;
+  icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
+  tone?: TileTone;
+}) {
+  const colors: Record<TileTone, [string, string]> = {
+    accent: [tokens.accentSoft, tokens.accentText],
+    error: [tokens.errorSoft, tokens.error],
+    warning: [tokens.warningSoft, tokens.warning],
+    muted: [tokens.panelInset, tokens.textSecondary],
+  };
+  const [bg, fg] = colors[tone];
+  return (
+    <View style={[styles.rowTile, { backgroundColor: bg }]}>
+      <MaterialCommunityIcons name={icon} size={20} color={fg} />
+    </View>
+  );
+}
+
+function CountChip({ tokens, value, tone = 'accent' }: { tokens: FluentTokens; value: ReactNode; tone?: TileTone }) {
+  const colors: Record<TileTone, [string, string]> = {
+    accent: [tokens.accentSoft, tokens.accentText],
+    error: [tokens.errorSoft, tokens.error],
+    warning: [tokens.warningSoft, tokens.warning],
+    muted: [tokens.panelInset, tokens.textSecondary],
+  };
+  const [bg, fg] = colors[tone];
+  return (
+    <View style={[styles.countChip, { backgroundColor: bg }]}>
+      <Text style={[typeScale.caption, { color: fg, fontWeight: '600' }]}>{value}</Text>
     </View>
   );
 }
@@ -594,78 +709,88 @@ function AttentionBlock({
   items: ReturnType<typeof buildAttentionItems>;
 }) {
   if (loading) {
-    return <SkeletonCard tokens={tokens} height={48} />;
+    return <SkeletonCard tokens={tokens} height={96} />;
   }
   if (!items.length) {
     return (
       <View
         testID="dashboard-section-attention"
-        style={[styles.calm, { borderColor: 'rgba(16, 124, 16, 0.2)', backgroundColor: 'rgba(16, 124, 16, 0.055)' }]}
+        style={[styles.calm, { backgroundColor: tokens.panelSolid }]}
       >
         <MaterialCommunityIcons name="check-circle" size={21} color={tokens.success} />
         <Text style={[styles.calmText, { color: tokens.success }]}>Всё спокойно</Text>
       </View>
     );
   }
-  const hasOverdue = items.some((item) => item.kind === 'overdue');
-  const attentionColor = hasOverdue ? tokens.error : tokens.warning;
   return (
-    <View
-      testID="dashboard-section-attention"
-      style={[styles.attention, {
-        borderColor: attentionColor + '38',
-        backgroundColor: attentionColor + '0A',
-      }]}
+    <SectionCard
+      tokens={tokens}
+      sectionKey="attention"
+      headerRight={<CountChip tokens={tokens} value={items.length} tone="error" />}
     >
-      <View style={[styles.attentionBar, { backgroundColor: attentionColor }]} />
-      <View style={styles.sectionHead}>
-        <View style={styles.rowCenter}>
-          <MaterialCommunityIcons name="alert" size={21} color={attentionColor} />
-          <Text style={[styles.sectionTitle, { color: tokens.textPrimary }]}>Требует внимания</Text>
-        </View>
-        <View style={[styles.countChip, { backgroundColor: attentionColor + '22' }]}>
-          <Text style={[styles.countChipText, { color: attentionColor }]}>{items.length}</Text>
-        </View>
-      </View>
-      <View style={styles.gap}>
-        {items.map((entry) => (
+      {items.map((entry, index) => {
+        if (index === 0 && entry.type === 'task') {
+          const task = entry.item as HubDashboardTask;
+          const author = task.created_by_full_name?.trim() || task.created_by_username?.trim();
+          const tint = entry.kind === 'overdue' ? tokens.error : entry.kind === 'comments' ? tokens.accentText : tokens.warning;
+          return (
+            <Pressable key={`task-${entry.id}`} testID="dashboard-task-row" accessibilityRole="button"
+              onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(entry.id)}`)}
+              style={({ pressed }) => [styles.featuredTask, pressed && styles.pressed]}>
+              <View style={[styles.reason, { backgroundColor: `${tint}15` }]}>
+                <MaterialCommunityIcons name={entry.kind === 'signature' ? 'file-sign' : entry.kind === 'overdue' ? 'clock-alert-outline' : 'clipboard-text-outline'} size={17} color={tint} />
+                <Text style={{ color: tint, flexShrink: 1, fontWeight: '700', fontSize: 13 }}>{attentionSecondary(entry)}</Text>
+              </View>
+              <Text numberOfLines={3} style={[typeScale.section, { color: tokens.textPrimary }]}>{task.title || 'Задача'}</Text>
+              <View style={styles.featuredFooter}>
+                {author ? <View style={styles.taskAuthor}>
+                  <View style={[styles.authorAvatar, { backgroundColor: identityColor(author) }]}>
+                    <Text accessible={false} maxFontSizeMultiplier={1.25} style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>{absenceInitials(author)}</Text>
+                  </View>
+                  <View style={styles.headerText}>
+                    <Text numberOfLines={2} style={{ color: tokens.textPrimary, fontWeight: '700' }}>{author}</Text>
+                    <Text style={[typeScale.meta, { color: tokens.textSecondary }]}>Постановщик</Text>
+                  </View>
+                </View> : null}
+                <View style={[styles.openTask, { backgroundColor: tokens.primary }]}>
+                  <Text style={{ color: tokens.onPrimary, fontWeight: '700', flexShrink: 1 }}>Открыть</Text>
+                  <MaterialCommunityIcons name="arrow-right" color={tokens.onPrimary} size={18} />
+                </View>
+              </View>
+            </Pressable>
+          );
+        }
+        const tone: TileTone = entry.kind === 'overdue' ? 'error' : entry.kind === 'review' || entry.kind === 'ack' ? 'warning' : 'accent';
+        const icon: ComponentProps<typeof MaterialCommunityIcons>['name'] = entry.type === 'announcement'
+          ? 'bullhorn-outline'
+          : entry.kind === 'signature' ? 'file-sign' : entry.kind === 'overdue' ? 'clock-alert-outline' : entry.kind === 'review' ? 'clipboard-check-outline' : 'comment-outline';
+        return (
           <Pressable
             key={`${entry.type}-${entry.id}`}
             testID="dashboard-task-row"
+            accessibilityRole="button"
             onPress={() => openPortalPath(
               entry.type === 'announcement'
                 ? `/feed?post=${encodeURIComponent(entry.id)}`
                 : `/tasks?task=${encodeURIComponent(entry.id)}`,
             )}
-            style={[styles.attentionRow, {
-              backgroundColor: (entry.kind === 'overdue' ? tokens.error : entry.kind === 'review' || entry.kind === 'ack' ? tokens.warning : tokens.primary) + '0C',
-              borderColor: (entry.kind === 'overdue' ? tokens.error : entry.kind === 'review' || entry.kind === 'ack' ? tokens.warning : tokens.primary) + '20',
-            }]}
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           >
-            <View style={[styles.attentionIcon, {
-              backgroundColor: (entry.kind === 'overdue' ? tokens.error : entry.kind === 'review' || entry.kind === 'ack' ? tokens.warning : tokens.primary) + '22',
-            }]}>
-              <MaterialCommunityIcons
-                name={entry.type === 'announcement' ? 'bullhorn-outline' : entry.kind === 'overdue' ? 'alert' : entry.kind === 'review' ? 'clipboard-check-outline' : 'comment-outline'}
-                size={19}
-                color={entry.kind === 'overdue' ? tokens.error : entry.kind === 'review' || entry.kind === 'ack' ? tokens.warning : tokens.primary}
-              />
-            </View>
+            <IconTile tokens={tokens} icon={icon} tone={tone} />
             <View style={styles.rowText}>
-              <Text numberOfLines={1} style={[styles.rowTitle, { color: tokens.textPrimary }]}>
+              <Text numberOfLines={2} style={[typeScale.body, { color: tokens.textPrimary }]}>
                 {entry.type === 'announcement'
                   ? (entry.item as { title?: string }).title || 'Обязательное объявление'
                   : (entry.item as { title?: string }).title || 'Задача'}
               </Text>
-              <Text numberOfLines={1} style={[styles.rowCaption, { color: tokens.textSecondary }]}>
+              <Text numberOfLines={1} style={[typeScale.caption, { color: entry.kind === 'overdue' ? tokens.error : tokens.textSecondary, marginTop: 2 }]}>
                 {attentionSecondary(entry)}
               </Text>
             </View>
-            <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
           </Pressable>
-        ))}
-      </View>
-    </View>
+        );
+      })}
+    </SectionCard>
   );
 }
 
@@ -682,15 +807,19 @@ function TasksSection({
   docflowSummary: DocflowInboxSummary;
   tasks: ReturnType<typeof nearestOpenTasks>;
 }) {
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
-    <Section tokens={tokens} sectionKey="tasks" emphasis actionLabel="Все задачи" onAction={() => openPortalPath('/tasks')}>
+    <SectionCard
+      tokens={tokens}
+      sectionKey="tasks"
+      actionLabel="Все"
+      onAction={() => openPortalPath('/tasks')}
+    >
       {canReadDocflow ? (
-        <Pressable onPress={() => openPortalPath('/docflow')} style={styles.docflowRow}>
-          <MaterialCommunityIcons name="clipboard-check-outline" size={22} color={accent} />
+        <Pressable accessibilityRole="button" onPress={() => openPortalPath('/docflow')} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+          <IconTile tokens={tokens} icon="file-document-outline" />
           <View style={styles.rowText}>
-            <Text style={[styles.rowTitle, { color: tokens.textPrimary }]}>Задания 1С</Text>
-            <Text style={[styles.rowCaption, { color: tokens.textSecondary }]}>
+            <Text style={[typeScale.body, { color: tokens.textPrimary }]}>Задания 1С</Text>
+            <Text style={[typeScale.caption, { color: tokens.textSecondary, marginTop: 2 }]}>
               {docflowSummary.status === 'loading'
                 ? 'Подключаем документооборот…'
                 : docflowSummary.status === 'available'
@@ -701,53 +830,51 @@ function TasksSection({
             </Text>
           </View>
           {docflowSummary.status === 'loading' ? (
-            <ActivityIndicator size="small" color={tokens.primary} />
+            <ActivityIndicator size="small" color={tokens.accentText} />
           ) : (
-            <View style={[styles.countChip, {
-              backgroundColor: docflowSummary.status === 'available' ? tokens.accentSoft : tokens.actionBg,
-            }]}>
-              <Text style={[styles.countChipText, {
-                color: docflowSummary.status === 'available' ? accent : tokens.textSecondary,
-              }]}
-              >
-                {docflowSummary.status === 'available'
-                  ? `${docflowSummary.truncated ? '100+' : Number(docflowSummary.count || 0)}`
-                  : '—'}
-              </Text>
-            </View>
+            <CountChip
+              tokens={tokens}
+              tone={docflowSummary.status === 'available' ? 'accent' : 'muted'}
+              value={docflowSummary.status === 'available'
+                ? `${docflowSummary.truncated ? '100+' : Number(docflowSummary.count || 0)}`
+                : '—'}
+            />
           )}
         </Pressable>
       ) : null}
       {loading ? <SkeletonCard tokens={tokens} height={56} /> : tasks.length ? tasks.map((task) => {
         const overdue = Boolean(task.is_overdue);
         const inReview = String(task.status || '').toLowerCase() === 'review';
-        const dueColor = overdue ? tokens.error : inReview ? tokens.warning : task.due_at ? accent : tokens.iconMuted;
+        const tone: TileTone = overdue ? 'error' : inReview ? 'warning' : 'muted';
+        const icon: ComponentProps<typeof MaterialCommunityIcons>['name'] = overdue
+          ? 'clock-alert-outline'
+          : inReview ? 'clipboard-check-outline' : 'check-circle-outline';
+        const due = task.due_at ? formatDueLabel(task.due_at) : '';
+        const caption = inReview
+          ? [due, 'ожидает проверки'].filter(Boolean).join(' · ') || 'Ожидает проверки'
+          : due || 'Открытая задача';
         return (
           <Pressable
             key={String(task.id)}
+            accessibilityRole="button"
             onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(String(task.id))}`)}
-            style={styles.taskRow}
+            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           >
-            <View style={styles.dotWrap}>
-              <View testID="dashboard-task-status-dot" style={[styles.dot, { backgroundColor: dueColor }]} />
-            </View>
+            <IconTile tokens={tokens} icon={icon} tone={tone} />
             <View style={styles.rowText}>
-              <Text numberOfLines={1} style={[styles.rowTitle, { color: tokens.textPrimary }]}>
+              <Text numberOfLines={2} style={[typeScale.body, { color: tokens.textPrimary }]}>
                 {task.title || 'Задача'}
               </Text>
-              <Text style={[styles.rowCaption, { color: tokens.textSecondary }]}>
-                {inReview ? 'Ожидает проверки' : 'Открытая задача'}
+              <Text numberOfLines={1} style={[typeScale.caption, { color: overdue ? tokens.error : tokens.textSecondary, marginTop: 2 }]}>
+                {caption}
               </Text>
             </View>
-            <Text style={[styles.dueChip, { color: dueColor, backgroundColor: dueColor + '12' }]}>
-              {formatDueLabel(task.due_at)}
-            </Text>
           </Pressable>
         );
       }) : (
         <EmptyState tokens={tokens} title="Открытых задач нет" text="Новые задачи появятся здесь автоматически." />
       )}
-    </Section>
+    </SectionCard>
   );
 }
 
@@ -763,22 +890,28 @@ function AbsencesSection({
   items: Array<{ id?: string | number; display_name?: string | null; kind?: string | null; kind_label?: string | null }>;
 }) {
   return (
-    <Section tokens={tokens} sectionKey="absences">
-      {loading ? <SkeletonCard tokens={tokens} height={48} /> : items.length ? (
+    <SectionCard
+      tokens={tokens}
+      sectionKey="absences"
+      headerRight={count > 0 ? <CountChip tokens={tokens} value={count} tone="muted" /> : null}
+    >
+      {loading ? <SkeletonCard tokens={tokens} height={56} /> : items.length ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.absenceStrip}>
-          <View style={[styles.absenceChip, { backgroundColor: tokens.primary }]}>
-            <Text style={styles.absenceChipPrimary}>{`${count} отсутствуют`}</Text>
-          </View>
           {items.map((item) => (
-            <View key={String(item.id)} style={[styles.absenceChip, { borderColor: tokens.borderSoft, borderWidth: 1 }]}>
+            <View key={String(item.id)} style={[styles.absenceChip, { backgroundColor: tokens.panelInset }]}>
               <View style={[styles.absenceAvatar, { backgroundColor: tokens.accentSoft }]}>
-                <Text style={[styles.absenceInitials, { color: tokens.primary }]}>
+                <Text style={[styles.absenceInitials, { color: tokens.accentText }]}>
                   {absenceInitials(item.display_name)}
                 </Text>
               </View>
-              <Text numberOfLines={1} style={[styles.absenceName, { color: tokens.textPrimary }]}>
-                {`${item.display_name} · ${item.kind_label || item.kind}`}
-              </Text>
+              <View style={styles.absenceText}>
+                <Text numberOfLines={1} style={[typeScale.caption, { color: tokens.textPrimary, fontWeight: '500' }]}>
+                  {item.display_name}
+                </Text>
+                <Text numberOfLines={1} style={[typeScale.meta, { color: tokens.textSecondary }]}>
+                  {item.kind_label || item.kind}
+                </Text>
+              </View>
             </View>
           ))}
         </ScrollView>
@@ -786,7 +919,7 @@ function AbsencesSection({
         <EmptyState tokens={tokens} title="Сегодня все на месте" text="Записи об отпусках и неявках появятся здесь." />
       )}
       <NativeDocflowAbsencesSection tokens={tokens} />
-    </Section>
+    </SectionCard>
   );
 }
 
@@ -809,69 +942,50 @@ function CommunicationSection({
     canReadMail ? {
       key: 'mail',
       title: 'Почта',
-      secondary: mailCount > 0 ? 'Есть непрочитанные письма' : 'Новых писем нет',
       count: mailCount,
-      icon: 'email-outline' as const,
       onPress: () => openPortalPath('/mail'),
     } : null,
     canReadChat ? {
       key: 'chat',
       title: 'Чат',
-      secondary: chatCount > 0 ? 'Есть новые сообщения' : 'Новых сообщений нет',
       count: chatCount,
-      icon: 'forum-outline' as const,
       onPress: () => openPortalPath('/chat'),
     } : null,
     {
       key: 'notifications',
       title: 'Уведомления',
-      secondary: notificationCount > 0
-        ? 'Есть события, которые вы ещё не открыли'
-        : 'Новых уведомлений нет',
       count: notificationCount,
-      icon: 'bell-outline' as const,
       onPress: () => openNativeNotifications(),
     },
   ].filter(Boolean) as Array<{
     key: string;
     title: string;
-    secondary: string;
     count: number;
-    icon: 'email-outline' | 'forum-outline' | 'bell-outline';
     onPress: () => void;
   }>;
 
   return (
-    <Section tokens={tokens} sectionKey="communication">
-      {rows.map((row) => {
-        const hasUnread = row.count > 0;
-        return (
-          <Pressable key={row.key} onPress={row.onPress} style={styles.commRow}>
-            <MaterialCommunityIcons
-              name={row.icon}
-              size={22}
-              color={hasUnread ? tokens.primary : tokens.iconMuted}
-            />
-            <View style={styles.rowText}>
-              <Text style={[styles.rowTitle, { color: tokens.textPrimary }]}>{row.title}</Text>
-              <Text numberOfLines={1} style={[styles.rowCaption, { color: tokens.textSecondary }]}>
-                {row.secondary}
-              </Text>
-            </View>
-            <Text style={{
-              minWidth: 34,
-              textAlign: 'right',
-              fontWeight: '900',
-              fontSize: hasUnread ? 18 : 14,
-              color: hasUnread ? tokens.primary : tokens.textDisabled,
-            }}
+    <SectionCard tokens={tokens} sectionKey="communication">
+      <View style={styles.statsRow}>
+        {rows.map((row) => {
+          const hasUnread = row.count > 0;
+          return (
+            <Pressable
+              key={row.key}
+              accessibilityRole="button"
+              accessibilityLabel={`${row.title}: ${hasUnread ? `${row.count} непрочитанных` : 'нет непрочитанных'}`}
+              onPress={row.onPress}
+              style={({ pressed }) => [styles.statTile, { backgroundColor: tokens.panelInset }, pressed && styles.pressed]}
             >
-              {hasUnread ? row.count : '—'}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </Section>
+              <Text style={[typeScale.title, { color: hasUnread ? tokens.accentText : tokens.textSecondary, fontWeight: hasUnread ? '700' : '500' }]}>
+                {row.count}
+              </Text>
+              <Text numberOfLines={1} style={[typeScale.caption, { color: tokens.textSecondary }]}>{row.title}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </SectionCard>
   );
 }
 
@@ -885,28 +999,27 @@ function NewsSection({
   items: ReturnType<typeof latestNews>;
 }) {
   return (
-    <Section tokens={tokens} sectionKey="news" actionLabel="Открыть ленту" onAction={() => openPortalPath('/feed')}>
+    <SectionCard tokens={tokens} sectionKey="news" actionLabel="Все" onAction={() => openPortalPath('/feed')}>
       {loading ? <SkeletonCard tokens={tokens} height={56} /> : items.length ? items.map((item) => (
         <Pressable
           key={String(item.id)}
+          accessibilityRole="button"
           onPress={() => openPortalPath(`/feed?post=${encodeURIComponent(String(item.id))}`)}
-          style={styles.newsRow}
+          style={({ pressed }) => [styles.newsRow, pressed && styles.pressed]}
         >
           <View style={styles.newsMeta}>
-            <Text style={[styles.rowCaption, { color: tokens.textSecondary, flex: 1 }]}>
+            <Text style={[typeScale.meta, { color: tokens.textSecondary, flex: 1 }]}>
               {formatShortDateTime(item.updated_at || item.published_at || item.created_at)}
             </Text>
             {item.is_ack_pending ? (
-              <View style={[styles.importantChip, { borderColor: tokens.warning }]}>
-                <Text style={[styles.importantText, { color: tokens.warning }]}>Важно</Text>
-              </View>
+              <Text style={[typeScale.meta, { color: tokens.warning, fontWeight: '600' }]}>Важно</Text>
             ) : null}
           </View>
-          <Text numberOfLines={1} style={[styles.rowTitle, { color: tokens.textPrimary }]}>
+          <Text numberOfLines={2} style={[typeScale.body, { color: tokens.textPrimary }]}>
             {item.title || 'Объявление'}
           </Text>
           {item.preview ? (
-            <Text numberOfLines={2} style={[styles.rowCaption, { color: tokens.textSecondary, marginTop: 2 }]}>
+            <Text numberOfLines={2} style={[typeScale.caption, { color: tokens.textSecondary, marginTop: 2 }]}>
               {item.preview}
             </Text>
           ) : null}
@@ -914,37 +1027,35 @@ function NewsSection({
       )) : (
         <EmptyState tokens={tokens} title="Новых объявлений нет" text="Последние сообщения компании появятся здесь." />
       )}
-    </Section>
+    </SectionCard>
   );
 }
 
-function Section({
+function SectionCard({
   tokens,
   sectionKey,
-  emphasis,
   actionLabel,
   onAction,
+  headerRight,
   children,
 }: {
   tokens: FluentTokens;
   sectionKey: DashboardSectionKey;
-  emphasis?: boolean;
   actionLabel?: string;
   onAction?: () => void;
+  headerRight?: ReactNode;
   children: ReactNode;
 }) {
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
   return (
-    <View testID={`dashboard-section-${sectionKey}`} style={styles.section}>
-      {emphasis ? <View style={[styles.emphasisBar, { backgroundColor: tokens.primary }]} /> : null}
+    <View testID={`dashboard-section-${sectionKey}`} style={[styles.card, { backgroundColor: tokens.panelSolid }]}>
       <View style={styles.sectionHead}>
-        <Text numberOfLines={2} style={[styles.sectionTitle, styles.sectionTitleFlexible, { color: tokens.textPrimary, fontSize: emphasis ? 17 : 16 }]}>
+        <Text numberOfLines={2} style={[typeScale.section, styles.sectionTitleFlexible, { color: tokens.textPrimary }]}>
           {SECTION_META[sectionKey].title}
         </Text>
+        {headerRight}
         {actionLabel && onAction ? (
-          <Pressable accessibilityRole="button" onPress={onAction} style={[styles.rowCenter, styles.sectionAction]}>
-            <Text style={[styles.actionLink, { color: accent }]}>{actionLabel}</Text>
-            <MaterialCommunityIcons name="chevron-right" size={18} color={accent} />
+          <Pressable accessibilityRole="button" onPress={onAction} style={styles.sectionAction}>
+            <Text style={[typeScale.caption, { color: tokens.accentText, fontWeight: '600' }]}>{actionLabel}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -956,8 +1067,8 @@ function Section({
 function EmptyState({ tokens, title, text }: { tokens: FluentTokens; title: string; text: string }) {
   return (
     <View style={styles.empty}>
-      <Text style={[styles.rowTitle, { color: tokens.textPrimary }]}>{title}</Text>
-      <Text style={[styles.rowCaption, { color: tokens.textSecondary }]}>{text}</Text>
+      <Text style={[typeScale.body, { color: tokens.textPrimary }]}>{title}</Text>
+      <Text style={[typeScale.caption, { color: tokens.textSecondary, marginTop: 2 }]}>{text}</Text>
     </View>
   );
 }
@@ -989,9 +1100,9 @@ function RoundButton({
       style={({ pressed }) => [styles.roundButton, pressed && { backgroundColor: tokens.actionHover }]}
     >
       {loading ? (
-        <ActivityIndicator size="small" color={tokens.primary} />
+        <ActivityIndicator size="small" color={tokens.accentText} />
       ) : (
-        <MaterialCommunityIcons name={icon || 'refresh'} size={22} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
+        <MaterialCommunityIcons name={icon || 'refresh'} size={22} color={tokens.textPrimary} />
       )}
     </Pressable>
   );
@@ -999,191 +1110,137 @@ function RoundButton({
 
 const styles = StyleSheet.create({
   safe: { flex: 1 },
-  scroll: { padding: 12, gap: 10 },
-  headerCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 12,
-    overflow: 'hidden',
+  scroll: { padding: 12, gap: 12 },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingTop: 8,
+    paddingLeft: 4,
   },
-  headerGlow: {
-    position: 'absolute',
-    width: 220,
-    height: 140,
-    top: -40,
-    left: -40,
-    opacity: 0.12,
-    borderRadius: 80,
-  },
-  headerTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   headerText: { flex: 1, minWidth: 0 },
-  greeting: { fontSize: 20.5, lineHeight: 24, fontWeight: '900', letterSpacing: -0.4 },
-  today: { marginTop: 4, fontSize: 13.8 },
-  headerActions: { flexDirection: 'row', gap: 4 },
+  profileLink: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
+  profilePhoto: { width: 44, height: 44, borderRadius: 22 },
+  compactCustomize: { position: 'absolute', top: 8, right: 8, borderRadius: 22 },
+  featuredTask: { gap: 10, paddingVertical: 8 },
+  reason: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 5, paddingHorizontal: 9, borderRadius: 12 },
+  featuredFooter: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
+  taskAuthor: { flexDirection: 'row', alignItems: 'center', flexGrow: 1, flexBasis: 145, gap: 8 },
+  authorAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  openTask: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, minHeight: 44, borderRadius: 15, maxWidth: '100%' },
+  greeting: { borderRadius: 23, overflow: 'hidden', minHeight: 154, padding: 17, justifyContent: 'center', gap: 6 },
+  welcome: { ...heading, fontSize: 25, lineHeight: 32, maxWidth: '72%', color: '#fff', textShadowColor: '#122b49', textShadowRadius: 5 },
+  summary: { alignSelf: 'flex-start', backgroundColor: '#071f42bb', color: '#fff', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 13, marginTop: 5, fontWeight: '700' },
   roundButton: {
-    width: 48,
+    width: 44,
+    height: 44,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quickTile: { alignItems: 'center', gap: 6, minWidth: 0 },
+  quickTileQuarter: { flexBasis: '23%', flexGrow: 1 },
+  quickTileHalf: { flexBasis: '47%', flexGrow: 1 },
+  quickIconBox: {
+    width: 50,
     height: 48,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  offline: { marginTop: 10, borderRadius: 12, borderWidth: 1, paddingTop: 6, paddingHorizontal: 10 },
-  offlineTitle: { fontSize: 15, fontWeight: '800' },
-  offlineDetail: { fontSize: 13, lineHeight: 18, marginTop: 2 },
-  offlineLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 6, paddingVertical: 6 },
-  offlineLinkText: { fontSize: 14, flex: 1, fontWeight: '700' },
-  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
-  singleAction: { flexBasis: '100%' },
-  quickAction: {
-    flexBasis: '47%',
-    flexGrow: 1,
-    borderWidth: 1,
-    minWidth: 0,
-    minHeight: 48,
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-  },
-  primaryActionText: { flexShrink: 1, textAlign: 'center', color: '#fff', fontWeight: '800', fontSize: 14 },
-  errorBox: { borderRadius: 12, padding: 10 },
-  errorText: { fontWeight: '700' },
-  calm: {
-    minHeight: 48,
-    borderRadius: 13,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  calmText: { fontWeight: '800', fontSize: 14 },
-  attention: {
-    borderRadius: 15,
-    borderWidth: 1,
-    padding: 12,
-    paddingLeft: 16,
-    overflow: 'hidden',
-  },
-  attentionBar: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    width: 4,
-  },
-  attentionRow: {
-    minHeight: 58,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  attentionIcon: {
-    width: 34,
-    height: 34,
     borderRadius: 17,
+    elevation: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  section: { gap: 4 },
-  emphasisBar: {
-    height: 3,
-    borderRadius: 999,
-    marginBottom: 4,
+  quickLabel: { fontFamily: 'Manrope', fontSize: 13, lineHeight: 19, fontWeight: '700' },
+  card: {
+    ...raised,
+    overflow: 'hidden',
+    paddingBottom: 6,
   },
   sectionHead: {
     minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 16,
+    marginTop: 4,
+  },
+  sectionTitleFlexible: { flex: 1, minWidth: 0 },
+  sectionAction: { minHeight: 44, justifyContent: 'center', flexShrink: 0 },
+  row: {
+    minHeight: 60,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
   },
-  sectionTitle: { fontWeight: '900', letterSpacing: -0.2 },
-  sectionTitleFlexible: { flex: 1, minWidth: 0 },
-  sectionAction: { flexShrink: 0 },
-  actionLink: { fontWeight: '700', fontSize: 13 },
-  rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  rowTile: {
+    width: 40,
+    height: 40,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   rowText: { flex: 1, minWidth: 0 },
-  rowTitle: { fontWeight: '800', fontSize: 14, lineHeight: 18 },
-  rowCaption: { fontSize: 12, marginTop: 2 },
-  gap: { gap: 6 },
   countChip: {
-    minWidth: 30,
+    minWidth: 28,
     height: 24,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
   },
-  countChipText: { fontWeight: '900', fontSize: 12 },
-  docflowRow: {
-    minHeight: 54,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 8,
-  },
-  taskRow: {
-    minHeight: 64,
+  calm: {
+    minHeight: 48,
+    borderRadius: radius.card,
+    paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingVertical: 6,
   },
-  dotWrap: { width: 18, alignItems: 'center' },
-  dot: { width: 9, height: 9, borderRadius: 5 },
-  dueChip: {
-    fontSize: 11,
-    fontWeight: '800',
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    overflow: 'hidden',
+  calmText: { fontWeight: '600', fontSize: 14 },
+  statsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingBottom: 6,
   },
-  absenceStrip: { gap: 8, paddingVertical: 4 },
+  statTile: {
+    flexBasis: '30%',
+    flexGrow: 1,
+    minWidth: 96,
+    borderRadius: radius.control,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  offlineTop: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 8 },
+  offlineLink: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 6, paddingHorizontal: 12 },
+  offlineLinkText: { fontSize: 14, flex: 1, fontWeight: '600' },
+  errorBox: { borderRadius: radius.control, padding: 10 },
+  errorText: { fontWeight: '600' },
+  absenceStrip: { gap: 8, paddingHorizontal: 12, paddingBottom: 6 },
   absenceChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    borderRadius: 999,
+    gap: 10,
+    borderRadius: radius.control,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
     maxWidth: 260,
   },
-  absenceChipPrimary: { color: '#fff', fontWeight: '800', fontSize: 12 },
   absenceAvatar: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  absenceInitials: { fontSize: 10, fontWeight: '800' },
-  absenceName: { fontSize: 12, fontWeight: '700', maxWidth: 200 },
-  commRow: {
-    minHeight: 56,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 6,
-  },
-  newsRow: { minHeight: 68, paddingVertical: 8, paddingHorizontal: 6 },
+  absenceInitials: { fontSize: 14, fontWeight: '600' },
+  absenceText: { maxWidth: 190 },
+  newsRow: { paddingVertical: 8, paddingHorizontal: 16, gap: 2 },
   newsMeta: { flexDirection: 'row', alignItems: 'center', marginBottom: 2, gap: 8 },
-  importantChip: {
-    height: 22,
-    borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    justifyContent: 'center',
-  },
-  importantText: { fontSize: 11, fontWeight: '800' },
-  empty: { padding: 10, gap: 2 },
-  skeleton: { borderRadius: 12 },
+  empty: { padding: 16, gap: 2 },
+  skeleton: { borderRadius: radius.control, marginHorizontal: 16, marginVertical: 8 },
+  pressed: { opacity: 0.76 },
 });

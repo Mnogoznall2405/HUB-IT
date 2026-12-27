@@ -14,7 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../accessibility/useReducedMotion';
 import { HubButton } from '../components/ui/HubButton';
-import { type FluentTokens, useAppFluentTokens } from '../theme/fluentTokens';
+import { heading, type FluentTokens, useAppWorkspaceTokens } from '../theme/workspaceTokens';
 import { hapticError, hapticSuccess } from '../native/haptics';
 import { useAuth } from './AuthContext';
 import { setNativeChatDeliveryBlocked } from '../chat/nativeChatDeliveryGate';
@@ -33,7 +33,7 @@ const DEFAULT_SETTINGS: AppLockSettings = { enabled: false, timeoutSeconds: 60 }
 const SCREEN_CAPTURE_KEY = 'hubit-app-lock';
 
 export function AppLockGate() {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const styles = useMemo(() => createStyles(tokens), [tokens]);
   const reduceMotion = useReducedMotion();
   const { appLockPendingUnlock, biometricEnabled, logout, markAppLockUnlocked, user } = useAuth();
@@ -191,7 +191,7 @@ export function AppLockGate() {
             <MaterialCommunityIcons
               name="fingerprint"
               size={54}
-              color={tokens.primary}
+              color={tokens.accentText}
               accessibilityElementsHidden
               importantForAccessibility="no"
             />
@@ -248,7 +248,7 @@ const createStyles = (tokens: FluentTokens) => StyleSheet.create({
   },
   card: { width: '100%', maxWidth: 420, alignItems: 'center', gap: 14 },
   logo: { width: 52, height: 52, borderRadius: 13, marginBottom: 10 },
-  title: { color: tokens.textPrimary, fontSize: 22, lineHeight: 28, fontWeight: '900', textAlign: 'center' },
+  title: { ...heading, color: tokens.textPrimary, fontSize: 22, lineHeight: 30, textAlign: 'center' },
   body: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, textAlign: 'center' },
   error: { color: tokens.error, fontSize: 13, lineHeight: 19, textAlign: 'center' },
 });

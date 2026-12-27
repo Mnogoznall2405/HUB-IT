@@ -671,6 +671,51 @@ describe('AuthProvider offline session', () => {
     expect(view.getByTestId('net-restricted').props.children).toBe('allowed');
   });
 
+  it('restores a saved login without a cached profile on reconnect, without retrying in the background', async () => {
+    jest.mocked(biometricAuth.getAppLockSettings).mockResolvedValueOnce({ enabled: true, timeoutSeconds: 60 })
+      .mockResolvedValueOnce({ enabled: true, timeoutSeconds: 60 });
+    jest.mocked(tokenStore.getCachedSessionUser).mockResolvedValue(null);
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue(OFFLINE_SNAPSHOT);
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(currentAuth?.sessionRestoreState).toBe('unavailable'));
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue(WIFI_SNAPSHOT);
+    await act(async () => { emitAppState('background'); emitConnectivity(WIFI_SNAPSHOT); });
+    expect(authApi.fetchMe).not.toHaveBeenCalled();
+    await act(async () => { emitAppState('active'); emitConnectivity(WIFI_SNAPSHOT); });
+    expect(view.getByTestId('restore-state').props.children).toBe('idle');
+    expect(currentAuth?.user?.id).toBe(cachedUser.id);
+    expect(authApi.fetchMe).toHaveBeenCalledTimes(1);
+    expect(currentAuth?.appLockPendingUnlock).toBe(true);
+  });
+
+  it('rejects a different identity on automatic restore without a cached profile', async () => {
+    jest.mocked(tokenStore.getCachedSessionUser).mockResolvedValue(null);
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue(OFFLINE_SNAPSHOT);
+    jest.mocked(authApi.fetchMe).mockResolvedValue({ ...cachedUser, id: 8 });
+    await render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(currentAuth?.sessionRestoreState).toBe('unavailable'));
+    jest.mocked(nativeConnectivity.getNativeConnectivitySnapshot).mockResolvedValue(WIFI_SNAPSHOT);
+    await act(async () => emitConnectivity(WIFI_SNAPSHOT));
+    expect(currentAuth?.sessionRestoreState).toBe('expired');
+    expect(currentAuth?.user).toBeNull();
+    expect(tokenStore.setCachedSessionUser).not.toHaveBeenCalled();
+  });
+
+  it('does not wait for a dead connection after losing and regaining Wi-Fi', async () => {
+    let failOld!: (error: unknown) => void;
+    jest.mocked(authApi.fetchMe).mockImplementationOnce(() => new Promise((_, reject) => { failOld = reject; }))
+      .mockResolvedValue(cachedUser);
+    const view = await render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(authApi.fetchMe).toHaveBeenCalledTimes(1));
+    await act(async () => { emitConnectivity(OFFLINE_SNAPSHOT); emitConnectivity(WIFI_SNAPSHOT); });
+    expect(view.getByTestId('offline-mode').props.children).toBe('online');
+    expect(authApi.fetchMe).toHaveBeenCalledTimes(2);
+    await act(async () => failOld({ response: { status: 401, headers: { 'content-type': 'application/json' }, data: {} } }));
+    expect(tokenStore.clearTokens).not.toHaveBeenCalled();
+    expect(currentAuth?.user?.id).toBe(cachedUser.id);
+  });
+
   it('preserves the stored session on a JSON 403 without a cached profile', async () => {
     jest.mocked(tokenStore.getCachedSessionUser).mockResolvedValue(null);
     jest.mocked(authApi.fetchMe).mockRejectedValue({
@@ -686,6 +731,10 @@ describe('AuthProvider offline session', () => {
     expect(view.getByTestId('restore-state').props.children).toBe('unavailable');
     expect(view.getByTestId('net-restricted').props.children).toBe('restricted');
     expect(tokenStore.clearTokens).not.toHaveBeenCalled();
+    jest.mocked(authApi.fetchMe).mockResolvedValue(cachedUser);
+    await act(async () => emitConnectivity({ ...WIFI_SNAPSHOT, transport: 'vpn' }));
+    expect(currentAuth?.user?.id).toBe(cachedUser.id);
+    expect(currentAuth?.sessionNetworkRestricted).toBe(false);
   });
 
   it('ignores a cached identity whose id does not match the stored session user', async () => {

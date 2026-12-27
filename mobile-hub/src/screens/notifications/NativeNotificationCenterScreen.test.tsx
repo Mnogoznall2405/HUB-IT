@@ -121,6 +121,15 @@ describe('NativeNotificationCenterScreen', () => {
     expect(openPortalPath).toHaveBeenCalledWith('/mail?folder=inbox&message=mail-1&mailbox_id=box-1');
   });
 
+  it('acknowledges an individual notification without opening its destination', async () => {
+    const view = await render(<NativeNotificationCenterScreen />);
+    await fireEvent.press(await view.findByLabelText('Отметить прочитанным: Новый комментарий'));
+    expect(notificationApi.markHubNotificationRead).toHaveBeenCalledWith('hub-1');
+    expect(openPortalPath).not.toHaveBeenCalled();
+    expect(view.getByText('Отчёт готов')).toBeTruthy();
+    expect(view.queryByText('Новый комментарий')).toBeNull();
+  });
+
   it('marks both notification sources read without a full reload', async () => {
     const view = await render(<NativeNotificationCenterScreen />);
     await waitFor(() => expect(view.getByText('Непрочитанных: 2')).toBeTruthy());

@@ -100,15 +100,17 @@ export const NativeMailRichEditor = forwardRef<NativeMailRichEditorHandle, {
           const url = getSafeNativeMailExternalUrl(link);
           if (!url || !/^(https?:|mailto:)/i.test(url)) { setLinkError('Введите ссылку https:// или адрес mailto:.'); return; }
           run('createLink', url); setLinkOpen(false); setLink(''); setLinkError('');
-        }}><Text style={{ color: tokens.primary }}>Вставить</Text></Pressable>
+        }}><Text style={{ color: tokens.accentText }}>Вставить</Text></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Отменить вставку ссылки" style={styles.button} onPress={() => { setLinkOpen(false); setLink(''); setLinkError(''); }}><Text style={{ color: tokens.textPrimary }}>Отмена</Text></Pressable>
       </View>
     </View> : null}
     {!ready && !failed ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Подготавливаем редактор…</Text> : null}
     {failed ? <View><Text accessibilityRole="alert" style={{ color: tokens.error }}>Редактор недоступен. Можно восстановить последнюю полученную версию текста. Непереданные изменения могли не сохраниться.</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel="Восстановить редактор" disabled={disabled || sourceUnavailable} onPress={restore} style={styles.button}><Text style={{ color: tokens.primary }}>Восстановить редактор</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Восстановить редактор" disabled={disabled || sourceUnavailable} onPress={restore} style={styles.button}><Text style={{ color: tokens.accentText }}>Восстановить редактор</Text></Pressable>
     </View> : null}
-    {sourceUnavailable ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>Не удалось подготовить письмо для редактора. Исходное содержимое не изменено.</Text> : <WebView key={documentGeneration} ref={web} testID="native-mail-rich-editor" source={source!} style={styles.editor} javaScriptEnabled injectedJavaScript={MAIL_RICH_EDITOR_BRIDGE}
+    {sourceUnavailable ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>Не удалось подготовить письмо для редактора. Исходное содержимое не изменено.</Text> : <WebView key={documentGeneration} ref={web} testID="native-mail-rich-editor" source={source!}
+      containerStyle={{ backgroundColor: tokens.panelSolid }}
+      style={[styles.editor, { backgroundColor: tokens.panelSolid, opacity: ready ? 1 : 0 }]} javaScriptEnabled injectedJavaScript={MAIL_RICH_EDITOR_BRIDGE}
       originWhitelist={['about:blank']} onShouldStartLoadWithRequest={(request) => request.url === 'about:blank'}
       onLoadStart={() => { if (documentGeneration !== generation.current) return; if (ready) { fail(); return; } requests.cancel(); captureActive.current = false; setCapturing(false); setReady(false); onReady(false); }}
       onMessage={(event) => {

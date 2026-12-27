@@ -32,7 +32,7 @@ import {
   type MailTemplateEditorState,
 } from '../../mail/nativeMailTemplates';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 
@@ -53,8 +53,8 @@ function requiredFieldsCount(item: MailItTemplate): number {
 export function NativeMailTemplatesScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
+  const accent = tokens.accentText;
   const allowed = hasPermission('settings.users.manage');
   const requestRef = useRef(0);
   // Same stale-drop rule as the inbox IT-request flow: when the signed-in user
@@ -362,7 +362,7 @@ export function NativeMailTemplatesScreen() {
           <MaterialCommunityIcons name="file-plus-outline" size={20} color="#fff" />
           <Text style={styles.createButtonText}>Новый шаблон</Text>
         </Pressable>
-        {loading && !templates.length ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View> : null}
+        {loading && !templates.length ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View> : null}
         {!loading && !templates.length ? (
           <AccountSectionCard tokens={tokens} title="Шаблонов нет" description="Создайте первый шаблон, чтобы заявки в IT отправлялись по готовой форме.">{null}</AccountSectionCard>
         ) : null}

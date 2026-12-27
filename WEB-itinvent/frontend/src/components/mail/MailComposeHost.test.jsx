@@ -113,6 +113,22 @@ vi.mock('./MailComposeDialog', () => ({
       </button>
       <button
         type="button"
+        data-testid="mail-compose-host-add-many-files"
+        onClick={() => onFileChange?.({
+          target: {
+            files: Array.from({ length: 51 }, (_, index) => new File(
+              [`payload-${index}`],
+              `batch-${index}.txt`,
+              { type: 'text/plain', lastModified: 1720000000000 + index },
+            )),
+            value: '',
+          },
+        })}
+      >
+        add-many-files
+      </button>
+      <button
+        type="button"
         data-testid="mail-compose-host-paste-inline"
         onClick={() => {
           const [descriptor] = onPasteInlineImages?.([
@@ -172,6 +188,25 @@ afterEach(() => {
 });
 
 describe('MailComposeHost', () => {
+  it('accepts 50 small attachments and rejects the 51st with the raised count in the message', async () => {
+    mockSaveDraftMultipart.mockResolvedValue({ draft_id: 'draft-batch', attachments: [] });
+    renderHost();
+    const dialog = await screen.findByTestId('mail-compose-host-dialog');
+
+    fireEvent.click(screen.getByTestId('mail-compose-host-add-many-files'));
+
+    await waitFor(() => {
+      const updated = screen.getByTestId('mail-compose-host-dialog');
+      expect(updated.getAttribute('data-compose-files')?.split(',')).toHaveLength(50);
+    });
+    const updated = screen.getByTestId('mail-compose-host-dialog');
+    expect(updated.getAttribute('data-compose-files')).toContain('batch-0.txt');
+    expect(updated.getAttribute('data-compose-files')).toContain('batch-49.txt');
+    expect(updated.getAttribute('data-compose-files')).not.toContain('batch-50.txt');
+    expect(updated.getAttribute('data-compose-error')).toContain('не более 50 файлов');
+    expect(dialog).toBeTruthy();
+  });
+
   it('coalesces autosave changes while one draft save is still running', async () => {
     vi.useFakeTimers();
     let resolveFirstSave;

@@ -239,11 +239,11 @@ export function NativeMonitoringDetail({ target, tokens, canManage = false, offl
             ]}
           >
             {probing ? (
-              <ActivityIndicator size="small" color={tokens.primary} />
+              <ActivityIndicator size="small" color={tokens.accentText} />
             ) : (
-              <MaterialCommunityIcons name="access-point-network" size={18} color={tokens.primary} />
+              <MaterialCommunityIcons name="access-point-network" size={18} color={tokens.accentText} />
             )}
-            <Text style={[styles.probeLabel, { color: tokens.primary }]}>{probing ? 'Опрашиваем…' : 'Проверить сейчас'}</Text>
+            <Text style={[styles.probeLabel, { color: tokens.accentText }]}>{probing ? 'Опрашиваем…' : 'Проверить сейчас'}</Text>
           </Pressable>
         ) : null}
         {probeNotice ? (
@@ -261,7 +261,7 @@ export function NativeMonitoringDetail({ target, tokens, canManage = false, offl
         testIDPrefix="native-monitoring-tab"
       />
 
-      {!detail && !error ? <ActivityIndicator color={tokens.primary} style={styles.loader} /> : null}
+      {!detail && !error ? <ActivityIndicator color={tokens.accentText} style={styles.loader} /> : null}
 
       {detail && tab === 'graphs' ? (
         <AccountSectionCard tokens={tokens} title="Графики">
@@ -289,9 +289,9 @@ export function NativeMonitoringDetail({ target, tokens, canManage = false, offl
             />
           ) : null}
           {historyError ? <Text accessibilityRole="alert" style={[styles.note, { color: tokens.warning }]}>{historyError}</Text> : null}
-          {historyLoading && !currentPortHistory && !currentDeviceHistory ? <ActivityIndicator color={tokens.primary} style={styles.loader} /> : null}
+          {historyLoading && !currentPortHistory && !currentDeviceHistory ? <ActivityIndicator color={tokens.accentText} style={styles.loader} /> : null}
           <View style={styles.charts}>
-            <NativeMonitoringChart testID="native-monitoring-chart-rx" title={`Приём${selectedInterface ? ` · ${selectedInterface.name}` : ''}`} values={bucketSeries(portPoints, 'rx_bps')} format={mbps} color={tokens.primary} tokens={tokens} />
+            <NativeMonitoringChart testID="native-monitoring-chart-rx" title={`Приём${selectedInterface ? ` · ${selectedInterface.name}` : ''}`} values={bucketSeries(portPoints, 'rx_bps')} format={mbps} color={tokens.accentText} tokens={tokens} />
             <NativeMonitoringChart testID="native-monitoring-chart-tx" title="Передача" values={bucketSeries(portPoints, 'tx_bps')} format={mbps} color={tokens.secondary} tokens={tokens} />
             <NativeMonitoringChart testID="native-monitoring-chart-cpu" title="CPU" values={bucketSeries(devicePoints, 'cpu_pct')} format={percent} color={tokens.warning} tokens={tokens} />
             <NativeMonitoringChart testID="native-monitoring-chart-memory" title="Память" values={bucketSeries(devicePoints, 'memory_pct')} format={percent} color={tokens.primaryDark} tokens={tokens} />

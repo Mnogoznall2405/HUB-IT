@@ -115,6 +115,8 @@ function useHarness(props: HarnessProps) {
   const loadNewer = useRef(async () => undefined).current;
   const markRead = useRef((_latest?: ChatMessage | null) => undefined).current;
   const search = {
+    searchRequestRef: useRef(0),
+    closeSearch: () => { setSearchOpen(false); setSearchResults([]); setSearchCompleted(false); },
     setSearching,
     setSearchOpen,
     setSearchResults,

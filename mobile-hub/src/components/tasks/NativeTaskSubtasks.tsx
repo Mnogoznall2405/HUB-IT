@@ -4,7 +4,7 @@ import type { HubTask, TaskParentRef } from '../../api/taskApi';
 import { taskStatusLabel } from '../../tasks/taskActions';
 import { formatTaskDate, taskPerson, taskSubtaskProgress } from '../../tasks/taskFormat';
 import type { FluentTokens } from '../../theme/fluentTokens';
-import { AccountSectionCard } from '../../screens/account/AccountChrome';
+import { TaskSection } from './TaskDetailPanels';
 
 /** Предупреждение для родителя с невыполненными подзадачами: закрытие не блокируется. */
 export function openSubtasksWarning(task: Pick<HubTask, 'subtasks_total' | 'subtasks_done'>): string {
@@ -53,10 +53,12 @@ export function NativeTaskSubtasksCard({ task, tokens, offlineMode = false, onOp
   if (!total && !canCreate) return null;
 
   return (
-    <AccountSectionCard
+    <TaskSection
+      icon="source-branch"
+      progress={{ done, total }}
       tokens={tokens}
       title={total ? `Подзадачи · ${done}/${total}` : 'Подзадачи'}
-      description={total ? undefined : 'Разбейте задачу на части и назначьте их исполнителям.'}
+      hint={total ? undefined : 'Разбейте задачу на части'}
     >
       {subtasks.map((item) => (
         <Pressable
@@ -96,13 +98,13 @@ export function NativeTaskSubtasksCard({ task, tokens, offlineMode = false, onOp
           accessibilityState={{ disabled: offlineMode }}
           style={[styles.addButton, { borderColor: tokens.primary, opacity: offlineMode ? 0.55 : 1 }]}
         >
-          <MaterialCommunityIcons name="plus" size={20} color={tokens.primary} />
-          <Text style={{ color: tokens.primary, fontWeight: '800' }}>
+          <MaterialCommunityIcons name="plus" size={20} color={tokens.accentText} />
+          <Text style={{ color: tokens.accentText, fontWeight: '800' }}>
             {offlineMode ? 'Подзадачу можно добавить только онлайн' : 'Подзадача'}
           </Text>
         </Pressable>
       ) : null}
-    </AccountSectionCard>
+    </TaskSection>
   );
 }
 

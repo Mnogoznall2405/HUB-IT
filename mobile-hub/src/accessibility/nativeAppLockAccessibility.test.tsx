@@ -52,6 +52,7 @@ jest.mock('../native/haptics', () => ({
 
 import { AppLockGate } from '../auth/AppLockGate';
 import { FluentThemeContext, getFluentTokens } from '../theme/fluentTokens';
+import { workspaceTokens } from '../theme/workspaceTokens';
 
 it('keeps the biometric lock controls scrollable after returning from background', async () => {
   const originalState = Object.getOwnPropertyDescriptor(AppState, 'currentState');
@@ -78,10 +79,10 @@ it('keeps the biometric lock controls scrollable after returning from background
   expect(screen.getByRole('button', { name: 'Разблокировать HUB-IT отпечатком пальца' }))
     .toBeEnabled();
 
-  expect(screen.getByRole('header')).toHaveStyle({ color: light.textPrimary });
+  expect(screen.getByRole('header')).toHaveStyle({ color: workspaceTokens('light').textPrimary });
   expect(screen.getByRole('alert')).toHaveStyle({ color: light.error });
   await screen.rerender(<FluentThemeContext.Provider value={dark}><AppLockGate /></FluentThemeContext.Provider>);
-  expect(screen.getByRole('header')).toHaveStyle({ color: dark.textPrimary });
+  expect(screen.getByRole('header')).toHaveStyle({ color: workspaceTokens('dark').textPrimary });
   expect(screen.getByRole('alert')).toHaveStyle({ color: dark.error });
   expect(mockUnlock).toHaveBeenCalledTimes(1);
 

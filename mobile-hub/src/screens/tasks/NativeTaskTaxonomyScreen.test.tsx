@@ -68,6 +68,8 @@ describe('NativeTaskTaxonomyScreen', () => {
 
   it('creates an object inside the selected project', async () => {
     const view = await render(<NativeTaskTaxonomyScreen />);
+    await fireEvent.press(await view.findByTestId('native-task-project-p1'));
+    await fireEvent.press(view.getByTestId('native-task-taxonomy-add'));
     await waitFor(() => expect(view.getByTestId('native-task-object-new-name')).toBeTruthy());
     await act(async () => { fireEvent.changeText(view.getByTestId('native-task-object-new-name'), 'Новый объект'); });
     await waitFor(() => expect(view.getByTestId('native-task-object-new-name').props.value).toBe('Новый объект'));

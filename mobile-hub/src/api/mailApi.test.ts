@@ -4,6 +4,7 @@ import {
   createMailFolder,
   deleteMailFolder,
   deleteMailMessage,
+  getMailAttachmentLimits,
   getMailAttachmentPreview,
   getMailConversation,
   getMailMessageHeaders,
@@ -211,4 +212,14 @@ it('sends IT requests without an idempotency header when no key is supplied', as
   await sendMailItRequest({ template_id: 'tpl-1', fields: {} });
   const config = mockedClient.post.mock.calls.at(-1)?.[2];
   expect(config?.headers).toBeUndefined();
+});
+
+it('reads the attachment limits endpoint with a short timeout', async () => {
+  mockedClient.get.mockResolvedValueOnce({
+    data: { max_files: 7, max_file_bytes: 2 * 1024 * 1024, max_total_bytes: 3 * 1024 * 1024 },
+  });
+  await expect(getMailAttachmentLimits()).resolves.toEqual({
+    max_files: 7, max_file_bytes: 2 * 1024 * 1024, max_total_bytes: 3 * 1024 * 1024,
+  });
+  expect(mockedClient.get).toHaveBeenCalledWith('/mail/attachment-limits', { timeout: 5000 });
 });

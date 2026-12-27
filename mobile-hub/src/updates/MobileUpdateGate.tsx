@@ -1,15 +1,18 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { useMemo } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ProgressBar } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../accessibility/useReducedMotion';
 import { useAuth } from '../auth/AuthContext';
-import { officeTokens } from '../theme/officeTokens';
+import { heading, useAppWorkspaceTokens, type FluentTokens } from '../theme/workspaceTokens';
 import { formatMobileUpdateSize } from './mobileUpdate';
 import { hasBackgroundUpdateSupport } from './mobileUpdateInstaller';
 import { useMobileUpdater } from './useMobileUpdater';
 
 export function MobileUpdateGate() {
+  const tokens = useAppWorkspaceTokens();
+  const styles = useMemo(() => createStyles(tokens), [tokens]);
   const reduceMotion = useReducedMotion();
   const { logout, user } = useAuth();
   const {
@@ -55,7 +58,7 @@ export function MobileUpdateGate() {
               <MaterialCommunityIcons
                 name="cellphone-arrow-down"
                 size={34}
-                color={officeTokens.brand}
+                color={tokens.accentText}
                 accessibilityElementsHidden
                 importantForAccessibility="no"
               />
@@ -87,7 +90,7 @@ export function MobileUpdateGate() {
                   text: `${Math.round(state.progress * 100)} процентов`,
                 }}
               >
-                <ProgressBar progress={state.progress} color={officeTokens.brand} />
+                <ProgressBar progress={state.progress} color={tokens.accentText} />
                 <Text style={styles.progressText}>
                   {Math.round(state.progress * 100)}% · {formatMobileUpdateSize(state.bytesWritten)} из {formatMobileUpdateSize(state.totalBytes)}
                 </Text>
@@ -118,7 +121,7 @@ export function MobileUpdateGate() {
                 onPress={() => { void openInstallerSettings(); }}
                 style={({ pressed }) => [styles.secondaryAction, styles.secondaryActionOutlined, pressed && { opacity: 0.75 }]}
               >
-                <MaterialCommunityIcons name="cog-outline" size={17} color={officeTokens.brand} />
+                <MaterialCommunityIcons name="cog-outline" size={17} color={tokens.accentText} />
                 <Text style={styles.secondaryActionText}>Разрешить установку APK</Text>
               </Pressable>
             ) : null}
@@ -128,7 +131,7 @@ export function MobileUpdateGate() {
               disabled={primaryDisabled}
               style={({ pressed }) => [styles.secondaryAction, pressed && { opacity: 0.75 }, primaryDisabled && { opacity: 0.5 }]}
             >
-              <MaterialCommunityIcons name="refresh" size={17} color={officeTokens.brand} />
+              <MaterialCommunityIcons name="refresh" size={17} color={tokens.accentText} />
               <Text style={styles.secondaryActionText}>Проверить снова</Text>
             </Pressable>
             <Pressable
@@ -146,10 +149,10 @@ export function MobileUpdateGate() {
   );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (tokens: FluentTokens) => StyleSheet.create({
   page: {
     flex: 1,
-    backgroundColor: officeTokens.pageBg,
+    backgroundColor: tokens.pageBg,
   },
   scroll: {
     flexGrow: 1,
@@ -157,7 +160,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  card: { width: '100%', maxWidth: 440, gap: 13 },
+  card: { width: '100%', maxWidth: 440, gap: 13, borderRadius: 24, padding: 16, backgroundColor: tokens.panelSolid },
   iconShell: {
     width: 58,
     height: 58,
@@ -165,17 +168,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'center',
-    backgroundColor: officeTokens.selectedBg,
+    backgroundColor: tokens.accentSoft,
   },
-  title: { color: officeTokens.textPrimary, fontSize: 23, lineHeight: 29, fontWeight: '900', textAlign: 'center' },
-  body: { color: officeTokens.textSecondary, fontSize: 14, lineHeight: 21, textAlign: 'center' },
-  meta: { color: officeTokens.textSecondary, fontSize: 12, textAlign: 'center' },
-  changelog: { padding: 12, borderRadius: 12, backgroundColor: officeTokens.panelBg },
-  changelogItem: { color: officeTokens.textSecondary, fontSize: 13, lineHeight: 19 },
+  title: { ...heading, color: tokens.textPrimary, fontSize: 23, lineHeight: 31, textAlign: 'center' },
+  body: { color: tokens.textSecondary, fontSize: 14, lineHeight: 21, textAlign: 'center' },
+  meta: { color: tokens.textSecondary, fontSize: 12, textAlign: 'center' },
+  changelog: { padding: 12, borderRadius: 12, backgroundColor: tokens.panelMuted },
+  changelogItem: { color: tokens.textSecondary, fontSize: 13, lineHeight: 19 },
   primaryAction: {
     minHeight: 44,
     borderRadius: 12,
-    backgroundColor: officeTokens.brand,
+    backgroundColor: tokens.primary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -194,9 +197,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 9,
   },
-  secondaryActionOutlined: { borderWidth: 1, borderColor: officeTokens.brand },
-  secondaryActionText: { color: officeTokens.brand, fontSize: 14, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
+  secondaryActionOutlined: { borderWidth: 1, borderColor: tokens.accentText },
+  secondaryActionText: { color: tokens.accentText, fontSize: 14, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
   primaryActionText: { color: '#ffffff', fontSize: 15, fontWeight: '800', textAlign: 'center', flexShrink: 1 },
   progress: { gap: 5 },
-  progressText: { color: officeTokens.textSecondary, fontSize: 12, textAlign: 'right' },
+  progressText: { color: tokens.textSecondary, fontSize: 12, textAlign: 'right' },
 });

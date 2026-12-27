@@ -8,7 +8,8 @@ import * as sessionsApi from '../../api/authSessionsApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import {
   AccountLoading,
@@ -23,7 +24,7 @@ const adminScreenReady = async () => true;
 export function NativeAdminSessionsScreen() {
   const access = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const lifecycle = useNativeAdminData('sessions', adminScreenReady);
   if (!lifecycle.ready) return <AccountScreenScaffold title="Администрирование" tokens={tokens} onBack={() => goBackOrReplace('/(shell)/menu/admin')}><Text style={{ color: tokens.textSecondary }}>Раздел доступен при наличии прав и подключения к сети.</Text></AccountScreenScaffold>;
   return <NativeAdminSessionsScreenContent key={`${access.user?.id}:${access.user?.role}`} />;
@@ -34,7 +35,7 @@ function NativeAdminSessionsScreenContent() {
 
   const { user, hasPermission } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const allowed = canAccessAdminSection('sessions', { user, hasPermission });
   const [sessions, setSessions] = useState<sessionsApi.AuthSession[]>([]);
@@ -165,7 +166,7 @@ function NativeAdminSessionsScreenContent() {
         contentContainerStyle={{ paddingBottom: navInset }}
         ListHeaderComponent={<View>
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="Обслуживание">
+      <AccountSectionCard tokens={tokens} title="Обслуживание" icon="shield-sync-outline">
         <Text style={{ color: tokens.textSecondary, marginBottom: 8 }}>
           Активных: {activeCount}. Cleanup: удалено {cleanup.deleted ?? 0}, деактивировано {cleanup.deactivated ?? 0}.
         </Text>
@@ -207,7 +208,10 @@ function NativeAdminSessionsScreenContent() {
       </View>} ListEmptyComponent={loading ? <AccountLoading tokens={tokens} /> : null}
         renderItem={({ item }) => (
         <View key={item.session_id} style={[styles.row, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-          <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{item.username}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <IconBlock icon="devices" size={36} />
+            <Text style={{ color: tokens.textPrimary, fontWeight: '800', fontFamily: 'Manrope', fontSize: 16, flex: 1 }}>{item.username}</Text>
+          </View>
           <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
             {item.device_label || 'Устройство'} · {SESSION_STATUS_META[item.status || 'terminated']?.label || item.status}
           </Text>
@@ -251,5 +255,5 @@ function NativeAdminSessionsScreenContent() {
 
 const styles = StyleSheet.create({
   actions: { gap: 8 },
-  row: { borderWidth: 1, borderRadius: 14, padding: 12, marginTop: 8 },
+  row: { borderRadius: 19, padding: 14, marginTop: 8, gap: 5 },
 });

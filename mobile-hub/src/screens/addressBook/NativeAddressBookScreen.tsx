@@ -6,6 +6,7 @@ import {
   InteractionManager,
   type ListRenderItemInfo,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -44,13 +45,14 @@ import {
   AccountSubpage,
 } from '../account/AccountChrome';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { identityColor, useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { NativeDocflowAbsencesSection } from '../../components/docflow/NativeDocflowAbsencesSection';
 import { AddressBookEntryDetail } from '../../addressBook/AddressBookEntryDetail';
 import { AddressBookEntryRow } from '../../addressBook/AddressBookEntryRow';
 import {
   formatDateTime,
   getEntryKey,
+  getInitials,
   isValidEmailRecipient,
   LOCAL_SEARCH_DEBOUNCE_MS,
   SEARCH_DEBOUNCE_MS,
@@ -250,10 +252,14 @@ const AddressBookModesRow = memo(function AddressBookModesRow({
     }] : []),
   ];
   return (
-    <View
+    <ScrollView
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
       testID="address-book-list-modes"
       accessibilityLabel="Показать"
-      style={styles.modesRow}
+      style={{ flexGrow: 0, flexShrink: 0, marginBottom: 6 }}
+      contentContainerStyle={{ gap: 6, flexGrow: 1 }}
     >
       {segments.map((segment) => {
         const active = mode === segment.key;
@@ -266,9 +272,8 @@ const AddressBookModesRow = memo(function AddressBookModesRow({
             accessibilityState={{ selected: active }}
             accessibilityLabel={segment.label}
             style={[
-              styles.modeSegment,
+              styles.modeChip,
               {
-                borderColor: active ? tokens.primary : tokens.borderSoft,
                 backgroundColor: active ? tokens.accentSoft : tokens.panelSolid,
               },
             ]}
@@ -277,7 +282,7 @@ const AddressBookModesRow = memo(function AddressBookModesRow({
               numberOfLines={1}
               style={[
                 styles.modeSegmentLabel,
-                { color: active ? tokens.primary : tokens.textSecondary },
+                { color: active ? tokens.accentText : tokens.textSecondary },
               ]}
             >
               {segment.label}
@@ -299,7 +304,7 @@ const AddressBookModesRow = memo(function AddressBookModesRow({
           </Text>
         </Pressable>
       ) : null}
-    </View>
+    </ScrollView>
   );
 });
 
@@ -311,7 +316,7 @@ export function NativeAddressBookScreen() {
 function AddressBookContent() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('address_book.read');
   const isAdmin = isAdminUser(user);
   const canUseChat = NATIVE_CHAT_ENABLED && hasPermission('chat.read') && hasPermission('chat.write');
@@ -374,12 +379,12 @@ function AddressBookContent() {
   const listInset = useNativeBottomNavInset();
   const userId = Number(user?.id || 0);
   const liveCodes = useMemo(() => {
-    const set = new Set<string>();
-    for (const item of directoryItems) {
+    const byCode = new Map<string, number>();
+    directoryItems.forEach((item, index) => {
       const code = entryCode(item);
-      if (code) set.add(code);
-    }
-    return set;
+      if (code) byCode.set(code, index);
+    });
+    return byCode;
   }, [directoryItems]);
   // Segment counts reflect only codes that exist in the local snapshot —
   // stale codes (dismissed employees) are not counted.
@@ -934,11 +939,21 @@ function AddressBookContent() {
   return (
     <AccountScreenScaffold
       title="Адресная книга"
+      subtitle={`${countLabel} · Обновлено: ${formatDateTime(
+        dismissedTab ? (status?.dismissed_updated_at || status?.updated_at) : directory?.updated_at,
+      )}`}
+      rightAction={isAdmin ? (
+        <Pressable testID="address-book-sync" onPress={() => { void handleSync(); }} disabled={syncing || offlineMode}
+          accessibilityRole="button" accessibilityLabel="Обновить из 1С" accessibilityState={{ disabled: syncing || offlineMode, busy: syncing }}
+          style={styles.headerAction}>
+          {syncing ? <ActivityIndicator color={tokens.accentText} size="small" />
+            : <MaterialCommunityIcons name="database-sync-outline" size={22} color={offlineMode ? tokens.textTertiary : tokens.accentText} />}
+        </Pressable>
+      ) : null}
       tokens={tokens}
       scroll={false}
       contentUnderNav
     >
-      <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} offline={offlineMode} />
       {canViewDismissed ? (
         <View style={styles.modesRow} accessibilityLabel="Вкладки адресной книги">
           {([
@@ -957,16 +972,14 @@ function AddressBookContent() {
                 style={[
                   styles.modeSegment,
                   {
-                    borderColor: active ? tokens.primary : tokens.borderSoft,
-                    backgroundColor: active ? tokens.accentSoft : tokens.panelSolid,
+                    borderBottomColor: active ? tokens.accentText : tokens.borderSoft,
                   },
                 ]}
               >
                 <Text
-                  numberOfLines={1}
                   style={[
                     styles.modeSegmentLabel,
-                    { color: active ? tokens.primary : tokens.textSecondary },
+                    { color: active ? tokens.accentText : tokens.textSecondary },
                   ]}
                 >
                   {segment.label}
@@ -976,38 +989,7 @@ function AddressBookContent() {
           })}
         </View>
       ) : null}
-      <View style={styles.metaRow}>
-        <Text
-          numberOfLines={1}
-          style={[styles.meta, { color: tokens.textSecondary, flex: 1, minWidth: 0 }]}
-        >
-          {countLabel} · Обновлено: {formatDateTime(
-            dismissedTab ? (status?.dismissed_updated_at || status?.updated_at) : directory?.updated_at,
-          )}
-        </Text>
-        {isAdmin ? (
-          <Pressable
-            testID="address-book-sync"
-            onPress={() => { void handleSync(); }}
-            disabled={syncing || offlineMode}
-            accessibilityRole="button"
-            accessibilityLabel="Обновить из 1С"
-            accessibilityState={{ disabled: syncing || offlineMode, busy: syncing }}
-            hitSlop={4}
-            style={styles.syncButton}
-          >
-            {syncing
-              ? <ActivityIndicator color={tokens.primary} size="small" />
-              : (
-                <MaterialCommunityIcons
-                  name="database-sync-outline"
-                  size={20}
-                  color={offlineMode ? tokens.textTertiary : tokens.primary}
-                />
-              )}
-          </Pressable>
-        ) : null}
-      </View>
+      <AddressBookSearchField tokens={tokens} onCommit={handleSearchCommit} offline={offlineMode} />
       {remoteItems.length > 0 ? (
         <Text style={[styles.updated, { color: tokens.textSecondary }]}>
           {offlineMode ? 'Последние результаты с сервера. Весь справочник без сети недоступен.'
@@ -1067,7 +1049,7 @@ function AddressBookContent() {
               accessibilityLabel="Повторить загрузку списка уволенных"
               style={[styles.retryButton, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid }]}
             >
-              <Text style={[styles.retryLabel, { color: tokens.primary }]}>Повторить</Text>
+              <Text style={[styles.retryLabel, { color: tokens.accentText }]}>Повторить</Text>
             </Pressable>
           </View>
         ) : dismissedLoading && dismissedItems.length === 0 ? (
@@ -1104,7 +1086,7 @@ function AddressBookContent() {
                 accessibilityLabel="Повторить загрузку списка уволенных"
                 style={[styles.retryButton, { borderColor: tokens.borderSoft, backgroundColor: tokens.panelSolid }]}
               >
-                <Text style={[styles.retryLabel, { color: tokens.primary }]}>
+                <Text style={[styles.retryLabel, { color: tokens.accentText }]}>
                   Не удалось загрузить список уволенных — Повторить
                 </Text>
               </Pressable>
@@ -1121,6 +1103,27 @@ function AddressBookContent() {
           windowSize={7}
           style={styles.list}
           testID="address-book-entry-list"
+          ListHeaderComponent={favoritesCount && listMode === 'all' && !query.trim() ? (
+            <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 8, paddingVertical: 10 }} accessibilityLabel="Избранные сотрудники">
+              {favoriteCodes.map(code => {
+                const index = liveCodes.get(code);
+                if (index == null) return null;
+                const person = directoryItems[index];
+                const name = person.full_name || 'Сотрудник';
+                return (
+                  <Pressable key={code} accessibilityRole="button" accessibilityLabel={`Избранное: ${name}`}
+                    onPress={() => handleSelectEntry(person, getEntryKey(person, index))}
+                    style={{ width: 82, alignItems: 'center', gap: 5 }}>
+                    <View style={{ backgroundColor: identityColor(name), width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ color: '#fff', fontWeight: '800' }}>{getInitials(name)}</Text>
+                    </View>
+                    <Text numberOfLines={1} style={{ color: tokens.textPrimary, fontSize: 13 }}>{name.split(' ')[0]}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
           data={items}
           keyExtractor={(item, index) => getEntryKey(item, index)}
           keyboardShouldPersistTaps="handled"
@@ -1197,21 +1200,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 6,
-  },
-  meta: { fontSize: 13, fontWeight: '700' },
-  syncButton: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: -6,
-    marginBottom: -6,
-  },
   modesRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1222,13 +1210,13 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     flexBasis: '28%',
     minHeight: 44,
-    borderRadius: 10,
-    borderWidth: 1,
+    borderBottomWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
   },
-  modeSegmentLabel: { fontSize: 13, fontWeight: '600' },
+  modeChip: { flexGrow: 1, minHeight: 44, borderRadius: 22, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center' },
+  modeSegmentLabel: { fontSize: 13, fontWeight: '600', textAlign: 'center' },
   modeClear: {
     minHeight: 44,
     alignItems: 'center',

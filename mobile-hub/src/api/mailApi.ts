@@ -330,6 +330,11 @@ function appendComposeFields(formData: FormData, payload: MailComposePayload): v
   formData.append('inline_content_ids_json', '[]');
 }
 
+export async function getMailAttachmentLimits(): Promise<unknown> {
+  const { data } = await apiClient.get('/mail/attachment-limits', { timeout: 5000 });
+  return data;
+}
+
 export async function getMailMessages(filters: MailListFilters = {}): Promise<MailMessagePage> {
   const { data } = await apiClient.get<MailMessagePage>('/mail/messages', { params: listParams(filters) });
   return data;

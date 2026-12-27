@@ -208,6 +208,8 @@ export function useThreadSend({
   const requestDelete = useCallback((message: ChatMessage) => {
     void confirmChatAction({
       title: 'Удалить сообщение?',
+      excerpt: message,
+      own: true,
       message: 'Текст и вложения будут скрыты у всех участников диалога.',
       confirmText: 'Удалить',
       destructive: true,

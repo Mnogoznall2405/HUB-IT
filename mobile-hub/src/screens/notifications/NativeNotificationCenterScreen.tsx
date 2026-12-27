@@ -30,7 +30,8 @@ import {
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
+import { heading, ink, useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
@@ -66,15 +67,18 @@ const NotificationRow = memo(function NotificationRow({
   tokens,
   busy,
   onPress,
+  onRead,
 }: {
   item: NotificationCenterItem;
   tokens: FluentTokens;
   busy: boolean;
   onPress: (item: NotificationCenterItem) => void;
+  onRead?: (item: NotificationCenterItem) => void;
 }) {
   const time = notificationTimeLabel(item.createdAt);
   const source = sourceLabel(item);
   return (
+    <View style={[styles.notificationRow, { backgroundColor: tokens.panelSolid }]}>
     <Pressable
       testID={`native-notification-${item.key}`}
       onPress={() => onPress(item)}
@@ -83,27 +87,19 @@ const NotificationRow = memo(function NotificationRow({
       accessibilityState={{ busy }}
       accessibilityLabel={`${item.unread ? 'Непрочитанное. ' : ''}${source}. ${item.title}${item.body ? `. ${item.body}` : ''}${time ? `. ${time}` : ''}`}
       style={({ pressed }) => [
-        styles.notificationRow,
+        styles.content,
         {
-          backgroundColor: item.unread ? tokens.accentSoft : tokens.panelSolid,
-          borderColor: item.unread ? tokens.selectedBorder : tokens.borderSoft,
           opacity: busy ? 0.58 : pressed ? 0.8 : 1,
           transform: [{ scale: pressed ? 0.99 : 1 }],
         },
       ]}
     >
-      <View style={[styles.iconShell, { backgroundColor: item.unread ? tokens.selected : tokens.panelInset }]}>
-        <MaterialCommunityIcons
-          name={notificationIcon(item)}
-          size={21}
-          color={item.unread ? tokens.primary : tokens.iconMuted}
-        />
-      </View>
+      <IconBlock icon={notificationIcon(item)} color={item.source === 'mail' ? ink.blue : item.entityType === 'task' ? ink.orange : item.entityType === 'announcement' ? ink.mint : ink.iris} />
       <View style={styles.notificationBody}>
         <View style={styles.notificationMeta}>
           <View style={styles.sourceRow}>
             {item.unread ? <View style={[styles.unreadDot, { backgroundColor: tokens.primary }]} /> : null}
-            <Text style={[styles.sourceText, { color: item.unread ? tokens.primary : tokens.textSecondary }]}>
+            <Text style={[styles.sourceText, { color: item.unread ? tokens.accentText : tokens.textSecondary }]}>
               {source}
             </Text>
           </View>
@@ -114,12 +110,13 @@ const NotificationRow = memo(function NotificationRow({
           <Text numberOfLines={2} style={[styles.body, { color: tokens.textSecondary }]}>{item.body}</Text>
         ) : null}
       </View>
-      {busy ? (
-        <ActivityIndicator size="small" color={tokens.primary} />
-      ) : (
-        <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
-      )}
     </Pressable>
+    {busy ? <ActivityIndicator style={styles.headerAction} color={tokens.accentText} /> : onRead && item.unread ? (
+      <Pressable accessibilityRole="button" accessibilityLabel={`Отметить прочитанным: ${item.title}`} onPress={() => onRead(item)} style={styles.headerAction}>
+        <MaterialCommunityIcons name="check" size={22} color={tokens.accentText} />
+      </Pressable>
+    ) : null}
+    </View>
   );
 });
 
@@ -132,7 +129,7 @@ export function NativeNotificationCenterScreen() {
 function NotificationCenterContent() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canReadMail = hasPermission('mail.access');
   const canReadHub = ['dashboard.read', 'tasks.read', 'chat.read', 'mail.access']
     .some((permission) => hasPermission(permission));
@@ -299,15 +296,15 @@ function NotificationCenterContent() {
     }
   }, [load]);
 
-  const openItem = useCallback(async (item: NotificationCenterItem) => {
+  const openItem = useCallback(async (item: NotificationCenterItem, navigate = true) => {
     if (!mountedRef.current || readActionPending.current) return;
     beginReadAction();
     setBusyKey(item.key);
     setError('');
     if (item.source === 'hub') {
       const raw = item.raw as HubNotificationItem;
-      const destination = await hubNotificationPortalPath(raw, { userId: Number(user?.id || 0) });
-      if (destination === '/dashboard') {
+      const destination = navigate ? await hubNotificationPortalPath(raw, { userId: Number(user?.id || 0) }) : '/dashboard';
+      if (navigate && destination === '/dashboard') {
         Alert.alert(item.title, [item.body, 'Связанную карточку открыть нельзя: ссылка отсутствует или этот тип уведомления пока не поддерживается.'].filter(Boolean).join('\n\n'), [{ text: 'Понятно' }]);
       }
       if (offlineMode) {
@@ -326,7 +323,7 @@ function NotificationCenterContent() {
           ? current
           : [raw, ...current]);
         setHubUnread((current) => current + 1);
-        setError(formatApiError(cause, 'Уведомление открылось, но не отметилось прочитанным.'));
+        setError(formatApiError(cause, 'Не удалось отметить уведомление прочитанным.'));
       }).finally(() => {
         finishReadAction();
         if (mountedRef.current) setBusyKey('');
@@ -358,18 +355,21 @@ function NotificationCenterContent() {
         && String(candidate.mailbox_id || '') === String(raw.mailbox_id || '')
       )) ? current : [raw, ...current]);
       setMailUnread((current) => current + 1);
-      setError(formatApiError(cause, 'Письмо открылось, но не отметилось прочитанным.'));
+      setError(formatApiError(cause, 'Не удалось отметить письмо прочитанным.'));
     }).finally(() => {
       finishReadAction();
         if (mountedRef.current) setBusyKey('');
     });
-    openPortalPath(destination);
+    if (navigate) openPortalPath(destination);
   }, [beginReadAction, finishReadAction, persistReadResult, offlineMode, user?.id]);
 
   const openItemRef = useRef(openItem);
   openItemRef.current = openItem;
   const handleItemPress = useCallback((item: NotificationCenterItem) => {
     void openItemRef.current(item);
+  }, []);
+  const handleRead = useCallback((item: NotificationCenterItem) => {
+    void openItemRef.current(item, false);
   }, []);
 
   const renderNotificationItem = useCallback(({ item }: { item: NotificationCenterItem }) => (
@@ -378,8 +378,9 @@ function NotificationCenterContent() {
       tokens={tokens}
       busy={busyKey === item.key}
       onPress={handleItemPress}
+      onRead={offlineMode ? undefined : handleRead}
     />
-  ), [busyKey, handleItemPress, tokens]);
+  ), [busyKey, handleItemPress, handleRead, offlineMode, tokens]);
 
   const markAll = useCallback(async () => {
     if (!mountedRef.current || offlineMode || totalUnread <= 0 || readActionPending.current) return;
@@ -473,7 +474,6 @@ function NotificationCenterContent() {
           >
             {loading ? 'Обновляем…' : error && items.length === 0 ? 'Данные недоступны' : `Непрочитанных: ${totalUnread}`}
           </Text>
-          <Text style={[styles.hint, { color: tokens.textSecondary }]}>Задачи, лента, чат и почта в одной ленте</Text>
         </View>
         <Pressable
           testID="native-notifications-mark-all"
@@ -491,10 +491,10 @@ function NotificationCenterContent() {
             },
           ]}
         >
-          {markingAll ? <ActivityIndicator size="small" color={tokens.primary} /> : (
-            <MaterialCommunityIcons name="check-all" size={20} color={tokens.primary} />
+          {markingAll ? <ActivityIndicator size="small" color={tokens.accentText} /> : (
+            <MaterialCommunityIcons name="check-all" size={20} color={tokens.accentText} />
           )}
-          <Text style={[styles.markAllText, { color: tokens.primary }]}>Отметить всё прочитанным</Text>
+          <Text style={[styles.markAllText, { color: tokens.accentText }]}>Отметить всё прочитанным</Text>
         </Pressable>
       </View>
       <View style={{ marginBottom: 10 }}>
@@ -514,9 +514,9 @@ function NotificationCenterContent() {
         />
       </View>
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-      {error && !offlineMode ? <Pressable testID="native-notifications-retry" accessibilityRole="button" accessibilityLabel="Повторить загрузку уведомлений" disabled={loading || refreshing} onPress={() => { void load(true); }} style={[styles.markAll, { alignSelf: 'flex-start', marginBottom: 8, borderColor: tokens.actionBorder }]}><Text style={[styles.markAllText, { color: tokens.primary }]}>Повторить загрузку</Text></Pressable> : null}
+      {error && !offlineMode ? <Pressable testID="native-notifications-retry" accessibilityRole="button" accessibilityLabel="Повторить загрузку уведомлений" disabled={loading || refreshing} onPress={() => { void load(true); }} style={[styles.markAll, { alignSelf: 'flex-start', marginBottom: 8, borderColor: tokens.actionBorder }]}><Text style={[styles.markAllText, { color: tokens.accentText }]}>Повторить загрузку</Text></Pressable> : null}
       {loading && items.length === 0 ? (
-        <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
+        <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View>
       ) : (
         <SectionList
           testID="native-notifications-list"
@@ -562,11 +562,11 @@ const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   list: { paddingBottom: 12 },
   emptyList: { flexGrow: 1, justifyContent: 'center', paddingBottom: 12 },
-  sectionTitle: { paddingVertical: 8, paddingHorizontal: 2, fontSize: 13, fontWeight: '800' },
+  sectionTitle: { ...heading, paddingVertical: 9, paddingHorizontal: 2, fontSize: 16 },
   sectionSeparator: { height: 4 },
   separator: { height: 8 },
-  notificationRow: { minHeight: 96, borderWidth: 1, borderRadius: 15, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  iconShell: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center' },
+  notificationRow: { borderRadius: 18, paddingRight: 3, flexDirection: 'row', alignItems: 'center' },
+  content: { flex: 1, minHeight: 76, padding: 12, paddingRight: 6, flexDirection: 'row', alignItems: 'center', gap: 11 },
   notificationBody: { flex: 1, minWidth: 0 },
   notificationMeta: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   sourceRow: { minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },

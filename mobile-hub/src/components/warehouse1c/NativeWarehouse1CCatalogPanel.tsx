@@ -234,11 +234,11 @@ const navInset = useNativeBottomNavInset();
               ]}
             >
               {syncing ? (
-                <ActivityIndicator size="small" color={tokens.primary} />
+                <ActivityIndicator size="small" color={tokens.accentText} />
               ) : (
                 <MaterialCommunityIcons name="database-sync-outline" size={18} color={offline ? tokens.textTertiary : tokens.primary} />
               )}
-              <Text style={[styles.syncButtonText, { color: tokens.primary }]}>
+              <Text style={[styles.syncButtonText, { color: tokens.accentText }]}>
                 {syncing ? 'Синхронизация…' : 'Синхронизировать каталог'}
               </Text>
             </Pressable>
@@ -256,7 +256,7 @@ const navInset = useNativeBottomNavInset();
         {queryDraft.length > 0 && queryDraft.trim().length < 2 ? <Text style={[styles.hint, { color: tokens.textSecondary }]}>Введите минимум 2 символа — поиск начнётся сам.</Text> : null}
         {query.length >= 2 ? <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Найдено: {items.length}</Text> : null}
         {items.length >= SEARCH_LIMIT ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Показаны первые {SEARCH_LIMIT} совпадений. Уточните запрос, если нужной записи нет.</Text> : null}
-        {loading && items.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Ищем в снимке каталога…</Text></View> : null}
+        {loading && items.length === 0 ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.hint, { color: tokens.textSecondary }]}>Ищем в снимке каталога…</Text></View> : null}
         {!loading && error && items.length === 0 ? <Pressable testID="native-warehouse-1c-retry" disabled={offline} onPress={refresh} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offline ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
       </View>
       <FlatList

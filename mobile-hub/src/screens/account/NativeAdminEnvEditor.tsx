@@ -6,7 +6,7 @@ import { unlockBiometricAppLock } from '../../auth/biometricAuth';
 import { useAuth } from '../../auth/AuthContext';
 import { getAdminEnvSettings, saveAdminEnvSettings } from '../../api/adminSettingsApi';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { HubTextField } from '../../components/ui/HubTextField';
 import { AccountPrimaryButton, AccountSectionCard } from './AccountChrome';
 import { useNativeAdminData } from './useNativeAdminData';
@@ -15,7 +15,7 @@ const CAPTURE_KEY = 'hubit-admin-env';
 export function NativeAdminEnvEditor() {
   const { biometricEnabled, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const [unlocked, setUnlocked] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState('');

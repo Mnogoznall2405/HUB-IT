@@ -2,10 +2,10 @@ import React from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../../auth/AuthContext';
-import { useAppFluentTokens } from '../../theme/fluentTokens';
+import { useAppWorkspaceTokens } from '../../theme/workspaceTokens';
 
 export function BrandedLoader({ label = 'Проверяем защищённую сессию' }: { label?: string }) {
-  const tokens = useAppFluentTokens();
+  const tokens = useAppWorkspaceTokens();
   const { vpnActive } = useAuth();
   const imageBorder = tokens.scheme === 'dark'
     ? 'rgba(255, 255, 255, 0.10)'
@@ -24,7 +24,7 @@ export function BrandedLoader({ label = 'Проверяем защищённую
       </View>
       <Text style={[styles.title, { color: tokens.textPrimary }]} accessibilityRole="header">HUB-IT</Text>
       <View style={styles.statusRow} accessibilityLiveRegion="polite">
-        <ActivityIndicator size="small" color={tokens.primary} />
+        <ActivityIndicator size="small" color={tokens.accentText} />
         <Text style={[styles.label, { color: tokens.textSecondary }]}>{label}</Text>
       </View>
       <Text style={[styles.caption, { color: tokens.textTertiary }]}>Открываем только необходимые данные</Text>
@@ -81,9 +81,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   title: {
+    fontFamily: 'Manrope',
     fontSize: 30,
-    lineHeight: 36,
-    fontWeight: '900',
+    lineHeight: 40,
+    fontWeight: '800',
     letterSpacing: 0.2,
   },
   statusRow: {

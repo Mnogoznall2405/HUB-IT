@@ -16,14 +16,14 @@ import {
   isComputerAccessDenied,
 } from '../../computers/nativeComputersModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountField, AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
 function firstParam(value: string | string[] | undefined): string {
   return String(Array.isArray(value) ? value[0] : value || '').trim();
 }
 
-function statusColor(status: ComputerRecord['status'], tokens: ReturnType<typeof useFluentTokens>): string {
+function statusColor(status: ComputerRecord['status'], tokens: ReturnType<typeof useWorkspaceTokens>): string {
   const tone = computerStatusTone(status);
   if (tone === 'success') return tokens.success;
   if (tone === 'warning') return tokens.warning;
@@ -44,7 +44,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
   const macAddress = firstParam(params.macAddress);
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const canRead = hasPermission('computers.read');
   const [computer, setComputer] = useState<ComputerRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -134,7 +134,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
     >
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: доступны только уже загруженные данные.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{error}</Text> : null}
-      {loading && !computer ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.muted, { color: tokens.textSecondary }]}>Загружаем карточку…</Text></View> : null}
+      {loading && !computer ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.muted, { color: tokens.textSecondary }]}>Загружаем карточку…</Text></View> : null}
       {!loading && !computer ? (
         <AccountSectionCard tokens={tokens} title="Карточка недоступна" description={macAddress ? 'Повторите запрос.' : 'Не указан MAC-адрес компьютера.'}>
           <Pressable testID="native-computer-detail-retry" onPress={() => { void load(); }} disabled={offlineMode || !macAddress} accessibilityRole="button" style={[styles.retry, { backgroundColor: tokens.primary, opacity: offlineMode || !macAddress ? 0.5 : 1 }]}>
@@ -145,7 +145,7 @@ function ComputerDetailContent({ effectiveScope }: { effectiveScope: ComputerSco
       {computer ? (
         <>
           <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-            <View style={[styles.heroIcon, { backgroundColor: tokens.panelInset }]}><MaterialCommunityIcons name="desktop-tower-monitor" size={30} color={tokens.primary} /></View>
+            <View style={[styles.heroIcon, { backgroundColor: tokens.primary }]}><MaterialCommunityIcons name="desktop-tower-monitor" size={30} color={tokens.onPrimary} /></View>
             <View style={styles.flex}>
               <Text style={[styles.heroTitle, { color: tokens.textPrimary }]}>{computer.hostname}</Text>
               <Text style={[styles.heroStatus, { color: statusColor(computer.status, tokens) }]}>{computerStatusLabel(computer.status)} · {formatComputerAge(computer.age_seconds)}</Text>
@@ -219,9 +219,9 @@ const styles = StyleSheet.create({
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   notice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   loading: { minHeight: 160, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  hero: { borderWidth: 1, borderRadius: 16, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  hero: { borderRadius: 21, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 12 },
   heroIcon: { width: 54, height: 54, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
-  heroTitle: { fontSize: 19, lineHeight: 24, fontWeight: '900' },
+  heroTitle: { fontFamily: 'Manrope', fontSize: 19, lineHeight: 26, fontWeight: '800' },
   heroStatus: { marginTop: 2, fontSize: 12, lineHeight: 17, fontWeight: '800' },
   heroMeta: { marginTop: 3, fontSize: 12, lineHeight: 17 },
   retry: { alignSelf: 'flex-start', minHeight: 42, borderRadius: 12, marginTop: 10, paddingHorizontal: 18, alignItems: 'center', justifyContent: 'center' },

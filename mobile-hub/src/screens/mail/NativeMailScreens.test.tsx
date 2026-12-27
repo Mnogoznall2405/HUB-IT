@@ -6,7 +6,8 @@ import * as quickReplyDraftStore from '../../mail/mailQuickReplyDrafts';
 import { clearMailQuickReplyDrafts, createMailQuickReplyDraftSession } from '../../mail/mailQuickReplyDrafts';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { router, useGlobalSearchParams, useLocalSearchParams, usePathname } from 'expo-router';
-import { Alert, AppState, type AppStateStatus, Dimensions, Linking, StyleSheet } from 'react-native';
+import { Alert, Appearance, AppState, type AppStateStatus, Dimensions, Linking, StyleSheet } from 'react-native';
+import { workspaceTokens } from '../../theme/workspaceTokens';
 import * as mailApi from '../../api/mailApi';
 import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnapshot';
 import * as mailConfigApi from '../../api/mailConfigApi';
@@ -69,6 +70,7 @@ jest.mock('../../api/mailConfigApi', () => ({
 }));
 
 jest.mock('../../api/mailApi', () => ({
+  getMailAttachmentLimits: jest.fn(),
   getMailMessages: jest.fn(),
   getMailConversations: jest.fn(),
   getMailFolderSummary: jest.fn(),
@@ -249,7 +251,7 @@ it('shows source attachments when forwarding and sends only the ones left after 
 
   await waitFor(() => expect(view.getByText('source.pdf')).toBeTruthy());
   expect(view.getByText('notes.txt')).toBeTruthy();
-  expect(view.getAllByText(/из исходного письма · добавится при отправке/)).toHaveLength(2);
+  expect(view.getAllByText(/из письма/)).toHaveLength(2);
   await fireEvent.press(view.getByLabelText('Удалить вложение source.pdf'));
 
   expect(view.queryByText('source.pdf')).toBeNull();
@@ -261,6 +263,35 @@ it('shows source attachments when forwarding and sends only the ones left after 
     expect.objectContaining({ forwardAttachmentRefs: ['token-notes'] }),
     expect.objectContaining({ idempotencyKey: expect.any(String) }),
   ));
+});
+
+it('blocks a combined forward plus picked batch over the server-configured attachment limit', async () => {
+  (mailApi.getMailAttachmentLimits as jest.Mock).mockResolvedValue({
+    max_files: 2,
+    max_file_bytes: 15 * 1024 * 1024,
+    max_total_bytes: 25 * 1024 * 1024,
+  });
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-source', download_token: 'test-only-source', name: 'source.pdf', content_type: 'application/pdf', size: 2048, downloadable: true },
+      { id: 'att-notes', download_token: 'token-notes', name: 'notes.txt', content_type: 'text/plain', size: 512, downloadable: true },
+    ],
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  // The hint reflects the server-configured limit once it loaded.
+  await waitFor(() => expect(view.getAllByText(/До 2 файлов/).length).toBeGreaterThan(0));
+
+  jest.mocked(pickMailAttachments).mockImplementationOnce(async (items = []) => ([
+    ...items,
+    { uri: 'file:///extra.pdf', name: 'extra.pdf', mimeType: 'application/pdf', size: 1000 },
+  ]));
+  await fireEvent.press(view.getByTestId('native-mail-add-files'));
+  expect(await view.findByText(/не больше 2 файлов/)).toBeTruthy();
+  expect(view.queryByText('extra.pdf')).toBeNull();
+  expect(view.getByText('source.pdf')).toBeTruthy();
+  expect(view.getByText('notes.txt')).toBeTruthy();
 });
 
 it('prefills Bcc from reply-all context without putting hidden recipients in To', async () => {
@@ -279,9 +310,9 @@ it('prefills Bcc from reply-all context without putting hidden recipients in To'
   mockedParams.mockReturnValue({ mode: 'reply_all', mailboxId: 'box-1', sourceMessageId: 'bcc-reply-source' });
   const view = await render(<NativeMailComposeScreen />);
 
-  await waitFor(() => expect(view.getByLabelText('Изменить адрес ivan@example.com')).toBeTruthy());
-  expect(view.getByLabelText('Изменить адрес copy@example.com')).toBeTruthy();
-  expect(view.getByLabelText('Изменить адрес hidden@example.com')).toBeTruthy();
+  await waitFor(() => expect(view.getByText('ivan@example.com')).toBeTruthy());
+  expect(view.getByText('copy@example.com')).toBeTruthy();
+  expect(view.getByText('hidden@example.com')).toBeTruthy();
 });
 
 it('summarizes collapsed copies without exposing hidden addresses and restores editable chips', async () => {
@@ -296,8 +327,8 @@ it('summarizes collapsed copies without exposing hidden addresses and restores e
   const bcc = view.getByLabelText('Скрытая копия');
   await fireEvent.changeText(bcc, 'hidden@example.test');
   await fireEvent(bcc, 'submitEditing');
-  expect(view.getByLabelText('Изменить адрес copy@example.test')).toBeTruthy();
-  expect(view.getByLabelText('Изменить адрес hidden@example.test')).toBeTruthy();
+  expect(view.getByText('copy@example.test')).toBeTruthy();
+  expect(view.getByText('hidden@example.test')).toBeTruthy();
 
   await fireEvent.press(view.getByLabelText('Скрыть копии'));
 
@@ -305,8 +336,8 @@ it('summarizes collapsed copies without exposing hidden addresses and restores e
   expect(view.queryByText('copy@example.test')).toBeNull();
   expect(view.queryByText('hidden@example.test')).toBeNull();
   await fireEvent.press(view.getByLabelText('Показать копии. Копия: 1 · Скрытая копия: 1'));
-  expect(view.getByLabelText('Изменить адрес copy@example.test')).toBeTruthy();
-  expect(view.getByLabelText('Изменить адрес hidden@example.test')).toBeTruthy();
+  expect(view.getByText('copy@example.test')).toBeTruthy();
+  expect(view.getByText('hidden@example.test')).toBeTruthy();
 });
 
 it('does not copy a local new-message draft into another mailbox', async () => {
@@ -386,6 +417,7 @@ beforeEach(async () => {
   [
     mailboxApi.listMailboxes,
     mailConfigApi.getNativeMailPreferences,
+    mailApi.getMailAttachmentLimits,
     mailApi.getMailMessages,
     mailApi.getMailConversations,
     mailApi.getMailFolderSummary,
@@ -457,6 +489,11 @@ beforeEach(async () => {
   (mailApi.summarizeMailMessage as jest.Mock).mockResolvedValue({ summary: 'Короткий пересказ письма.' });
   (mailApi.listMailTemplates as jest.Mock).mockResolvedValue([]);
   (mailApi.sendMailItRequest as jest.Mock).mockResolvedValue({ ok: true });
+  (mailApi.getMailAttachmentLimits as jest.Mock).mockResolvedValue({
+    max_files: 50,
+    max_file_bytes: 15 * 1024 * 1024,
+    max_total_bytes: 25 * 1024 * 1024,
+  });
 });
 
 it('loads native mail rows and opens the exact mailbox-scoped message', async () => {
@@ -470,7 +507,7 @@ it('loads native mail rows and opens the exact mailbox-scoped message', async ()
     { name: 'archive', label: 'Переместить в архив' },
     { name: 'delete', label: 'Удалить письмо' },
   ]));
-  expect(StyleSheet.flatten(row.props.style)).toEqual(expect.objectContaining({ flex: 1, minHeight: 60 }));
+  expect(StyleSheet.flatten(row.props.style)).toEqual(expect.objectContaining({ flex: 1, minWidth: 0 }));
   expect(StyleSheet.flatten(row.props.style).opacity).toBeUndefined();
   fireEvent.press(row);
   expect(mailApi.markMailMessageRead).not.toHaveBeenCalled();
@@ -623,7 +660,8 @@ it('uses a contrasting selection marker for an already read message', async () =
   const view = await render(<NativeMailInboxScreen />);
   await waitFor(() => expect(view.getByTestId('native-mail-message-message-1')).toBeTruthy());
   await fireEvent(view.getByTestId('native-mail-message-message-1'), 'longPress');
-  expect(StyleSheet.flatten(view.getByTestId('native-mail-avatar-message-1').props.style).backgroundColor).toBe('#0f6cbd');
+  const palette = workspaceTokens(Appearance.getColorScheme() === 'dark' ? 'dark' : 'light');
+  expect(StyleSheet.flatten(view.getByTestId('native-mail-avatar-message-1').props.style).backgroundColor).toBe(palette.primary);
 });
 
 it('shows the message before its folder tree finishes', async () => {
@@ -845,15 +883,14 @@ it('loads the server folder tree and opens a custom folder natively', async () =
   })));
 });
 
-it('renders a compact unified header, a collapsible horizontal filter row and compose FAB', async () => {
+it('renders a compact unified header, an always-visible horizontal filter row and compose FAB', async () => {
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const view = await render(<NativeMailInboxScreen />);
   await waitFor(() => expect(view.getByTestId('native-mail-message-message-1')).toBeTruthy());
 
   expect(view.getByTestId('native-mail-search').props.placeholder).toBe('Поиск в почте');
-  expect(view.queryByTestId('native-mail-filter-row')).toBeNull();
-  fireEvent.press(view.getByTestId('native-mail-filter-toggle'));
-  await waitFor(() => expect(view.getByTestId('native-mail-filter-row').props.horizontal).toBe(true));
+  expect(view.getByTestId('native-mail-filter-row').props.horizontal).toBe(true);
+  expect(view.queryByTestId('native-mail-filter-toggle')).toBeNull();
   expect(StyleSheet.flatten(view.getByTestId('native-mail-filter-row').props.style)).toEqual(expect.objectContaining({ flexGrow: 0, minHeight: 48 }));
   expect(view.getByTestId('native-mail-folder-menu')).toBeTruthy();
   expect(view.getByTestId('native-mail-account-menu')).toBeTruthy();
@@ -891,7 +928,7 @@ it('switches delegated mailboxes through the avatar account sheet', async () => 
   })));
 });
 
-it('keeps a long sender to one line, allows the subject two lines and exposes unread state', async () => {
+it('keeps a long sender and the subject to one line and exposes unread state', async () => {
   const longSender = 'Козловский Максим Евгеньевич Очень Длинное Подразделение';
   const longSubject = 'Очень длинная тема письма, которая не должна выталкивать дату за правую границу экрана';
   (mailApi.getMailMessages as jest.Mock).mockResolvedValue({
@@ -903,7 +940,7 @@ it('keeps a long sender to one line, allows the subject two lines and exposes un
   const row = await view.findByTestId('native-mail-message-message-1');
 
   expect(view.getByText(longSender).props.numberOfLines).toBe(1);
-  expect(view.getByText(longSubject).props.numberOfLines).toBe(2);
+  expect(view.getByText(longSubject).props.numberOfLines).toBe(1);
   expect(row.props.accessibilityLabel).toContain('Непрочитанное');
 });
 
@@ -1205,7 +1242,8 @@ it('marks an opened message read and routes reply-all to the native composer', a
   const view = await render(<NativeMailMessageScreen />);
   await waitFor(() => expect(view.getByText('Проверьте обновлённый план')).toBeTruthy());
   await waitFor(() => expect(mailApi.markMailMessageRead).toHaveBeenCalledWith('message-1', 'box-1'));
-  await waitFor(() => expect(view.getByText('0 непрочитанных')).toBeTruthy());
+  await waitFor(() => expect(view.getByText(/письмо в переписке/)).toBeTruthy());
+  expect(view.queryByText(/\d+ новое|\d+ новых/)).toBeNull();
   // «Ответить всем» доступна прямо в нижней Gmail-панели.
   fireEvent.press(view.getByTestId('native-mail-reply-all'));
   expect(router.push).toHaveBeenCalledWith({
@@ -1317,7 +1355,7 @@ it('rolls an opened message back to unread when automatic read fails', async () 
 
   const view = await render(<NativeMailMessageScreen />);
   await waitFor(() => expect(view.getByText('Письмо открылось, но не отметилось прочитанным.')).toBeTruthy());
-  expect(view.getByText('1 непрочитанное')).toBeTruthy();
+  expect(view.getByText('1 новое')).toBeTruthy();
 
   fireEvent.press(view.getByTestId('native-mail-message-file-actions'));
   await waitFor(() => expect(view.getByLabelText('Отметить прочитанным')).toBeTruthy());
@@ -1330,6 +1368,22 @@ it('rolls a conversation back when automatic read fails', async () => {
   const view = await render(<NativeMailConversationScreen />);
   await waitFor(() => expect(view.getByText('Переписка открылась, но не отметилась прочитанной.')).toBeTruthy());
   expect(view.getByLabelText('Отметить переписку прочитанной')).toBeTruthy();
+});
+
+it('switches between plain text and isolated HTML in the reader menu', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({ ...message, body_html: '<p>HTML</p>', body_text: 'Plain' });
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+  await view.findByTestId('native-mail-html-body');
+  const toggle = async () => {
+    await fireEvent.press(view.getByTestId('native-mail-message-file-actions'));
+    await fireEvent.press(await view.findByTestId('native-mail-toggle-text'));
+  };
+  await toggle();
+  expect(view.queryByTestId('native-mail-html-body')).toBeNull();
+  expect(view.getByTestId('native-mail-html-web-fallback')).toHaveTextContent('Plain');
+  await toggle();
+  expect(view.getByTestId('native-mail-html-body')).toBeTruthy();
 });
 
 it('renders HTML mail in an isolated WebView and moves it to any custom folder', async () => {
@@ -1904,10 +1958,11 @@ it('shows image attachments in the letter and gives files type-specific accessib
 
   const attachmentSection = view.getByTestId('native-mail-attachments');
   const plainBody = view.getByTestId('native-mail-plain-body');
-  expect(attachmentSection.parent).toBe(plainBody.parent);
-  expect(attachmentSection.parent?.children.indexOf(attachmentSection)).toBeLessThan(
-    plainBody.parent?.children.indexOf(plainBody) ?? -1,
-  );
+  expect(attachmentSection).toBeTruthy();
+  const tree = JSON.stringify(view.getByTestId('native-mail-reader-content'));
+  expect(tree.indexOf('native-mail-plain-body')).toBeGreaterThanOrEqual(0);
+  expect(tree.indexOf('native-mail-plain-body')).toBeLessThan(tree.indexOf('native-mail-attachments'));
+  expect(plainBody).toBeTruthy();
 });
 
 it('opens a mail attachment with the MIME inferred from its filename', async () => {
@@ -2064,8 +2119,9 @@ it('keeps the fixed reader actions touch-safe', async () => {
   const view = await render(<NativeMailMessageScreen />);
   const reply = await view.findByTestId('native-mail-reply');
   const style = StyleSheet.flatten(reply.props.style);
-  expect(style.minHeight).toBe(57);
+  expect(style.minHeight).toBeGreaterThanOrEqual(44);
   expect(style.alignItems).toBe('center');
+  expect(style.borderRadius).toBe(16);
 });
 
 it('loads the existing AI summary inside the native reader', async () => {
@@ -2152,8 +2208,8 @@ it('offers a valid external address even when Exchange returns no contact', asyn
   const suggestion = await view.findByLabelText('Использовать outside@example.net');
   await act(async () => { fireEvent.press(suggestion); });
 
-  await waitFor(() => expect(view.getByLabelText('Изменить адрес outside@example.net')).toBeTruthy());
-  expect(view.getByTestId('native-mail-to').props.value).toBe('');
+  await waitFor(() => expect(view.getByText('outside@example.net')).toBeTruthy());
+  expect(view.getByTestId('native-mail-to').props.value).toContain('outside@example.net');
 });
 
 it('reinitializes recipients when the same source switches from reply to reply all', async () => {
@@ -2162,7 +2218,7 @@ it('reinitializes recipients when the same source switches from reply to reply a
   await view.findByTestId('native-mail-body');
   mockedParams.mockReturnValue({ mode: 'reply_all', mailboxId: 'box-1', sourceMessageId: 'message-1' });
   await view.rerender(<NativeMailComposeScreen />);
-  expect(await view.findByLabelText('Изменить адрес copy@example.com')).toBeTruthy();
+  expect(await view.findByText('copy@example.com')).toBeTruthy();
 });
 
 it.each(['Остаться', 'Изменить режим'])('protects edited text on a mode change: %s', async (choice) => {
@@ -2179,7 +2235,7 @@ it.each(['Остаться', 'Изменить режим'])('protects edited te
     expect(view.getByTestId('native-mail-body').props.value).toBe('Не терять этот текст');
     expect(router.setParams).toHaveBeenCalledWith({ mode: 'reply' });
   } else {
-    expect(await view.findByLabelText('Изменить адрес copy@example.com')).toBeTruthy();
+    expect(await view.findByText('copy@example.com')).toBeTruthy();
     expect(view.getByTestId('native-mail-body').props.value).not.toBe('Не терять этот текст');
   }
   alert.mockRestore();
@@ -2673,8 +2729,8 @@ it('suggests only authorized work email addresses offline and inserts the select
   expect(view.queryByTestId('native-mail-contact-suggestion-0')).toBeNull();
   await fireEvent.changeText(view.getByTestId('native-mail-to'), 'volkov@example.net; work');
   await fireEvent.press(await view.findByTestId('native-mail-contact-suggestion-0'));
-  expect(view.getByLabelText('Изменить адрес work@example.org')).toBeTruthy();
-  expect(view.getByLabelText('Изменить адрес volkov@example.net')).toBeTruthy();
+  expect(view.getByText('work@example.org')).toBeTruthy();
+  expect(view.getByText('volkov@example.net')).toBeTruthy();
   expect(readNativeAddressBookSnapshot).toHaveBeenCalledTimes(1);
   expect(mailApi.searchMailContacts).not.toHaveBeenCalled();
   expect(view.getByTestId('native-mail-send')).toBeDisabled();
@@ -3565,4 +3621,248 @@ describe('Android share', () => {
     expect(pushedComposeParams()).toBeUndefined();
     expect(spies.discard).not.toHaveBeenCalled();
   });
+});
+
+it('passes the exact visible forward attachment refs on send without pruning', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-source', download_token: 'test-only-source', name: 'source.pdf', content_type: 'application/pdf', size: 2048, downloadable: true },
+      { id: 'att-notes', download_token: 'token-notes', name: 'notes.txt', content_type: 'text/plain', size: 512, downloadable: true },
+    ],
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  await waitFor(() => expect(view.getByText('source.pdf')).toBeTruthy());
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+  await fireEvent.press(view.getByTestId('native-mail-send'));
+
+  await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ forwardAttachmentRefs: ['test-only-source', 'token-notes'] }),
+    expect.objectContaining({ idempotencyKey: expect.any(String) }),
+  ));
+  await view.unmount();
+});
+
+it('blocks the send when a visible forward attachment has no usable token', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-good', download_token: 'token-good', name: 'good.pdf', content_type: 'application/pdf', size: 100, downloadable: true },
+      { id: '', download_token: '', name: 'broken.pdf', content_type: 'application/pdf', size: 100, downloadable: true },
+    ],
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  await waitFor(() => expect(view.getByText('broken.pdf')).toBeTruthy());
+  // Pruning another file must not weaken the validation of what stays selected.
+  await fireEvent.press(view.getByLabelText('Удалить вложение good.pdf'));
+  expect(view.queryByText('good.pdf')).toBeNull();
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+  await fireEvent.press(view.getByTestId('native-mail-send'));
+
+  expect(await view.findByText(/Не все вложения исходного письма доступны/)).toBeTruthy();
+  expect(mailApi.sendMailMessage).not.toHaveBeenCalled();
+  await view.unmount();
+});
+
+it('releases the pending send after a typed source-unavailable conflict without auto-retrying', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-source', download_token: 'test-only-source', name: 'source.pdf', content_type: 'application/pdf', size: 2048, downloadable: true },
+    ],
+  });
+  (mailApi.sendMailMessage as jest.Mock).mockRejectedValueOnce({
+    isAxiosError: true,
+    response: {
+      status: 409,
+      headers: { 'x-mail-error-code': 'MAIL_SEND_SOURCE_UNAVAILABLE' },
+      data: { detail: 'Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.' },
+    },
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  try {
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByText('source.pdf')).toBeTruthy());
+    await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Текст пересылки');
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+
+    await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1));
+    expect(await view.findByText(/Не удалось получить все вложения/)).toBeTruthy();
+    // Text and files stay in the editor; nothing is retried automatically.
+    expect(view.getByTestId('native-mail-body').props.value).toBe('Текст пересылки');
+    expect(view.getByText('source.pdf')).toBeTruthy();
+    expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1);
+
+    // The pending guard was released: a manual retry sends without the duplicate warning.
+    (mailApi.sendMailMessage as jest.Mock).mockResolvedValue({ ok: true });
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+    await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(2));
+    expect(alert.mock.calls.filter((call) => call[0] === 'Повторить отправку?')).toHaveLength(0);
+    await view.unmount();
+  } finally { alert.mockRestore(); }
+});
+
+it('keeps the pending guard after an untyped 409 conflict', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-source', download_token: 'test-only-source', name: 'source.pdf', content_type: 'application/pdf', size: 2048, downloadable: true },
+    ],
+  });
+  (mailApi.sendMailMessage as jest.Mock).mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 409, headers: {}, data: { detail: 'Конфликт без кода.' } },
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  try {
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByText('source.pdf')).toBeTruthy());
+    await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+
+    await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1));
+    expect(await view.findByText(/Конфликт без кода/)).toBeTruthy();
+
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('Повторить отправку?', expect.any(String), expect.any(Array)));
+    expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally { alert.mockRestore(); }
+});
+
+it('keeps unmatched restored forward refs for server validation instead of narrowing silently', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockImplementation(async (id: string) => {
+    if (id === 'server-draft-1') {
+      return {
+        ...message,
+        id: 'server-draft-1',
+        folder: 'drafts',
+        subject: 'Fwd: План работ',
+        body_text: 'Черновик пересылки',
+        attachments: [],
+        draft_context: { forward_message_id: 'message-1', forward_attachment_refs: ['token-kept', 'token-gone'] },
+      };
+    }
+    return {
+      ...message,
+      id: 'message-1',
+      attachments: [
+        { id: 'att-kept', download_token: 'token-kept', name: 'kept.pdf', content_type: 'application/pdf', size: 100, downloadable: true },
+      ],
+    };
+  });
+  mockedParams.mockReturnValue({ mode: 'draft', mailboxId: 'box-1', draftId: 'server-draft-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  await waitFor(() => expect(view.getByText('kept.pdf')).toBeTruthy());
+  await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+  await fireEvent.press(view.getByTestId('native-mail-send'));
+
+  await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ forwardAttachmentRefs: expect.arrayContaining(['token-kept', 'token-gone']) }),
+    expect.objectContaining({ idempotencyKey: expect.any(String) }),
+  ));
+  const refs = (mailApi.sendMailMessage as jest.Mock).mock.calls[0][0].forwardAttachmentRefs;
+  expect(refs).toHaveLength(2);
+  await view.unmount();
+});
+
+it('keeps the pending guard when resolving a typed conflict fails', async () => {
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    attachments: [
+      { id: 'att-source', download_token: 'test-only-source', name: 'source.pdf', content_type: 'application/pdf', size: 2048, downloadable: true },
+    ],
+  });
+  (mailApi.sendMailMessage as jest.Mock).mockImplementationOnce(async () => {
+    // The resolution write to the local store fails after the server conflict:
+    // the pending guard must survive instead of inviting a duplicate send.
+    jest.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('Synthetic store failure'));
+    throw {
+      isAxiosError: true,
+      response: {
+        status: 409,
+        headers: { 'x-mail-error-code': 'MAIL_SEND_SOURCE_UNAVAILABLE' },
+        data: { detail: 'Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.' },
+      },
+    };
+  });
+  mockedParams.mockReturnValue({ mode: 'forward', mailboxId: 'box-1', sourceMessageId: 'message-1' });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+  try {
+    const view = await render(<NativeMailComposeScreen />);
+    await waitFor(() => expect(view.getByText('source.pdf')).toBeTruthy());
+    await fireEvent.changeText(view.getByTestId('native-mail-to'), 'user@example.com');
+    await fireEvent.changeText(view.getByTestId('native-mail-body'), 'Текст пересылки');
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+
+    await waitFor(() => expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1));
+    expect(await view.findByText(/Предыдущая отправка ещё не подтверждена/)).toBeTruthy();
+    expect(view.getByTestId('native-mail-body').props.value).toBe('Текст пересылки');
+    expect(view.getByText('source.pdf')).toBeTruthy();
+
+    // No automatic retry; a manual retry hits the unchanged pending guard.
+    await fireEvent.press(view.getByTestId('native-mail-send'));
+    await waitFor(() => expect(alert).toHaveBeenCalledWith('Повторить отправку?', expect.any(String), expect.any(Array)));
+    const retryButtons = alert.mock.calls.at(-1)?.[2] || [];
+    expect(retryButtons.some((button) => button.text === 'Повторить отправку')).toBe(true);
+    expect(mailApi.sendMailMessage).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally { alert.mockRestore(); }
+});
+
+it('opens an attachment by tapping anywhere on its row', async () => {
+  const downloaded = { uri: 'file:///cache/report.pdf', type: 'application/pdf' };
+  const filesModule = jest.requireMock('../../mail/nativeMailFiles') as { downloadMailAttachment: jest.Mock };
+  const downloadsModule = jest.requireMock('../../files/nativeAttachmentDownloads') as { openNativeFile: jest.Mock };
+  filesModule.downloadMailAttachment.mockResolvedValue(downloaded);
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
+    ...message,
+    is_read: true,
+    attachments: [{ id: 'pdf-row', name: 'report.pdf', content_type: 'application/pdf', size: 4096 }],
+  });
+  mockedParams.mockReturnValue({ messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox' });
+  const view = await render(<NativeMailMessageScreen />);
+
+  const row = await view.findByLabelText('Открыть pdf report.pdf');
+  expect(row.props.accessibilityRole).toBe('button');
+  await act(async () => { fireEvent.press(row); });
+
+  await waitFor(() => expect(downloadsModule.openNativeFile).toHaveBeenCalled());
+});
+
+it('clears unread, file and advanced filters with the Все chip but keeps the query', async () => {
+  mockedParams.mockReturnValue({ mailboxId: 'box-1', q: 'план', unreadOnly: '1', hasAttachments: '1', importance: 'high' });
+  const view = await render(<NativeMailInboxScreen />);
+  await waitFor(() => expect(view.getByTestId('native-mail-filter-all')).toBeTruthy());
+  await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ unreadOnly: true })));
+
+  fireEvent.press(view.getByTestId('native-mail-filter-all'));
+
+  await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({
+    unreadOnly: false,
+    hasAttachments: false,
+    importance: '',
+    q: 'план',
+  })));
+  expect(view.getByTestId('native-mail-filter-all').props.accessibilityState.selected).toBe(true);
+});
+
+it('keeps the recipient string intact across the chip round-trip', async () => {
+  mockedParams.mockReturnValue({ mode: 'new', mailboxId: 'box-1' });
+  const view = await render(<NativeMailComposeScreen />);
+  const input = await view.findByTestId('native-mail-to');
+
+  await fireEvent.changeText(input, 'volkov@example.net; черновик хвоста');
+  expect(await view.findByTestId('native-mail-to-chips')).toBeTruthy();
+  expect(view.getByText('volkov@example.net')).toBeTruthy();
+  expect(view.getByText('черновик хвоста')).toBeTruthy();
+
+  fireEvent.press(view.getByTestId('native-mail-to-chips'));
+
+  expect(view.getByTestId('native-mail-to').props.value).toBe('volkov@example.net; черновик хвоста');
 });

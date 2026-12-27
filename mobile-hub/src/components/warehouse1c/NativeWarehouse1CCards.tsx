@@ -8,7 +8,7 @@ import type {
   Warehouse1CDismissedWarehouse,
   Warehouse1CMovement,
 } from '../../api/warehouse1cApi';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { ink, type FluentTokens } from '../../theme/workspaceTokens';
 
 export function formatWarehouse1cNumber(value: number, digits = 3): string {
   const numeric = Number(value);
@@ -47,11 +47,11 @@ export function NativeWarehouse1CCatalogCard({
       accessibilityLabel={[item.name, codeLabel].filter(Boolean).join('. ')}
       style={[styles.row, styles.rowWithIcon, { borderBottomColor: tokens.borderSoft }]}
     >
-      <View style={[styles.icon, { backgroundColor: tokens.panelInset }]}>
+      <View style={[styles.icon, { backgroundColor: isWarehouse ? ink.blue : ink.orange }]}>
         <MaterialCommunityIcons
           name={isWarehouse ? 'warehouse' : 'package-variant-closed'}
           size={20}
-          color={tokens.primary}
+          color="#fff"
         />
       </View>
       <View style={styles.content}>
@@ -75,7 +75,7 @@ export function NativeWarehouse1CBalanceCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailsRef = useRef<View>(null);
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accent = tokens.accentText;
   const seriesLabel = item.seriesName || item.seriesNumber;
   const badges = [item.batchStatusName, item.costMethodName].filter(Boolean).join(' · ');
   const torg12 = docRequisite(item.torg12Number, item.torg12Date);
@@ -162,7 +162,7 @@ export function NativeWarehouse1CMovementCard({
         <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>{item.warehouseName}</Text>
       ) : null}
       <Text numberOfLines={1} style={[styles.movementQty, { color: tokens.textSecondary }]}>
-        +{formatWarehouse1cNumber(item.qtyIn)} · −{formatWarehouse1cNumber(item.qtyOut)} · <Text style={{ color: tokens.primary, fontWeight: '800' }}>{formatWarehouse1cNumber(item.qtyStart)} → {formatWarehouse1cNumber(item.qtyEnd)}</Text>
+        +{formatWarehouse1cNumber(item.qtyIn)} · −{formatWarehouse1cNumber(item.qtyOut)} · <Text style={{ color: tokens.accentText, fontWeight: '800' }}>{formatWarehouse1cNumber(item.qtyStart)} → {formatWarehouse1cNumber(item.qtyEnd)}</Text>
       </Text>
     </View>
   );
@@ -253,7 +253,7 @@ const styles = StyleSheet.create({
   icon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, minWidth: 0 },
   // Keep native line metrics scalable; fixed lineHeight clipped compact font-scale text.
-  title: { fontSize: 14, fontWeight: '800' },
+  title: { fontFamily: 'Manrope', fontSize: 15, lineHeight: 21, fontWeight: '800' },
   code: { marginTop: 3, fontSize: 11, lineHeight: 16, fontWeight: '700' },
   meta: { marginTop: 3, fontSize: 11, lineHeight: 16 },
   metaStrong: { marginTop: 3, fontSize: 12, lineHeight: 17, fontWeight: '700', flexShrink: 1 },

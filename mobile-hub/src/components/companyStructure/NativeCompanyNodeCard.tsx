@@ -53,12 +53,12 @@ export const NativeCompanyNodeCard = memo(function NativeCompanyNodeCard({
               uri={photoUrl}
               style={{ width: 48, height: 48 }}
               accessibilityLabel={`Фото ${node.person_name || title}`}
-              fallback={<Text style={[styles.initials, { color: tokens.primary }]}>{companyPersonInitials(node.person_name || title)}</Text>}
+              fallback={<Text style={[styles.initials, { color: tokens.accentText }]}>{companyPersonInitials(node.person_name || title)}</Text>}
             />
           ) : leader ? (
-            <Text style={[styles.initials, { color: tokens.primary }]}>{companyPersonInitials(node.person_name || title)}</Text>
+            <Text style={[styles.initials, { color: tokens.accentText }]}>{companyPersonInitials(node.person_name || title)}</Text>
           ) : (
-            <MaterialCommunityIcons name="office-building-outline" size={24} color={tokens.primary} />
+            <MaterialCommunityIcons name="office-building-outline" size={24} color={tokens.accentText} />
           )}
         </View>
         <View style={styles.textBody}>
@@ -78,8 +78,8 @@ export const NativeCompanyNodeCard = memo(function NativeCompanyNodeCard({
           accessibilityLabel={`Сотрудники подразделения ${title}: ${node.subtree_people_count}`}
           style={styles.peopleAction}
         >
-          <MaterialCommunityIcons name="account-group-outline" size={18} color={tokens.primary} />
-          <Text style={[styles.peopleText, { color: tokens.primary }]}>Сотрудники · {node.subtree_people_count}</Text>
+          <MaterialCommunityIcons name="account-group-outline" size={18} color={tokens.accentText} />
+          <Text style={[styles.peopleText, { color: tokens.accentText }]}>Сотрудники · {node.subtree_people_count}</Text>
         </Pressable>
       </View>
     </View>

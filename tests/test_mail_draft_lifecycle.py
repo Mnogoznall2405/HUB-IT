@@ -329,3 +329,56 @@ def test_draft_lifecycle_delete_wraps_transient_delete_errors():
 
     with pytest.raises(MailDraftLifecycleError):
         MailDraftLifecycle.delete_draft(account=account, draft_exchange_id="draft-existing")
+
+
+def test_draft_lifecycle_upsert_blocks_recreate_when_retained_files_would_be_lost():
+    from exchangelib.errors import DoesNotExist
+
+    from backend.services.mail_draft_lifecycle import MailDraftAttachmentsUnavailable
+
+    FakeMessage.created = []
+    account = SimpleNamespace(drafts=_FailingDraftsFolder(DoesNotExist("item not found")))
+    lifecycle = MailDraftLifecycle(exchange_classes_factory=_factory)
+
+    with pytest.raises(MailDraftAttachmentsUnavailable, match="Черновик недоступен"):
+        lifecycle.upsert_draft(
+            account=account,
+            draft_plan=_plan(retain_attachment_ids=["draft-only-file"]),
+            attachments=[],
+            draft_exchange_id="draft-deleted-elsewhere",
+        )
+
+    assert FakeMessage.created == []
+
+
+def test_draft_lifecycle_upsert_recreates_without_retained_refs_even_when_gone():
+    from exchangelib.errors import DoesNotExist
+
+    FakeMessage.created = []
+    account = SimpleNamespace(drafts=_FailingDraftsFolder(DoesNotExist("item not found")))
+    lifecycle = MailDraftLifecycle(exchange_classes_factory=_factory)
+
+    draft = lifecycle.upsert_draft(
+        account=account,
+        draft_plan=_plan(retain_attachment_ids=[]),
+        attachments=[("new.txt", b"new")],
+        draft_exchange_id="draft-deleted-elsewhere",
+    )
+
+    assert draft is FakeMessage.created[0]
+
+
+def test_is_item_not_found_follow_chain_disabled_ignores_implicit_context():
+    from exchangelib.errors import ErrorItemNotFound
+
+    from backend.services.mail_draft_lifecycle import is_item_not_found
+
+    try:
+        raise ErrorItemNotFound("item not found")
+    except ErrorItemNotFound:
+        try:
+            raise TimeoutError("EWS request timed out")
+        except TimeoutError as exc:
+            assert isinstance(exc.__context__, ErrorItemNotFound)
+            assert is_item_not_found(exc) is True
+            assert is_item_not_found(exc, follow_chain=False) is False

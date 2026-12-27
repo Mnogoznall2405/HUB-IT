@@ -24,8 +24,8 @@ import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
 import { filterMfuDevices, mfuSnmpStatusLabel, type MfuPingFilter, type MfuSnmpFilter } from '../../mfu/nativeMfuModel';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { useFluentTokens } from '../../theme/fluentTokens';
-import type { FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
+import type { FluentTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
 function formatDateTime(value: string): string {
@@ -93,7 +93,7 @@ function DeviceDetails({
 export function NativeMfuScreen() {
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const emptyListInset = useNativeBottomNavInset();
   const canRead = hasPermission('mfu.read');
   const [payload, setPayload] = useState<MfuDevicesPayload | null>(null);
@@ -212,7 +212,7 @@ export function NativeMfuScreen() {
       </View>
       {payload ? <Text style={[styles.updated, { color: tokens.textSecondary }]}>Всего {payload.totals.devices} · В сети {payload.totals.online} · Оффлайн {payload.totals.offline}</Text> : null}
       <Text accessibilityLiveRegion="polite" style={[styles.count, { color: tokens.textSecondary }]}>Показано: {filtered.length}</Text>
-      {loading && !payload ? <View style={styles.loading}><ActivityIndicator color={tokens.primary} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем состояние устройств…</Text></View> : null}
+      {loading && !payload ? <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.emptyText, { color: tokens.textSecondary }]}>Загружаем состояние устройств…</Text></View> : null}
       {!loading && error && !payload ? <Pressable testID="native-mfu-retry" onPress={refresh} disabled={offlineMode} accessibilityRole="button" style={[styles.primaryAction, { backgroundColor: tokens.primary, opacity: offlineMode ? 0.5 : 1 }]}><Text style={styles.primaryActionText}>Повторить</Text></Pressable> : null}
     </View>
   );

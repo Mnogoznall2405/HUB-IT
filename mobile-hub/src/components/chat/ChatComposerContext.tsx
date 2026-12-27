@@ -18,11 +18,8 @@ export function ChatComposerContext({ mode, label, preview, onCancel, onOpen, bu
   const text = preview || 'Сообщение';
   const content = (
     <>
-      <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-        <MaterialCommunityIcons name={mode === 'edit' ? 'pencil-outline' : 'reply-outline'} size={16} color={tokens.accentText} />
-        <Text numberOfLines={1} style={{ flex: 1, color: tokens.accentText, fontWeight: '700', fontSize: 14, lineHeight: 19 }}>{title}</Text>
-      </View>
-      <Text numberOfLines={2} style={{ color: tokens.textSecondary, fontSize: 14, lineHeight: 19 }}>{text}</Text>
+      <Text numberOfLines={1} style={{ color: tokens.accentText, fontWeight: '600', fontSize: 14, lineHeight: 19 }}>{title}</Text>
+      <Text numberOfLines={1} style={{ color: tokens.textSecondary, fontSize: 14, lineHeight: 19 }}>{text}</Text>
     </>
   );
   const bodyStyle = {
@@ -30,18 +27,18 @@ export function ChatComposerContext({ mode, label, preview, onCancel, onOpen, bu
     minWidth: 0,
     borderLeftWidth: 3,
     borderLeftColor: tokens.accentText,
-    backgroundColor: tokens.sidebarRowSoftActive,
-    borderRadius: 10,
+    borderRadius: 3,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 2,
     gap: 2,
-    minHeight: 48,
+    minHeight: 44,
   } as const;
   return (
     <View
       testID="chat-composer-context"
-      style={{ paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: tokens.panelBg }}
+      style={{ paddingLeft: 12, paddingTop: 7, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: tokens.composerInputBg }}
     >
+      <MaterialCommunityIcons name={mode === 'edit' ? 'pencil-outline' : 'reply-outline'} size={22} color={tokens.accentText} />
       {onOpen ? (
         <Pressable
           onPress={onOpen}

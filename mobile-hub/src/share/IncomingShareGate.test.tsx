@@ -41,6 +41,14 @@ jest.mock('./incomingShare', () => ({
   getIncomingShareGeneration: jest.fn(() => mockShareGeneration),
   clearIncomingShare: jest.fn(async () => { mockShareGeneration += 1; }),
 }));
+jest.mock('../mail/mailAttachmentLimits', () => ({
+  ...jest.requireActual('../mail/mailAttachmentLimits'),
+  loadMailAttachmentLimits: jest.fn(async () => ({
+    max_files: 50,
+    max_file_bytes: 15 * 1024 * 1024,
+    max_total_bytes: 25 * 1024 * 1024,
+  })),
+}));
 
 const fileShare = {
   id: 'share-1',
@@ -312,6 +320,56 @@ describe('incoming file share', () => {
       const value = args[0] as { pathname?: string };
       return value?.pathname === '/(shell)/mail/compose';
     })).toHaveLength(1);
+  });
+
+  it('explains an overflow share and hides every destination instead of copying files', async () => {
+    jest.mocked(getPendingIncomingTextShare).mockResolvedValue({
+      id: 'share-overflow', text: '', subject: '', mimeType: 'text/plain', receivedAt: 1_787_400_000_000, tooManyFiles: true,
+    });
+    const view = await render(<IncomingShareGate />);
+    expect(await view.findByText('Выберите не более 50 файлов и повторите отправку.')).toBeTruthy();
+    expect(view.queryByText('Отправить в чат')).toBeNull();
+    expect(view.queryByText('Создать письмо')).toBeNull();
+    expect(view.queryByText('Создать задачу')).toBeNull();
+    expect(view.queryByText(/Нет доступных разделов/)).toBeNull();
+    expect(copyIncomingShareFiles).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByText('Отменить'));
+    expect(discardIncomingShare).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-overflow' }));
+  });
+
+  it('rejects a batch over a smaller server-configured limit before copying or drafting', async () => {
+    const { loadMailAttachmentLimits } = jest.requireMock('../mail/mailAttachmentLimits') as { loadMailAttachmentLimits: jest.Mock };
+    loadMailAttachmentLimits.mockResolvedValueOnce({
+      max_files: 1,
+      max_file_bytes: 15 * 1024 * 1024,
+      max_total_bytes: 25 * 1024 * 1024,
+    });
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    expect(await view.findByText(/только один файл/)).toBeTruthy();
+    expect(copyIncomingShareFiles).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+    const session = createMailComposeDraftSession({ userId: 7, mailboxId: 'box-1', sourceId: 'share:share-1', mode: 'new' });
+    expect(await session.read()).toBeNull();
+  });
+
+  it('stages a mail draft with more than 10 files under the raised limit', async () => {
+    const many = Array.from({ length: 11 }, (_, index) => ({
+      name: `photo-${index}.jpg`, mimeType: 'image/jpeg', size: 1000,
+    }));
+    jest.mocked(getPendingIncomingTextShare).mockResolvedValue({ ...fileShare, files: many });
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue(
+      many.map((file) => realCopiedFile(file.name, file.mimeType, `data-${file.name}`)),
+    );
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать письмо'));
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith({
+      pathname: '/(shell)/mail/compose',
+      params: { mode: 'new', mailboxId: 'box-1', shareId: 'share-1' },
+    }));
+    const session = createMailComposeDraftSession({ userId: 7, mailboxId: 'box-1', sourceId: 'share:share-1', mode: 'new' });
+    const draft = await session.read();
+    expect(draft?.files).toHaveLength(11);
   });
 });
 

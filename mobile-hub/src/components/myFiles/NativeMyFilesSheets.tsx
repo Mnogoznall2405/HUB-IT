@@ -73,7 +73,7 @@ export function NativeMyFilesActionSheet({
                 <Text style={[styles.actionLabel, { color: action.danger ? tokens.error : action.selected ? tokens.primary : tokens.textPrimary }]}>
                   {action.label}
                 </Text>
-                {action.selected ? <MaterialCommunityIcons name="check" size={19} color={tokens.primary} /> : null}
+                {action.selected ? <MaterialCommunityIcons name="check" size={19} color={tokens.accentText} /> : null}
               </Pressable>
             ))}
           </ScrollView>
@@ -240,7 +240,7 @@ export function NativeMyFilesMoveSheet({
               >
                 <MaterialCommunityIcons name="folder-outline" size={20} color={currentFolderId === folder.id ? tokens.primary : tokens.textPrimary} />
                 <Text numberOfLines={1} style={[styles.actionLabel, { color: currentFolderId === folder.id ? tokens.primary : tokens.textPrimary }]}>{folder.name}</Text>
-                {currentFolderId === folder.id ? <MaterialCommunityIcons name="check" size={18} color={tokens.primary} /> : null}
+                {currentFolderId === folder.id ? <MaterialCommunityIcons name="check" size={18} color={tokens.accentText} /> : null}
               </Pressable>
             ))}
             {!sorted.length ? (

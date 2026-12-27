@@ -112,15 +112,15 @@ export function NativeCompanyZupImportSheet({
               accessibilityLabel="Поиск карточек подразделений ЗУП"
               style={[styles.searchInput, { color: tokens.textPrimary }]}
             />
-            {loading ? <ActivityIndicator size="small" color={tokens.primary} /> : null}
+            {loading ? <ActivityIndicator size="small" color={tokens.accentText} /> : null}
           </View>
           {searchError ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{searchError}</Text> : null}
           {selectedItems.length ? (
             <View style={styles.selectedRow} accessibilityLabel={`Выбрано подразделений: ${selectedItems.length}`}>
               {selectedItems.map((item) => (
                 <Pressable key={item.department} onPress={() => toggle(item)} accessibilityRole="button" accessibilityLabel={`Убрать ${item.department}`} style={[styles.selectedChip, { backgroundColor: tokens.accentSoft }]}>
-                  <Text numberOfLines={1} style={[styles.selectedText, { color: tokens.primary }]}>{item.department}</Text>
-                  <MaterialCommunityIcons name="close" size={16} color={tokens.primary} />
+                  <Text numberOfLines={1} style={[styles.selectedText, { color: tokens.accentText }]}>{item.department}</Text>
+                  <MaterialCommunityIcons name="close" size={16} color={tokens.accentText} />
                 </Pressable>
               ))}
             </View>

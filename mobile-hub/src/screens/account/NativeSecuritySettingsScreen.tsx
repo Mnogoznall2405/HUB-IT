@@ -14,7 +14,7 @@ import { APP_LOCK_TIMEOUT_OPTIONS } from '../../auth/biometricAuth';
 import { useAuth } from '../../auth/AuthContext';
 import { useNativeCommands } from '../../native/useNativeCommands';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   AccountField,
   AccountPrimaryButton,
@@ -35,7 +35,7 @@ type LockState = {
 export function NativeSecuritySettingsScreen() {
   const { biometricEnrollmentAvailable, user, refreshUser } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { execute } = useNativeCommands();
   const [devices, setDevices] = useState<authSecurityApi.TrustedDevice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -196,7 +196,7 @@ export function NativeSecuritySettingsScreen() {
       onBack={() => goBackOrReplace('/(shell)/menu/settings')}
     >
       <AccountStatusText tokens={tokens} error={status.error} message={status.message} />
-      <AccountSectionCard tokens={tokens} title="2FA" description="Состояние двухфакторной защиты текущей учётной записи.">
+      <AccountSectionCard tokens={tokens} icon="shield-check-outline" title="2FA" description="Состояние двухфакторной защиты текущей учётной записи.">
         <AccountField tokens={tokens} label="2FA" value={user?.is_2fa_enabled ? 'Включён' : 'Не включён'} />
         <AccountField tokens={tokens} label="Политика 2FA" value={twoFaPolicyLabel(user?.twofa_policy)} />
         <AccountField tokens={tokens} label="Текущий вход" value={user?.network_zone === 'internal' ? 'Внутренняя сеть' : 'Внешняя сеть'} />
@@ -228,7 +228,7 @@ export function NativeSecuritySettingsScreen() {
         ) : null}
       </AccountSectionCard>
 
-      <AccountSectionCard tokens={tokens} title="Блокировка приложения" description="Вход по отпечатку включается только после подтверждения пароля и 2FA. Блокировка после сворачивания выключена по умолчанию.">
+      <AccountSectionCard tokens={tokens} icon="fingerprint" title="Блокировка приложения" description="Вход по отпечатку включается только после подтверждения пароля и 2FA. Блокировка после сворачивания выключена по умолчанию.">
         <View style={styles.actions}>
           <AccountPrimaryButton
             tokens={tokens}
@@ -312,7 +312,7 @@ export function NativeSecuritySettingsScreen() {
       </AccountSectionCard>
 
       <MyDevicesCard tokens={tokens} />
-      <AccountSectionCard tokens={tokens} title="Ключи входа (passkey)" description="Ключ может синхронизироваться между устройствами. Регистрация доступна в браузере.">
+      <AccountSectionCard tokens={tokens} icon="key-outline" title="Ключи входа (passkey)" description="Ключ может синхронизироваться между устройствами. Регистрация доступна в браузере.">
         {loading ? <Text style={{ color: tokens.textSecondary }}>Загрузка…</Text> : devices.filter(device => device.is_active !== false).length === 0 ? (
           <Text style={{ color: tokens.textSecondary }}>Активных ключей входа нет.</Text>
         ) : devices.filter(device => device.is_active !== false).map((device) => (

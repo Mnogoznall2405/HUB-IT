@@ -3,7 +3,7 @@ import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { NativeAppliedChip, NativeFilterChip, NativeSheetHeader } from '../../components/ui/NativeFilterControls';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import {
@@ -36,6 +36,7 @@ import {
   writeNativeCollectionSnapshot,
 } from '../../cache/nativeSnapshotCache';
 import { NativeTaskRow } from '../../components/tasks/NativeTaskRow';
+import { createNativeFormDraftSession } from '../../drafts/nativeFormDrafts';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
@@ -57,7 +58,7 @@ import {
   type NativeTaskGanttRow,
   type NativeTaskPageMode,
 } from '../../tasks/nativeTaskViews';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
   AccountLoading,
   AccountScreenScaffold,
@@ -95,7 +96,7 @@ type TaskFeedRow =
   | { key: string; kind: 'completed-toggle'; count: number };
 
 type TaskBoardRow =
-  | { key: string; kind: 'section'; title: string; count: number }
+  | { key: string; kind: 'section'; title: string; count: number; color: string }
   | { key: string; kind: 'task'; task: HubTask };
 
 const CALENDAR_WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -189,12 +190,27 @@ export function NativeTasksInboxScreen() {
   }>();
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const sheetBottom = Math.max(16, (insets?.bottom || 0) + 6);
   const allowed = hasPermission('tasks.read');
   const canCreate = hasPermission('tasks.create') || hasPermission('tasks.write');
+  const listBottom = navInset + (canCreate ? 72 : 8);
+  const [boardFocus, setBoardFocus] = useState('');
+  const [localDraft, setLocalDraft] = useState<{ owner: number; title: string } | null>(null);
+  useFocusEffect(useCallback(() => {
+    const id = Number(user?.id);
+    if (!allowed || !canCreate || !Number.isInteger(id) || id <= 0) return;
+    let active = true;
+    const session = createNativeFormDraftSession<{ title?: string; hasChanges?: boolean; uploadRecovery?: unknown }>(id, 'task-create');
+    void session.read().then(saved => {
+      if (!active) return;
+      const hasDraft = saved && (saved.hasChanges || saved.title || saved.uploadRecovery);
+      setLocalDraft(hasDraft ? { owner: id, title: String(saved?.title || '').trim() } : null);
+    }).catch(() => { if (active) setLocalDraft(null); });
+    return () => { active = false; };
+  }, [allowed, canCreate, user?.id]));
   const canManageAll = String(user?.role || '').trim().toLowerCase() === 'admin' || hasPermission('tasks.manage_all');
   const canReview = hasPermission('tasks.review');
   const defaultView: TaskViewMode = canManageAll ? 'all' : 'assignee';
@@ -436,7 +452,7 @@ export function NativeTasksInboxScreen() {
     const rows: TaskFeedRow[] = [{
       key: 'section-active',
       kind: 'section',
-      label: 'В работе',
+      label: sortByDue ? 'Ближайшие сроки' : 'Активные задачи',
       count: taskListSections.active.items.length,
     }];
     taskListSections.active.items.forEach((task) => rows.push({
@@ -457,22 +473,24 @@ export function NativeTasksInboxScreen() {
       }));
     }
     return rows;
-  }, [completedTasksOpen, items, pageMode]);
+  }, [completedTasksOpen, items, pageMode, sortByDue]);
 
+  const boardSections = useMemo(() => pageMode === 'board' ? buildNativeTaskBoardSections(items) : [], [items, pageMode]);
   const boardRows = useMemo<TaskBoardRow[]>(() => {
-    if (pageMode !== 'board') return [];
     const rows: TaskBoardRow[] = [];
-    buildNativeTaskBoardSections(items).forEach((section) => {
+    boardSections.forEach((section) => {
+      if (boardFocus && boardFocus !== section.key) return;
       rows.push({
         key: `board-section-${section.key}`,
         kind: 'section',
+        color: section.color,
         title: section.title,
         count: section.data.length,
       });
       section.data.forEach((task) => rows.push({ key: `board-task-${task.id}`, kind: 'task', task }));
     });
     return rows;
-  }, [items, pageMode]);
+  }, [boardSections, boardFocus]);
 
   const calendar = useMemo(
     () => (pageMode === 'calendar' ? buildNativeTaskCalendar(items, calendarMonth) : null),
@@ -586,7 +604,7 @@ export function NativeTasksInboxScreen() {
   const renderTaskBoardRow = useCallback(({ item }: ListRenderItemInfo<TaskBoardRow>) => {
     if (item.kind === 'section') {
       return (
-        <View style={styles.taskSectionHeader}>
+        <View style={[styles.taskSectionHeader, { borderLeftWidth: 4, borderLeftColor: item.color, paddingLeft: 9 }]}>
           <Text accessibilityRole="header" style={[styles.taskSectionTitle, { color: tokens.textPrimary }]}>{item.title}</Text>
           <Text style={[styles.taskSectionCount, { color: tokens.textSecondary }]}>{`Загружено ${item.count}`}</Text>
         </View>
@@ -623,19 +641,22 @@ export function NativeTasksInboxScreen() {
         accessibilityRole="button"
         accessibilityLabel={`${title}. ${taskStatusLabel(item.task.status)}. ${item.startKey} — ${item.endKey}`}
         onPress={() => openTask(item.task)}
-        style={({ pressed }) => [styles.ganttRow, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.ganttRow, { backgroundColor: tokens.panelSolid }, pressed && styles.pressed]}
       >
         <View style={styles.ganttRowMeta}>
           <Text numberOfLines={2} style={[styles.ganttRowTitle, { color: tokens.textPrimary }]}>{title}</Text>
-          <Text numberOfLines={1} style={[styles.ganttRowDates, { color: tokens.textSecondary }]}>{`${item.startKey} — ${item.endKey}`}</Text>
+          <Text style={[styles.ganttRowDates, { color: item.task.is_overdue ? tokens.error : tokens.textSecondary }]}>
+            {taskStatusLabel(item.task.status)} · {item.startKey} — {item.endKey}
+          </Text>
         </View>
         <View style={[styles.ganttTrack, { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft }]}>
+          {[25, 50, 75].map(percent => <View key={percent} style={[styles.tick, { left: `${percent}%`, backgroundColor: tokens.borderStrong }]} />)}
           <View style={[
             styles.ganttBar,
             {
               left: `${item.leftPercent}%`,
               width: `${item.widthPercent}%`,
-              backgroundColor: `${color}38`,
+              backgroundColor: color,
               borderColor: `${color}6b`,
             },
           ]} />
@@ -648,8 +669,8 @@ export function NativeTasksInboxScreen() {
     <View testID={`native-tasks-deadline-bucket-${item.key}`} style={[styles.deadlineBucket, { borderColor: tokens.borderSoft }]}>
       <View style={styles.deadlineBucketHeader}>
         <View style={[styles.deadlineBucketDot, { backgroundColor: item.color }]} />
-        <Text accessibilityRole="header" style={[styles.deadlineBucketTitle, { color: item.color }]}>{item.label}</Text>
-        <Text style={[styles.deadlineBucketCount, { color: item.color, backgroundColor: `${item.color}1f` }]}>{item.items.length}</Text>
+        <Text accessibilityRole="header" style={[styles.deadlineBucketTitle, { color: item.key === 'overdue' ? tokens.error : tokens.textPrimary }]}>{item.label}</Text>
+        <Text style={[styles.deadlineBucketCount, { color: tokens.textPrimary, backgroundColor: `${item.color}1f` }]}>{item.items.length}</Text>
       </View>
       {item.items.length ? item.items.map((task) => (
         <NativeTaskRow
@@ -680,8 +701,8 @@ export function NativeTasksInboxScreen() {
         style={({ pressed }) => [styles.loadMoreButton, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }, pressed && styles.pressed]}
       >
         {loadingMore
-          ? <ActivityIndicator size="small" color={tokens.primary} />
-          : <Text style={[styles.toolbarText, { color: tokens.primary }]}>Загрузить ещё задачи</Text>}
+          ? <ActivityIndicator size="small" color={tokens.accentText} />
+          : <Text style={[styles.toolbarText, { color: tokens.accentText }]}>Загрузить ещё задачи</Text>}
       </Pressable>
       {offlineMode ? (
         <Text style={[styles.partialNotice, { color: tokens.textSecondary }]}>Нет сети — остальные задачи недоступны.</Text>
@@ -727,7 +748,7 @@ export function NativeTasksInboxScreen() {
   ) : null;
 
   const calendarHeader = pageMode === 'calendar' ? (
-    <View>
+    <View style={[styles.calendarPanel, { backgroundColor: tokens.panelSolid }]}>
       <Text accessibilityRole="header" style={[styles.calendarMonthTitle, { color: tokens.textPrimary }]}>{calendarMonthTitle}</Text>
       <View style={styles.calendarNavRow}>
         <Pressable
@@ -746,7 +767,7 @@ export function NativeTasksInboxScreen() {
           onPress={selectCalendarToday}
           style={({ pressed }) => [styles.calendarNavButton, styles.calendarNavToday, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}
         >
-          <Text style={[styles.calendarNavText, { color: tokens.primary }]}>Сегодня</Text>
+          <Text style={[styles.calendarNavText, { color: tokens.accentText }]}>Сегодня</Text>
         </Pressable>
         <Pressable
           testID="native-task-calendar-next"
@@ -778,9 +799,8 @@ export function NativeTasksInboxScreen() {
                 style={({ pressed }) => [
                   styles.calendarDay,
                   {
-                    borderColor: selected ? tokens.primary : day.isToday ? tokens.selectedBorder : 'transparent',
-                    backgroundColor: selected ? `${tokens.primary}14` : 'transparent',
-                    opacity: day.inMonth ? 1 : 0.45,
+                    borderColor: day.isToday ? tokens.accentText : 'transparent',
+                    backgroundColor: selected ? tokens.primary : day.items.length ? tokens.accentSoft : 'transparent',
                   },
                   pressed && styles.pressed,
                 ]}
@@ -788,13 +808,13 @@ export function NativeTasksInboxScreen() {
                 <Text style={[
                   styles.calendarDayText,
                   {
-                    color: selected || day.isToday ? tokens.primary : day.inMonth ? tokens.textPrimary : tokens.textTertiary,
+                    color: selected ? tokens.onPrimary : day.isToday ? tokens.accentText : day.inMonth ? tokens.textPrimary : tokens.textTertiary,
                     fontWeight: selected || day.isToday ? '900' : '700',
                   },
                 ]}>
                   {day.date.getDate()}
                 </Text>
-                <Text style={[styles.calendarDayCount, { color: tokens.primary }]}>
+                <Text style={[styles.calendarDayCount, { color: selected ? tokens.onPrimary : day.items.some(task => task.is_overdue) ? tokens.error : tokens.accentText }]}>
                   {day.items.length || ''}
                 </Text>
               </Pressable>
@@ -859,17 +879,16 @@ export function NativeTasksInboxScreen() {
           >
             <MaterialCommunityIcons name={searchVisible ? 'close' : 'magnify'} size={23} color={tokens.iconMuted} />
           </Pressable>
-          {canCreate ? (
-            <Pressable
-              testID="native-task-create"
-              onPress={() => router.push('/(shell)/tasks/create' as never)}
-              accessibilityRole="button"
-              accessibilityLabel="Создать задачу"
-              style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}
-            >
-              <MaterialCommunityIcons name="plus" size={25} color={tokens.primary} />
-            </Pressable>
-          ) : null}
+          <Pressable
+            testID="native-task-list-filters-toggle"
+            onPress={openFilters}
+            accessibilityRole="button"
+            accessibilityLabel={`Фильтры задач. ${scopeLabel}. ${taskCountLabel(total)}. Применено фильтров: ${activeFilterCount}`}
+            accessibilityState={{ expanded: filtersVisible, busy: loading }}
+            style={({ pressed }) => [styles.headerAction, pressed && styles.pressed]}
+          >
+            <MaterialCommunityIcons name={activeFilterCount ? 'filter-check' : 'tune-variant'} size={23} color={activeFilterCount ? tokens.accentText : tokens.iconMuted} />
+          </Pressable>
           <Pressable
             testID="native-task-list-more"
             onPress={() => setMoreVisible(true)}
@@ -911,22 +930,18 @@ export function NativeTasksInboxScreen() {
       ) : null}
 
       <View style={[styles.toolbarRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <Pressable
-          testID="native-task-list-filters-toggle"
-          onPress={openFilters}
-          accessibilityRole="button"
-          accessibilityLabel={`Фильтры задач. ${scopeLabel}. ${taskCountLabel(total)}. Применено фильтров: ${activeFilterCount}`}
-          accessibilityState={{ expanded: filtersVisible, busy: loading }}
-          style={({ pressed }) => [styles.toolbarButton, styles.scopeButton, pressed && styles.pressed]}
-        >
-          <MaterialCommunityIcons name={activeFilterCount ? 'filter-check' : 'filter-variant'} size={20} color={activeFilterCount ? tokens.primary : tokens.iconMuted} />
-          <Text numberOfLines={1} style={[styles.toolbarText, { color: activeFilterCount ? tokens.primary : tokens.textPrimary }]}>
-            {scopeLabel}
-          </Text>
-          {loading ? <ActivityIndicator size="small" color={tokens.primary} /> : (
-            <Text style={[styles.count, { color: tokens.textSecondary }]}>{total}</Text>
-          )}
-        </Pressable>
+        <NativeTabPicker
+          title="Чьи задачи"
+          fallbackIcon="account-circle-outline"
+          options={availableViews}
+          selected={filters.viewMode}
+          onSelect={viewMode => setFilters(current => ({
+            ...current, viewMode, assigneeUserId: viewMode === 'all' ? current.assigneeUserId : undefined,
+          }))}
+          tokens={tokens}
+          testIDPrefix="native-task-scope"
+          style={styles.scopeButton}
+        />
         <View style={[styles.divider, { backgroundColor: tokens.border }]} />
         <NativeTabPicker
           title="Вид задач"
@@ -971,6 +986,17 @@ export function NativeTasksInboxScreen() {
         </View>
       ) : null}
 
+      {canCreate && localDraft && localDraft.owner === user?.id ? (
+        <Pressable accessibilityRole="button" onPress={() => router.push('/(shell)/tasks/create' as never)}
+          style={[styles.offline, { backgroundColor: tokens.accentSoft, minHeight: 44 }]}>
+          <MaterialCommunityIcons name="file-edit-outline" size={19} color={tokens.accentText} />
+          <View style={{ flex: 1, paddingVertical: 7 }}>
+            <Text style={{ fontSize: 14, fontWeight: '700', color: tokens.accentText }}>Продолжить черновик</Text>
+            <Text numberOfLines={1} style={{ color: tokens.textSecondary }}>{localDraft.title || 'На этом устройстве'}</Text>
+          </View>
+          <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.accentText} />
+        </Pressable>
+      ) : null}
       {loading && items.length === 0 ? (
         <AccountLoading tokens={tokens} />
       ) : pageMode === 'board' ? (
@@ -979,12 +1005,23 @@ export function NativeTasksInboxScreen() {
           maxToRenderPerBatch={10}
           windowSize={7}
           testID="native-tasks-board"
+          ListHeaderComponent={(
+            <View style={styles.wrapRow}>
+              {boardSections.map(section => (
+                <NativeFilterChip key={section.key} testID={`native-task-board-focus-${section.key}`}
+                  tokens={tokens} selected={boardFocus === section.key}
+                  label={`${section.title} · ${section.data.length}`}
+                  onPress={() => setBoardFocus(current => current === section.key ? '' : section.key)} />
+              ))}
+              {boardFocus ? <NativeFilterChip label="Все статусы" selected={false} tokens={tokens} onPress={() => setBoardFocus('')} /> : null}
+            </View>
+          )}
           data={boardRows}
           keyExtractor={(item) => item.key}
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
-          contentContainerStyle={[styles.listContent, { paddingBottom: navInset }]}
+          contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListFooterComponent={partialTasksFooter}
           renderItem={renderTaskBoardRow}
         />
@@ -999,7 +1036,7 @@ export function NativeTasksInboxScreen() {
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
-          contentContainerStyle={[styles.listContent, { paddingBottom: navInset }]}
+          contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListHeaderComponent={calendarHeader}
           ListEmptyComponent={error ? null : (
             <Text style={[styles.emptyText, styles.calendarEmptyText, { color: tokens.textSecondary }]}>Задач на выбранную дату нет</Text>
@@ -1018,7 +1055,7 @@ export function NativeTasksInboxScreen() {
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
-          contentContainerStyle={[styles.listContent, { paddingBottom: navInset }]}
+          contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListHeaderComponent={ganttHeader}
           ListEmptyComponent={error ? null : (
             <Text style={[styles.emptyText, styles.calendarEmptyText, { color: tokens.textSecondary }]}>Нет задач со сроком для диаграммы</Text>
@@ -1037,7 +1074,7 @@ export function NativeTasksInboxScreen() {
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadPage({ reset: true, refresh: true }); }}
-          contentContainerStyle={[styles.listContent, { paddingBottom: navInset }]}
+          contentContainerStyle={[styles.listContent, { paddingBottom: listBottom }]}
           ListFooterComponent={partialTasksFooter}
           renderItem={renderDeadlineBucket}
         />
@@ -1056,7 +1093,7 @@ export function NativeTasksInboxScreen() {
             if (!loadingMore && items.length < total) void loadPage({ reset: false });
           }}
           onEndReachedThreshold={0.35}
-          contentContainerStyle={taskFeedRows.length === 0 ? [styles.emptyList, { paddingBottom: navInset }] : [styles.listContent, { paddingBottom: navInset }]}
+          contentContainerStyle={[taskFeedRows.length ? styles.listContent : styles.emptyList, { paddingBottom: listBottom }]}
           ListEmptyComponent={error ? null : (
             <View style={styles.emptyState}>
               <View style={[styles.emptyIcon, { backgroundColor: tokens.panelInset }]}>
@@ -1068,25 +1105,32 @@ export function NativeTasksInboxScreen() {
               </Text>
               {hasSearchOrFilters ? (
                 <Pressable testID="native-task-empty-reset" accessibilityRole="button" onPress={resetAll} style={({ pressed }) => [styles.emptyAction, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}>
-                  <Text style={[styles.emptyActionText, { color: tokens.primary }]}>Сбросить поиск и фильтры</Text>
+                  <Text style={[styles.emptyActionText, { color: tokens.accentText }]}>Сбросить поиск и фильтры</Text>
                 </Pressable>
               ) : canCreate ? (
                 <Pressable accessibilityRole="button" onPress={() => router.push('/(shell)/tasks/create' as never)} style={({ pressed }) => [styles.emptyAction, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}>
-                  <Text style={[styles.emptyActionText, { color: tokens.primary }]}>Создать задачу</Text>
+                  <Text style={[styles.emptyActionText, { color: tokens.accentText }]}>Создать задачу</Text>
                 </Pressable>
               ) : null}
             </View>
           )}
-          ListFooterComponent={loadingMore ? <ActivityIndicator color={tokens.primary} style={styles.footerLoader} /> : null}
+          ListFooterComponent={loadingMore ? <ActivityIndicator color={tokens.accentText} style={styles.footerLoader} /> : null}
           renderItem={renderTaskFeedRow}
         />
       )}
 
+      {canCreate ? (
+        <Pressable testID="native-task-create" accessibilityRole="button" accessibilityLabel="Создать задачу"
+          onPress={() => router.push('/(shell)/tasks/create' as never)}
+          style={({ pressed }) => [styles.fab, { bottom: navInset + 8, backgroundColor: tokens.primary, boxShadow: tokens.bottomNavShadow }, pressed && styles.pressed]}>
+          <MaterialCommunityIcons name="plus" size={29} color={tokens.onPrimary} />
+        </Pressable>
+      ) : null}
       <Modal visible={filtersVisible} transparent animationType="slide" onRequestClose={() => setFiltersVisible(false)}>
         <KeyboardAvoidingView style={styles.modalBackdrop} {...chatKeyboardAvoidingProps()}>
           <Pressable style={styles.backdropDismissLayer} accessibilityRole="button" accessibilityLabel="Закрыть фильтры" onPress={() => setFiltersVisible(false)} />
           <View testID="native-task-filter-sheet" accessibilityViewIsModal style={[styles.filterSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-            <NativeSheetHeader title="Фильтры задач" tokens={tokens} onClose={() => setFiltersVisible(false)} />
+            <NativeSheetHeader title="Фильтры задач" subtitle={`Сейчас в выборке: ${taskCountLabel(total)}`} tokens={tokens} onClose={() => setFiltersVisible(false)} />
             <ScrollView style={styles.filterList} contentContainerStyle={styles.filterContent} keyboardShouldPersistTaps="handled">
               <FilterSection title="Какие задачи показать" tokens={tokens}>
                 <View style={styles.wrapRow}>
@@ -1129,7 +1173,7 @@ export function NativeTasksInboxScreen() {
               </FilterSection>
 
               <FilterSection title="Участники и отдел" tokens={tokens}>
-                {directoriesLoading ? <ActivityIndicator color={tokens.primary} style={styles.directoryLoader} /> : null}
+                {directoriesLoading ? <ActivityIndicator color={tokens.accentText} style={styles.directoryLoader} /> : null}
                 <DirectorySelector
                   kind="department"
                   label="Конкретный отдел"
@@ -1259,14 +1303,14 @@ function DirectorySelector({ kind, label, selectedValue, options, expanded, quer
 function DirectoryOptionRow({ testID, label, selected, tokens, onPress }: { testID: string; label: string; selected: boolean; tokens: FluentTokens; onPress: () => void }) {
   return (
     <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [styles.directoryOption, { backgroundColor: selected ? tokens.selected : 'transparent' }, pressed && styles.pressed]}>
-      <Text numberOfLines={2} style={[styles.directoryOptionText, { color: selected ? tokens.primary : tokens.textPrimary }]}>{label}</Text>{selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.primary} /> : null}
+      <Text numberOfLines={2} style={[styles.directoryOptionText, { color: selected ? tokens.primary : tokens.textPrimary }]}>{label}</Text>{selected ? <MaterialCommunityIcons name="check" size={20} color={tokens.accentText} /> : null}
     </Pressable>
   );
 }
 
 function MoreAction({ testID, icon, label, tokens, onPress }: { testID: string; icon: React.ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; tokens: FluentTokens; onPress: () => void }) {
   return (
-    <Pressable testID={testID} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.moreAction, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}><MaterialCommunityIcons name={icon} size={22} color={tokens.primary} /><Text style={[styles.moreActionText, { color: tokens.textPrimary }]}>{label}</Text><MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} /></Pressable>
+    <Pressable testID={testID} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.moreAction, { borderColor: tokens.borderSoft }, pressed && styles.pressed]}><MaterialCommunityIcons name={icon} size={22} color={tokens.accentText} /><Text style={[styles.moreActionText, { color: tokens.textPrimary }]}>{label}</Text><MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} /></Pressable>
   );
 }
 
@@ -1281,7 +1325,8 @@ const styles = StyleSheet.create({
   clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   toolbarRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 13, marginBottom: 6 },
   toolbarButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
-  scopeButton: { flex: 1.25, minWidth: 0 },
+  scopeButton: { flex: 1.25, minWidth: 0, borderWidth: 0 },
+  fab: { position: 'absolute', right: 18, width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center' },
   modeButton: { flex: 1, minWidth: 0, borderWidth: 0, gap: 5, paddingHorizontal: 8 },
   divider: { width: StyleSheet.hairlineWidth, height: 20 },
   toolbarText: { flexShrink: 1, textAlign: 'center', fontSize: 13, fontWeight: '800' },
@@ -1308,6 +1353,7 @@ const styles = StyleSheet.create({
   footerLoader: { marginVertical: 12 },
   partialNotice: { fontSize: 12, lineHeight: 16, marginTop: 10, textAlign: 'center' },
   loadMoreButton: { minHeight: 44, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingHorizontal: 12 },
+  calendarPanel: { borderRadius: 17, padding: 9, marginVertical: 5 },
   calendarMonthTitle: { fontSize: 16, fontWeight: '800', textAlign: 'center', marginBottom: 8 },
   calendarNavRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   calendarNavButton: { minWidth: 44, minHeight: 44, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
@@ -1317,8 +1363,8 @@ const styles = StyleSheet.create({
   calendarWeekday: { flex: 1, minWidth: 0, textAlign: 'center', fontSize: 11, fontWeight: '700' },
   calendarWeekRow: { flexDirection: 'row', gap: 2, marginBottom: 2 },
   calendarDay: { flex: 1, minWidth: 0, minHeight: 44, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 3 },
-  calendarDayText: { fontSize: 12 },
-  calendarDayCount: { fontSize: 9, minHeight: 11 },
+  calendarDayText: { fontSize: 14 },
+  calendarDayCount: { fontSize: 11, fontWeight: '700', minHeight: 13 },
   calendarNoDue: { minHeight: 44, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingHorizontal: 12 },
   calendarAgendaTitle: { fontSize: 14, fontWeight: '800', marginTop: 10, marginBottom: 6 },
   calendarEmptyText: { textAlign: 'center', paddingVertical: 18 },
@@ -1328,12 +1374,13 @@ const styles = StyleSheet.create({
   ganttRange: { fontSize: 12, fontWeight: '700', marginTop: 2 },
   ganttNoDueChip: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
   ganttNoDueText: { fontSize: 12, fontWeight: '800' },
-  ganttRow: { minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  ganttRowMeta: { flex: 2, minWidth: 0 },
-  ganttRowTitle: { fontSize: 13, fontWeight: '800' },
-  ganttRowDates: { fontSize: 11, fontWeight: '600', marginTop: 2 },
-  ganttTrack: { flex: 3, height: 30, borderRadius: 9, borderWidth: 1, overflow: 'hidden', position: 'relative' },
-  ganttBar: { position: 'absolute', top: 4, bottom: 4, borderRadius: 7, borderWidth: 1 },
+  ganttRow: { minHeight: 48, padding: 12, marginVertical: 4, borderRadius: 15, gap: 10 },
+  ganttRowMeta: { minWidth: 0 },
+  ganttRowTitle: { fontSize: 15, fontWeight: '700' },
+  ganttRowDates: { fontSize: 13, marginTop: 3 },
+  ganttTrack: { height: 18, borderRadius: 9, borderWidth: 1, overflow: 'hidden' },
+  tick: { position: 'absolute', top: 0, bottom: 0, width: 1 },
+  ganttBar: { position: 'absolute', top: 2, bottom: 2, borderRadius: 7, borderWidth: 1, minWidth: 3 },
   deadlineBucket: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8 },
   deadlineBucketHeader: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   deadlineBucketDot: { width: 8, height: 8, borderRadius: 4 },

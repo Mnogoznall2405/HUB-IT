@@ -1,3 +1,4 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react';
 import {
   Animated,
@@ -32,6 +33,7 @@ import {
 import { resolveAttachmentUrl } from '../../utils/attachmentUrl';
 import { ChatAuthenticatedImage, type ChatImageLoadEvent } from './ChatAuthenticatedImage';
 import { ChatVideoPlayer } from './ChatVideoPlayer';
+import { PresenceAvatar } from './PresenceAvatar';
 
 type Point = { x: number; y: number };
 
@@ -117,7 +119,8 @@ function ChatMediaViewerPage({
   const lastTapAt = useRef(0);
   const singleTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [chromeVisible, setChromeVisible] = useState(true);
-  const [zoomed, setZoomed] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(1);
+  const zoomed = zoomLevel > 1.05;
   const [stageSize, setStageSize] = useState({ width: windowWidth, height: windowHeight });
   const [loadedMediaSize, setLoadedMediaSize] = useState({ key: '', width: 0, height: 0 });
   const mediaSize = loadedMediaSize.key === mediaKey(item) ? loadedMediaSize : { width: 0, height: 0 };
@@ -154,7 +157,7 @@ function ChatMediaViewerPage({
     [pageX, scale, translateX, translateY, offsetY].forEach((value) => value.stopAnimation());
     pageX.setValue(0);
     scaleValue.current = 1;
-    setZoomed(false);
+    setZoomLevel(1);
     scale.setValue(1);
     setTranslation(0, 0);
     offsetY.setValue(0);
@@ -184,7 +187,7 @@ function ChatMediaViewerPage({
 
   const animateTransform = useCallback((nextScale: number, x: number, y: number) => {
     scaleValue.current = nextScale;
-    setZoomed(nextScale > 1.05);
+    setZoomLevel(nextScale);
     translateValue.current = { x, y };
     if (reduceMotion) {
       scale.setValue(nextScale);
@@ -406,7 +409,7 @@ function ChatMediaViewerPage({
           bounds.y,
         );
         scaleValue.current = nextScale;
-        setZoomed(nextScale > 1.05);
+        setZoomLevel(Math.round(nextScale * 10) / 10);
         scale.setValue(nextScale);
         setTranslation(nextX, nextY);
         return;
@@ -529,8 +532,9 @@ function ChatMediaViewerPage({
             pointerEvents={chromeVisible ? 'auto' : 'none'} accessibilityElementsHidden={!chromeVisible}
             importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}>
             <Pressable onPress={requestClose} style={styles.iconButton} accessibilityRole="button" accessibilityLabel="Закрыть просмотр">
-              <Text style={styles.icon}>←</Text>
+              <MaterialCommunityIcons name="arrow-left" size={24} color="#fff" />
             </Pressable>
+            {windowWidth >= 360 ? <PresenceAvatar label={senderName} avatarUrl={message?.sender?.avatar_url} size={36} /> : null}
             <View style={styles.meta}>
               <Text style={styles.sender} numberOfLines={1}>{senderName}</Text>
               <Text style={styles.time} numberOfLines={1}>
@@ -546,7 +550,7 @@ function ChatMediaViewerPage({
                 accessibilityRole="button"
                 accessibilityLabel="Предыдущее фото"
               >
-                <Text style={styles.icon}>‹</Text>
+                <MaterialCommunityIcons name="chevron-left" size={25} color="#fff" />
               </Pressable>
             ) : null}
             {canNext ? (
@@ -556,7 +560,7 @@ function ChatMediaViewerPage({
                 accessibilityRole="button"
                 accessibilityLabel="Следующее фото"
               >
-                <Text style={styles.icon}>›</Text>
+                <MaterialCommunityIcons name="chevron-right" size={25} color="#fff" />
               </Pressable>
             ) : null}
             {!isVideo ? (
@@ -566,7 +570,7 @@ function ChatMediaViewerPage({
                 accessibilityRole="button"
                 accessibilityLabel={zoomed ? 'Уменьшить фото' : 'Увеличить фото'}
               >
-                <Text style={styles.zoomIcon}>⌕</Text>
+                <MaterialCommunityIcons name={zoomed ? 'magnify-minus-outline' : 'magnify-plus-outline'} size={25} color="#fff" />
               </Pressable>
             ) : null}
           </View>
@@ -613,13 +617,33 @@ function ChatMediaViewerPage({
               );
             })}
         </View>
+          {zoomed && chromeVisible ? <Text pointerEvents="none" style={[styles.zoomTag, { top: topInset + 65 }]}>× {zoomLevel.toFixed(1)}</Text> : null}
+          {onChange && resolvedItems.length > 1 && windowHeight > 390 ? (
+            <View style={[styles.strip, !chromeVisible && styles.hiddenChrome]} pointerEvents={chromeVisible ? 'auto' : 'none'}
+              accessibilityElementsHidden={!chromeVisible} importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}>
+              {resolvedItems.slice(Math.max(0, safeIndex - 2), safeIndex + 3).map((entry, offset) => {
+                const index = Math.max(0, safeIndex - 2) + offset;
+                const video = isVideoChatAttachment(entry.attachment);
+                return <Pressable key={mediaKey(entry)} accessibilityRole="button" accessibilityState={{ selected: safeIndex === index }}
+                  accessibilityLabel={`${video ? 'Видео' : 'Фото'} ${index + 1} из ${resolvedItems.length}`}
+                  style={[styles.thumb, index === safeIndex && styles.currentThumb]}
+                  onPress={() => {
+                    if (transitioning.current || index === safeIndex) return;
+                    const next = latestItems.current.find(candidate => mediaKey(candidate) === mediaKey(entry));
+                    if (next) onChange(next);
+                  }}>
+                  <MediaThumbnail key={offline ? 'offline' : 'online'} item={entry} active={index === safeIndex} />
+                </Pressable>;
+              })}
+            </View>
+          ) : null}
           <View testID="chat-media-actions" style={[styles.actions, !chromeVisible && styles.hiddenChrome]} accessibilityRole="toolbar"
             pointerEvents={chromeVisible ? 'auto' : 'none'} accessibilityElementsHidden={!chromeVisible}
             importantForAccessibility={chromeVisible ? 'auto' : 'no-hide-descendants'}>
-            <Action label="Открыть" onPress={onOpen} />
-            <Action label="Поделиться" onPress={onShare} />
-            {!offline ? <Action label="Переслать" onPress={onForward} /> : null}
-            {!offline ? <Action label="В «Мои файлы»" onPress={onSave} /> : null}
+            <Action icon="open-in-new" label="Открыть" onPress={onOpen} />
+            <Action icon="share-variant-outline" label="Поделиться" onPress={onShare} />
+            {!offline ? <Action icon="share-outline" label="Переслать" onPress={onForward} /> : null}
+            {!offline ? <Action icon="folder-download-outline" label="В «Мои файлы»" onPress={onSave} /> : null}
           </View>
       </View>
   );
@@ -629,13 +653,41 @@ function resolveMediaUri(uri: string | null): string | null {
   return uri && /^(file|content):/i.test(uri) ? uri : resolveAttachmentUrl(uri);
 }
 
+function pendingPhoto(item: ChatMediaItem) {
+  const { id, local_uri } = item.attachment;
+  return !isVideoChatAttachment(item.attachment) && id.startsWith('pending-attachment:')
+    && /^(file|content):/i.test(local_uri || '') ? local_uri : null;
+}
+
+function MediaThumbnail({ item, active }: { item: ChatMediaItem; active: boolean }) {
+  const { attachment } = item;
+  const video = isVideoChatAttachment(attachment);
+  const variants = attachment.variant_urls;
+  const preview = resolveMediaUri(pendingPhoto(item) || pickChatAttachmentPreviewUrl(attachment));
+  const small = resolveAttachmentUrl(video ? variants?.poster : variants?.thumb || variants?.thumbnail);
+  const primary = small || preview;
+  // Only the active photo already requests the full-size original. Never
+  // download a video as an image or fan out original downloads on errors.
+  const original = active && !video ? resolveAttachmentUrl(pickChatAttachmentOriginalUrl(attachment)) : null;
+  const missing = video ? null : <MaterialCommunityIcons name="image-outline" size={20} color="#fff" />;
+  const originalFallback = original && original !== primary && original !== preview
+    ? <ChatAuthenticatedImage uri={original} style={styles.image} accessible={false} errorFallback={missing} />
+    : missing;
+  return <>
+    {primary ? <ChatAuthenticatedImage uri={primary} style={styles.image} accessible={false}
+      errorFallback={preview && preview !== primary
+        ? <ChatAuthenticatedImage uri={preview} style={styles.image} accessible={false} errorFallback={originalFallback} />
+        : originalFallback} /> : missing}
+    {video ? <MaterialCommunityIcons style={styles.thumbIcon} name="play-circle" size={22} color="#fff" /> : null}
+  </>;
+}
+
 // Stable media keys keep the decoded preview alive when a neighbour becomes active.
 function MediaSlotContent({ item, active, onLoad, reduceMotion }: {
   item: ChatMediaItem; active: boolean; onLoad: (event: ChatImageLoadEvent) => void; reduceMotion: boolean;
 }) {
   const video = isVideoChatAttachment(item.attachment);
-  const localPhoto = !video && item.attachment.id.startsWith('pending-attachment:')
-    && /^(file|content):/i.test(item.attachment.local_uri || '') ? item.attachment.local_uri : null;
+  const localPhoto = pendingPhoto(item);
   const previewUrl = resolveMediaUri(localPhoto || pickChatAttachmentPreviewUrl(item.attachment));
   const originalUrl = resolveMediaUri(localPhoto || pickChatAttachmentOriginalUrl(item.attachment));
   const originalOpacity = useRef(new Animated.Value(0)).current;
@@ -672,7 +724,7 @@ function MediaSlotContent({ item, active, onLoad, reduceMotion }: {
   </View>;
 }
 
-function Action({ label, onPress }: { label: string; onPress: () => void }) {
+function Action({ icon, label, onPress }: { icon: ComponentProps<typeof MaterialCommunityIcons>['name']; label: string; onPress: () => void }) {
   return (
     <Pressable
       onPress={onPress}
@@ -680,6 +732,7 @@ function Action({ label, onPress }: { label: string; onPress: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={label}
     >
+      <MaterialCommunityIcons name={icon} size={23} color="#fff" />
       <Text style={styles.actionText}>{label}</Text>
     </Pressable>
   );
@@ -697,9 +750,12 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.28)',
   },
   iconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  icon: { color: '#fff', fontSize: 24 },
-  zoomIcon: { color: '#fff', fontSize: 28, lineHeight: 30 },
-  meta: { flex: 1, minWidth: 0 },
+  zoomTag: { position: 'absolute', alignSelf: 'center', color: '#fff', backgroundColor: '#000a', paddingVertical: 5, paddingHorizontal: 12, borderRadius: 16 },
+  strip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, paddingVertical: 10 },
+  thumb: { width: 46, height: 46, alignItems: 'center', justifyContent: 'center', backgroundColor: '#223346', borderRadius: 9, overflow: 'hidden' },
+  currentThumb: { borderColor: '#75c2fc', borderWidth: 3 },
+  thumbIcon: { position: 'absolute', backgroundColor: '#0007', borderRadius: 12 },
+  meta: { flex: 1, minWidth: 0, marginLeft: 6 },
   sender: { color: '#fff', fontSize: 16, fontWeight: '700' },
   time: { color: 'rgba(255,255,255,0.72)', fontSize: 12, marginTop: 2 },
   stage: { flex: 1, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
@@ -723,7 +779,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.28)',
   },
   hiddenChrome: { opacity: 0 },
-  action: { minHeight: 48, flexBasis: '50%', flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, paddingVertical: 10 },
-  actionText: { color: '#fff', fontSize: 13, fontWeight: '700' },
+  action: { minHeight: 56, flexBasis: '25%', flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 8, gap: 4 },
+  actionText: { color: '#fff', fontSize: 12, textAlign: 'center' },
   pressed: { opacity: 0.7 },
 });

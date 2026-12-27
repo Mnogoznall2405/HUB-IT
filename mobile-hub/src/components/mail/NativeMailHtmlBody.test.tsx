@@ -10,6 +10,20 @@ jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
 const props = { bodyHtml: '<p>Кириллица <b>письма</b></p>', plainText: 'Кириллица письма', tokens: getFluentTokens('light') };
 beforeEach(() => { mockDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 }; });
 
+it('does not expose a previously measured light document while switching to dark mode', async () => {
+  const view = await render(<NativeMailHtmlBody {...props} />);
+  const body = () => view.getByTestId('native-mail-html-body');
+  const measure = () => fireEvent(body(), 'message', { nativeEvent: { data: JSON.stringify({ type: 'mail-height', height: 120 }) } });
+  await measure();
+  expect(StyleSheet.flatten(body().props.style).opacity).toBe(1);
+  const tokens = getFluentTokens('dark');
+  await view.rerender(<NativeMailHtmlBody {...props} tokens={tokens} />);
+  expect(StyleSheet.flatten(body().props.style).opacity).toBe(0);
+  expect(StyleSheet.flatten(body().props.containerStyle).backgroundColor).toBe(tokens.panelSolid);
+  await measure();
+  expect(StyleSheet.flatten(body().props.style).opacity).toBe(1);
+});
+
 it('updates Android text zoom when the system font scale changes', async () => {
   const view = await render(<NativeMailHtmlBody {...props} />);
   expect(view.getByTestId('native-mail-html-body').props.textZoom).toBe(100);

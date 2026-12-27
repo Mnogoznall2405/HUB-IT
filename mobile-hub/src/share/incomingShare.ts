@@ -24,7 +24,7 @@ export type QueuedIncomingShare = IncomingTextShare & {
   conversationId?: string;
 };
 
-export const INCOMING_SHARE_MAX_FILES = 10;
+export const INCOMING_SHARE_MAX_FILES = 50;
 
 let queuedNativeShare: QueuedIncomingShare | null = null;
 let shareGeneration = 0;
@@ -55,8 +55,12 @@ export function normalizeIncomingTextShare(value: unknown): IncomingShare | null
   const subject = String(item.subject || '').trim().slice(0, 500);
   const mimeType = String(item.mimeType || 'text/plain').trim().slice(0, 100);
   const receivedAt = Number(item.receivedAt || 0);
-  const files = normalizeShareFiles(item.files);
   if (!id || !receivedAt) return null;
+  if (item.tooManyFiles === true || (Array.isArray(item.files) && item.files.length > INCOMING_SHARE_MAX_FILES)) {
+    // An overflow share is a marker only: no partial files, no sender content.
+    return { id, text: '', subject: '', mimeType, receivedAt, tooManyFiles: true };
+  }
+  const files = normalizeShareFiles(item.files);
   if (files.length) {
     // A file share may carry any MIME type; its text (if any) is the caption.
     return { id, text, subject, mimeType, receivedAt, files };

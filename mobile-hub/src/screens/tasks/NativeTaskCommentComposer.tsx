@@ -147,7 +147,7 @@ export function NativeTaskCommentComposer({ taskId, userId, visible, offlineMode
         disabled={disabled}
         accessibilityRole="button"
         accessibilityLabel="Отправить комментарий"
-        accessibilityState={{ disabled }}
+        accessibilityState={{ disabled, busy: sending }}
         style={[styles.sendButton, { backgroundColor: tokens.primary, opacity: disabled ? 0.5 : 1 }]}
       >
         {sending ? <ActivityIndicator size="small" color="#fff" /> : (
@@ -159,7 +159,7 @@ export function NativeTaskCommentComposer({ taskId, userId, visible, offlineMode
 }
 
 const styles = StyleSheet.create({
-  composer: { borderTopWidth: 1, paddingTop: 8, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  composerInput: { flex: 1, minHeight: 44, maxHeight: 120, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  sendButton: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  composer: { borderRadius: 26, padding: 5, flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
+  composerInput: { flex: 1, minHeight: 44, maxHeight: 120, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
+  sendButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 });

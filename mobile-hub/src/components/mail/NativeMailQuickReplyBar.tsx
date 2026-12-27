@@ -55,16 +55,16 @@ export function NativeMailQuickReplyBar({
       style={[styles.bar, embedded ? styles.barEmbedded : { backgroundColor: tokens.headerBandBg, borderTopColor: tokens.borderSoft }]}
     >
       {restoring ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Восстановление черновика…</Text> : null}
-      {onRetryRestore ? <Pressable accessibilityRole="button" onPress={onRetryRestore} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.primary }]}>Повторить восстановление</Text></Pressable> : null}
+      {onRetryRestore ? <Pressable accessibilityRole="button" onPress={onRetryRestore} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.accentText }]}>Повторить восстановление</Text></Pressable> : null}
       {pending && !busy ? <View style={{ gap: 4, maxWidth: '100%' }}>
         <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary, flexShrink: 1 }}>Результат отправки не подтверждён. Проверьте «Отправленные» перед повтором.</Text>
         <View style={styles.actions}>
-          {onReview ? <Pressable accessibilityRole="button" onPress={onReview} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.primary }]}>Проверить отправленные</Text></Pressable> : null}
+          {onReview ? <Pressable accessibilityRole="button" onPress={onReview} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.accentText }]}>Проверить отправленные</Text></Pressable> : null}
           {onResolve ? <Pressable accessibilityRole="button" onPress={() => Alert.alert('Письмо найдено в отправленных?', 'Если письмо ещё доставляется, новый ответ может создать дубликат. Завершайте проверку только после проверки папки «Отправленные».', [
             { text: 'Вернуться', style: 'cancel' },
             { text: 'Да, ответ отправлен', onPress: () => onResolve(true) },
             { text: 'Нет, редактировать ответ', onPress: () => onResolve(false) },
-          ])} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.primary }]}>Завершить проверку</Text></Pressable> : null}
+          ])} style={styles.actionButton}><Text style={[styles.actionText, { color: tokens.accentText }]}>Завершить проверку</Text></Pressable> : null}
         </View>
       </View> : null}
       {error || status ? (

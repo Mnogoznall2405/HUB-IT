@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { Cover } from '../../components/ui/WorkspaceVisuals';
 import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -22,7 +23,8 @@ import { useAuth } from '../../auth/AuthContext';
 import { getSessionGeneration, subscribeAccessTokenChanges } from '../../auth/tokenStore';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
+import { OpenCodeActions } from './OpenCodeActions';
 
 const WATCHDOG_MS = 35_000;
 
@@ -77,10 +79,13 @@ function CenteredState({
 }) {
   return (
     <ScrollView contentContainerStyle={styles.statePane}>
-      <View style={[styles.stateIcon, { backgroundColor: tokens.accentSoft }]}>
-        <MaterialCommunityIcons name={icon as never} size={34} color={tokens.primary} accessible={false} />
-      </View>
-      {busy ? <ActivityIndicator color={tokens.primary} /> : null}
+      {busy ? <View style={styles.wave}>
+        <Cover art="frequency" height={92} />
+        <Text style={{ color: '#fff', fontFamily: 'Manrope', fontSize: 23, fontWeight: '800' }}>OpenCode</Text>
+      </View> : <View style={[styles.stateIcon, { backgroundColor: tokens.accentSoft }]}>
+        <MaterialCommunityIcons name={icon as never} size={34} color={tokens.accentText} accessible={false} />
+      </View>}
+      {busy ? <ActivityIndicator color={tokens.accentText} /> : null}
       <Text accessibilityLiveRegion="polite" style={[styles.stateTitle, { color: tokens.textPrimary }]}>{title}</Text>
       <Text style={[styles.stateDetail, { color: tokens.textSecondary }]}>{detail}</Text>
       {retryLabel && onRetry ? (
@@ -108,6 +113,8 @@ function MobileOpenCodeSession({
 }) {
   const [bootstrapUri, setBootstrapUri] = useState('');
   const [sourceUri, setSourceUri] = useState('');
+  const { hasPermission } = useAuth();
+  const canMail = hasPermission('mail.access');
   const [phase, setPhase] = useState<Phase>('bootstrap');
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -244,6 +251,7 @@ function MobileOpenCodeSession({
 
   return (
     <View style={styles.webWrap}>
+      {ready ? <OpenCodeActions key={String(canMail)} userId={userId} tokens={tokens} mail={canMail} /> : null}
       {sourceUri ? (
         // Route every scheme through our guard instead of letting WebView open unlisted URLs externally.
         <WebView
@@ -297,7 +305,7 @@ export function MobileOpenCodeScreen() {
   const { user, loading, hasPermission, offlineMode, appLockPendingUnlock } = useAuth();
   const focused = useIsFocused();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const insets = useSafeAreaInsets();
   const { fontScale } = useWindowDimensions();
   const [keyboardVisible, setKeyboardVisible] = useState(false);
@@ -384,7 +392,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stateTitle: { fontSize: 18, fontWeight: '800', textAlign: 'center' },
+  wave: { width: '100%', maxWidth: 430, borderRadius: 24, overflow: 'hidden', padding: 17, paddingTop: 96, backgroundColor: '#123562' },
+  stateTitle: { fontSize: 20, fontWeight: '800', fontFamily: 'Manrope', textAlign: 'center' },
   stateDetail: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
   retryButton: {
     minHeight: 44,

@@ -71,7 +71,7 @@ import {
   pickNativeAttachment,
 } from '../../files/nativeFilePicker';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
@@ -97,7 +97,7 @@ export function NativeCompanyStructureScreen() {
   const requestedBlockRef = useRef(requestedBlockParam);
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('company_structure.read');
   const canWrite = hasPermission('company_structure.write');
@@ -701,7 +701,7 @@ export function NativeCompanyStructureScreen() {
       rightAction={(
         <View style={styles.headerActions}>
           <Pressable onPress={() => { void loadTree(true); }} disabled={refreshing || offlineMode} accessibilityRole="button" accessibilityLabel="Обновить структуру" style={styles.headerAction}>
-            {refreshing ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="refresh" size={22} color={tokens.primary} />}
+            {refreshing ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="refresh" size={22} color={tokens.accentText} />}
           </Pressable>
           <Pressable
             testID="native-company-open-hierarchy"
@@ -712,7 +712,7 @@ export function NativeCompanyStructureScreen() {
             accessibilityState={{ disabled: !tree.length }}
             style={[styles.headerAction, { opacity: tree.length ? 1 : 0.5 }]}
           >
-            <MaterialCommunityIcons name="file-tree-outline" size={22} color={tokens.primary} />
+            <MaterialCommunityIcons name="file-tree-outline" size={22} color={tokens.accentText} />
           </Pressable>
         </View>
       )}
@@ -734,7 +734,7 @@ export function NativeCompanyStructureScreen() {
           returnKeyType="search"
           style={[styles.searchInput, { color: tokens.textPrimary }]}
         />
-        {searchLoading ? <ActivityIndicator size="small" color={tokens.primary} /> : query ? (
+        {searchLoading ? <ActivityIndicator size="small" color={tokens.accentText} /> : query ? (
           <Pressable onPress={() => setQuery('')} accessibilityRole="button" accessibilityLabel="Очистить поиск" style={styles.clearSearch}>
             <MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} />
           </Pressable>
@@ -760,7 +760,7 @@ export function NativeCompanyStructureScreen() {
         </ScrollView>
       ) : null}
 
-      {!searchMode && selectedPath.length > 2 ? <Pressable accessibilityRole="button" accessibilityLabel="Показать полный путь" accessibilityState={{ expanded: fullPathOpen }} onPress={() => setFullPathOpen((value) => !value)} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: tokens.primary }}>{fullPathOpen ? 'Свернуть путь' : 'Полный путь'}</Text></Pressable> : null}
+      {!searchMode && selectedPath.length > 2 ? <Pressable accessibilityRole="button" accessibilityLabel="Показать полный путь" accessibilityState={{ expanded: fullPathOpen }} onPress={() => setFullPathOpen((value) => !value)} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: tokens.accentText }}>{fullPathOpen ? 'Свернуть путь' : 'Полный путь'}</Text></Pressable> : null}
       {!searchMode && selectedPath.length > 1 ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.breadcrumbs} accessibilityLabel="Путь по структуре компании">
           {(fullPathOpen ? selectedPath : selectedPath.slice(-2)).map((node, index, visiblePath) => (
@@ -776,7 +776,7 @@ export function NativeCompanyStructureScreen() {
 
       {loading && !tree.length ? (
         <View accessibilityRole="progressbar" accessibilityLabel="Загрузка структуры компании" style={styles.loading}>
-          <ActivityIndicator color={tokens.primary} />
+          <ActivityIndicator color={tokens.accentText} />
         </View>
       ) : (
         <FlatList
@@ -811,11 +811,11 @@ export function NativeCompanyStructureScreen() {
                     <Text style={styles.editorPrimaryText}>Добавить</Text>
                   </Pressable>
                   <Pressable testID="native-company-import-zup" disabled={offlineMode || mutating} onPress={() => { setMutationError(''); setMutationMessage(''); setImportOpen(true); }} accessibilityRole="button" accessibilityLabel={`Добавить подразделения из ЗУП внутри ${companyNodeTitle(selectedNode)}`} style={[styles.editorSecondary, { borderColor: tokens.border, opacity: offlineMode || mutating ? 0.5 : 1 }]}>
-                    <MaterialCommunityIcons name="database-import-outline" size={20} color={tokens.primary} />
-                    <Text style={[styles.editorSecondaryText, { color: tokens.primary }]}>Из ЗУП</Text>
+                    <MaterialCommunityIcons name="database-import-outline" size={20} color={tokens.accentText} />
+                    <Text style={[styles.editorSecondaryText, { color: tokens.accentText }]}>Из ЗУП</Text>
                   </Pressable>
                   <Pressable testID="native-company-edit" disabled={offlineMode || mutating} onPress={openEdit} accessibilityRole="button" accessibilityLabel={`Изменить ${companyNodeTitle(selectedNode)}`} style={[styles.editorIcon, { borderColor: tokens.border }]}>
-                    <MaterialCommunityIcons name="pencil-outline" size={20} color={tokens.primary} />
+                    <MaterialCommunityIcons name="pencil-outline" size={20} color={tokens.accentText} />
                   </Pressable>
                   <Pressable disabled={offlineMode || mutating || selectedPosition <= 0} onPress={() => { void moveSelected(-1); }} accessibilityRole="button" accessibilityLabel="Переместить выше" accessibilityState={{ disabled: offlineMode || mutating || selectedPosition <= 0 }} style={[styles.editorIcon, { borderColor: tokens.border, opacity: selectedPosition <= 0 ? 0.4 : 1 }]}>
                     <MaterialCommunityIcons name="arrow-up" size={20} color={tokens.textPrimary} />
@@ -828,7 +828,7 @@ export function NativeCompanyStructureScreen() {
                   </Pressable>
                   {companyNodeUsesLeader(selectedNode.node_type) ? (
                     <Pressable testID="native-company-photo" disabled={offlineMode || mutating} onPress={chooseLeaderPhoto} accessibilityRole="button" accessibilityLabel={`Изменить фото руководителя ${companyNodeTitle(selectedNode)}`} style={[styles.editorIcon, { borderColor: tokens.border }]}>
-                      <MaterialCommunityIcons name="camera-outline" size={20} color={tokens.primary} />
+                      <MaterialCommunityIcons name="camera-outline" size={20} color={tokens.accentText} />
                     </Pressable>
                   ) : null}
                   {companyNodeUsesLeader(selectedNode.node_type) && selectedNode.person_photo_url ? (
@@ -844,10 +844,10 @@ export function NativeCompanyStructureScreen() {
               {peopleError ? (
                 <Pressable onPress={() => { void loadPeople(selectedNode.id, true); }} accessibilityRole="button" style={[styles.inlineError, { borderColor: tokens.error }]}>
                   <Text style={[styles.error, { color: tokens.error }]}>{peopleError}</Text>
-                  <Text style={[styles.retryText, { color: tokens.primary }]}>Повторить</Text>
+                  <Text style={[styles.retryText, { color: tokens.accentText }]}>Повторить</Text>
                 </Pressable>
               ) : null}
-              {peopleLoading && !children.length ? <ActivityIndicator style={styles.peopleLoader} color={tokens.primary} /> : null}
+              {peopleLoading && !children.length ? <ActivityIndicator style={styles.peopleLoader} color={tokens.accentText} /> : null}
             </View>
           ) : null}
           ListEmptyComponent={(
@@ -875,7 +875,7 @@ export function NativeCompanyStructureScreen() {
             return (
               <Pressable onPress={() => chooseSearchItem(entry.item)} accessibilityRole="button" style={[styles.searchResult, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
                 <View style={[styles.resultIcon, { backgroundColor: tokens.accentSoft }]}>
-                  <MaterialCommunityIcons name={entry.item.kind === 'person' ? 'account-outline' : 'office-building-outline'} size={22} color={tokens.primary} />
+                  <MaterialCommunityIcons name={entry.item.kind === 'person' ? 'account-outline' : 'office-building-outline'} size={22} color={tokens.accentText} />
                 </View>
                 <View style={styles.resultBody}>
                   <Text style={[styles.resultTitle, { color: tokens.textPrimary }]}>{entry.item.title}</Text>

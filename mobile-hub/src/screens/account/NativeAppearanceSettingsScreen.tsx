@@ -9,7 +9,7 @@ import {
 import { getVisibleNavigationItems } from '../../navigation/mobileNavItems';
 import { useAuth } from '../../auth/AuthContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { formatApiError } from '../../api/formatError';
 import {
   AccountPrimaryButton,
@@ -29,7 +29,7 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 export function NativeAppearanceSettingsScreen() {
   const { user, hasPermission } = useAuth();
   const { preferences, savePreferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const availableItems = useMemo(
     () => getVisibleNavigationItems({ user, hasPermission }),
     [hasPermission, user],
@@ -108,6 +108,7 @@ export function NativeAppearanceSettingsScreen() {
         />
       </AccountSectionCard>
       <AccountSectionCard tokens={tokens} title="Тема" description="Выберите тему нативного приложения.">
+        <View style={styles.grid}>
         {THEME_OPTIONS.map((option) => {
           const selected = preferences.theme_mode === option.value;
           return (
@@ -115,21 +116,28 @@ export function NativeAppearanceSettingsScreen() {
               key={option.value}
               testID={`native-theme-${option.value}`}
               accessibilityRole="radio"
-              accessibilityState={{ selected }}
+              accessibilityState={{ selected, checked: selected }}
               accessibilityLabel={option.label}
               onPress={() => { void saveTheme(option.value); }}
               style={[
                 styles.choice,
                 {
-                  borderColor: selected ? tokens.selectedBorder : tokens.borderSoft,
+                  borderColor: selected ? tokens.accentText : tokens.borderSoft,
                   backgroundColor: selected ? tokens.selected : tokens.actionBg,
                 },
               ]}
             >
-              <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>{option.label}</Text>
+              <View style={[styles.themeSample, { backgroundColor: option.value === 'light' ? '#eef3fa' : '#0a1523' }]}>
+                {option.value === 'system' ? <View style={styles.halfLight} /> : null}
+                <View style={styles.sampleHero} />
+                <View style={styles.sampleLine} /><View style={styles.sampleLine} />
+              </View>
+              <Text style={{ textAlign: 'center', color: selected ? tokens.accentText : tokens.textPrimary, fontWeight: '700' }}>{option.label}</Text>
+              {selected ? <MaterialCommunityIcons name="check-circle" size={18} color={tokens.accentText} /> : null}
             </Pressable>
           );
         })}
+        </View>
       </AccountSectionCard>
       <AccountSectionCard
         tokens={tokens}
@@ -142,7 +150,7 @@ export function NativeAppearanceSettingsScreen() {
         <View testID="native-nav-preview" style={{ flexDirection: 'row', backgroundColor: tokens.panelInset, borderRadius: 12, paddingVertical: 12, marginBottom: 12 }}>
           {[...selectedPaths.map((path) => availableItems.find((item) => item.path === path)?.shortLabel || availableItems.find((item) => item.path === path)?.label || path), 'Меню'].map((label, index) => (
             <View key={index} style={{ flex: 1, alignItems: 'center', paddingHorizontal: 2 }}>
-              <MaterialCommunityIcons name={index < selectedPaths.length ? availableItems.find((item) => item.path === selectedPaths[index])?.icon || 'circle-outline' : 'menu'} size={22} color={tokens.primary} />
+              <MaterialCommunityIcons name={index < selectedPaths.length ? availableItems.find((item) => item.path === selectedPaths[index])?.icon || 'circle-outline' : 'menu'} size={22} color={tokens.accentText} />
               <Text style={{ color: tokens.textSecondary, fontSize: 11, textAlign: 'center' }}>{label}</Text>
             </View>
           ))}
@@ -157,7 +165,7 @@ export function NativeAppearanceSettingsScreen() {
                 const next = [...current];
                 [next[index], next[index + direction]] = [next[index + direction], next[index]];
                 return next;
-              })}><MaterialCommunityIcons name={direction < 0 ? 'arrow-up' : 'arrow-down'} size={20} color={tokens.primary} /></Pressable>;
+              })}><MaterialCommunityIcons name={direction < 0 ? 'arrow-up' : 'arrow-down'} size={20} color={tokens.accentText} /></Pressable>;
             })}
           </View>;
         })}
@@ -209,13 +217,18 @@ export function NativeAppearanceSettingsScreen() {
 
 const styles = StyleSheet.create({
   choice: {
+    flexGrow: 1, flexBasis: 78, alignItems: 'center', gap: 6, paddingVertical: 10,
     minHeight: 44,
     borderRadius: 12,
     borderWidth: 1,
     justifyContent: 'center',
-    paddingHorizontal: 12,
+    paddingHorizontal: 4,
     marginBottom: 8,
   },
+  themeSample: { width: 58, height: 82, overflow: 'hidden', borderRadius: 12, borderWidth: 1, borderColor: '#839ab588', gap: 7, padding: 7 },
+  halfLight: { position: 'absolute', backgroundColor: '#eef3fa', left: 0, top: 0, bottom: 0, width: '50%' },
+  sampleHero: { height: 26, backgroundColor: '#2f81da', borderRadius: 6 },
+  sampleLine: { height: 7, backgroundColor: '#839ab595', borderRadius: 4 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   navChip: {
     width: '48%',

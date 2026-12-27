@@ -14,7 +14,7 @@ import {
   DEFAULT_DASHBOARD_SECTIONS,
   normalizeDashboardLayoutSections,
 } from '../preferences/preferenceNormalizers';
-import { useFluentTokens, type FluentTokens } from '../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../theme/workspaceTokens';
 
 const OPTIONAL_SECTION_KEYS: DashboardSectionKey[] = ['tasks', 'absences', 'communication', 'news'];
 
@@ -58,7 +58,7 @@ export function DashboardCustomizeSheet({
   onClose: () => void;
   onSave: (next: DashboardSectionKey[]) => void;
 }) {
-  const tokens = useFluentTokens(themeMode);
+  const tokens = useWorkspaceTokens(themeMode);
   const [draft, setDraft] = useState(() => normalizeDashboardLayoutSections(sections));
 
 
@@ -120,7 +120,7 @@ export function DashboardCustomizeSheet({
                   </Text>
                 </View>
                 <View style={[styles.chip, { backgroundColor: tokens.accentSoft }]}>
-                  <Text style={[styles.chipText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>Всегда</Text>
+                  <Text style={[styles.chipText, { color: tokens.accentText }]}>Всегда</Text>
                 </View>
               </View>
             </SectionCard>
@@ -195,7 +195,7 @@ export function DashboardCustomizeSheet({
                       accessibilityState={{ disabled: saving }}
                       style={[styles.restoreButton, { borderColor: tokens.actionBorder, opacity: saving ? 0.55 : 1 }]}
                     >
-                      <MaterialCommunityIcons name="eye-outline" size={16} color={tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary} />
+                      <MaterialCommunityIcons name="eye-outline" size={16} color={tokens.accentText} />
                       <Text style={[styles.restoreText, { color: tokens.textPrimary }]}>
                         {SECTION_META[key].title}
                       </Text>
@@ -211,7 +211,7 @@ export function DashboardCustomizeSheet({
               accessibilityState={{ disabled: saving }}
               style={[styles.defaultButton, { opacity: saving ? 0.55 : 1 }]}
             >
-              <Text style={[styles.actionText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>По умолчанию</Text>
+              <Text style={[styles.actionText, { color: tokens.accentText }]}>По умолчанию</Text>
             </Pressable>
           </ScrollView>
           <View style={styles.actions}>

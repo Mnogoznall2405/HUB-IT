@@ -355,7 +355,15 @@ export function prepareNativeMailHtml(
     "base-uri 'none'",
     "navigate-to 'none'",
   ].join('; ');
-  const document = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>html,body{margin:0;padding:0;background:${background};color:${foreground};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.55;overflow-wrap:anywhere;word-break:break-word}body{padding:12px}*{max-width:100%;box-sizing:border-box}p{margin:0 0 1em}img{height:auto;display:block}table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}td,th{overflow-wrap:anywhere}pre,code{white-space:pre-wrap;overflow-wrap:anywhere}a{color:${link}${linkPriority};text-decoration:underline;text-decoration-thickness:from-font;text-underline-position:from-font}${nestedLinkRule}.mail-image-placeholder{display:block;padding:12px;margin:8px 0;border:1px dashed ${border};border-radius:8px;color:${secondary};font-size:13px}</style></head><body>${html || '<p>В письме нет содержимого.</p>'}</body></html>`;
+  const document = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>
+    html,body{margin:0;padding:0;background:${background};color:${foreground};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.55;overflow-wrap:anywhere;word-break:break-word}
+    body{padding:12px}*{max-width:100%;box-sizing:border-box}p{margin:0 0 1em}img{height:auto;display:block}
+    table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+    table:not([role="presentation"]) > :is(thead,tbody,tfoot) > tr > :is(td,th){overflow-wrap:normal;word-break:normal}
+    pre,code{white-space:pre-wrap;overflow-wrap:anywhere}
+    a{color:${link}${linkPriority};text-decoration:underline;text-decoration-thickness:from-font;text-underline-position:from-font}${nestedLinkRule}
+    .mail-image-placeholder{display:block;padding:12px;margin:8px 0;border:1px dashed ${border};border-radius:8px;color:${secondary};font-size:13px}
+  </style></head><body>${html || '<p>В письме нет содержимого.</p>'}</body></html>`;
   return { document, hasBlockedExternalImages, usedInlineAttachmentRefs };
 }
 

@@ -434,6 +434,15 @@ describe('resumable upload sessions', () => {
     expect(jest.mocked(uploadMyFileChunk).mock.calls.every(([id]) => id !== 'old-file')).toBe(true);
   });
 
+  it('never resumes a personal upload into a different shared root', async () => {
+    seedResumeMap({ 'report.pdf|20||123': { fileId: 'personal', savedAt: Date.now() } });
+    jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ retention_days: 0 }));
+    await uploadNativeMyFile(pickedFile, 0, { libraryId: 'project' });
+    expect(getMyFileUploadSession).not.toHaveBeenCalled();
+    expect(createMyFileUploadSession).toHaveBeenCalledWith(expect.objectContaining({ libraryId: 'project', retentionDays: 0 }));
+    expect(readResumeMap()['report.pdf|20||123'].fileId).toBe('personal');
+  });
+
   it('resumes a matching unfinished session instead of reserving a new upload', async () => {
     seedResumeMap({ 'report.pdf|20||123': { fileId: 'sess-2', savedAt: Date.now() } });
     jest.mocked(getMyFileUploadSession).mockResolvedValue(uploadSession({

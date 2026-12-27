@@ -15,6 +15,7 @@ import {
   TextInput,
   View,
   useWindowDimensions,
+  ScrollView,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardStickyView, useKeyboardState } from 'react-native-keyboard-controller';
@@ -46,7 +47,11 @@ import type { NativePickedFile } from '../../files/nativeFilePicker';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 
-const COLLAPSED_HEIGHT = 340;
+const COLLAPSED_HEIGHT = 492;
+const actionColors: Record<string, string> = {
+  gallery: '#2278bf', document: '#575fba', location: '#387c49', contact: '#297aa0',
+  poll: '#b6632d', task: '#137d76', sticker: '#a54e87',
+};
 const EXPAND_MARGIN_TOP = 96;
 // R-T8-2: preview-strip drag — thumb 56 + strip gap 6 = one slot pitch.
 const SELECTED_PITCH = 62;
@@ -61,6 +66,7 @@ type PanelAction = {
 
 export function ChatAttachmentPanel({
   visible,
+  recipient,
   onClose,
   onSendFiles,
   onEditFiles,
@@ -74,6 +80,7 @@ export function ChatAttachmentPanel({
   onOpenPoll,
 }: {
   visible: boolean;
+  recipient?: string;
   onClose: () => void;
   onSendFiles: (files: NativePickedFile[], caption: string) => void;
   /** Hands the selection over for editing: `editIndex` is the photo to open in the editor. */
@@ -124,8 +131,8 @@ export function ChatAttachmentPanel({
   // deliver the selection twice.
   const sendingRef = useRef(false);
 
-  const collapsedHeight = COLLAPSED_HEIGHT;
-  const expandedHeight = Math.max(collapsedHeight, windowHeight - EXPAND_MARGIN_TOP);
+  const expandedHeight = Math.max(230, windowHeight - EXPAND_MARGIN_TOP - (keyboardState.isVisible ? keyboardState.height : 0));
+  const collapsedHeight = Math.min(COLLAPSED_HEIGHT, expandedHeight);
   const panelHeight = useSharedValue(collapsedHeight);
 
   useEffect(() => {
@@ -327,6 +334,7 @@ export function ChatAttachmentPanel({
     onSendFiles(files, captionText);
     closePanel();
   }, [caption, closePanel, onSendFiles, selected]);
+  const reviewPhotos = !!onEditFiles && selected.length > 0 && selected.every(item => item.mediaType === 'photo');
 
   // Telegram: tapping a selected photo opens the full-screen editor with the whole
   // selection (caption, tools, album strip); videos fall back to the plain preview.
@@ -460,7 +468,10 @@ export function ChatAttachmentPanel({
               <Text style={styles.albumButtonText}>{albumTitle}</Text>
               <MaterialCommunityIcons name="chevron-down" size={16} color={chatTokens.textPrimary} />
             </Pressable>
-          ) : null}
+          ) : <Text style={styles.albumButtonText}>{selected.length ? `Выбрано: ${selected.length}` : 'Галерея'}</Text>}
+          <Pressable onPress={closePanel} style={styles.close} accessibilityRole="button" accessibilityLabel="Закрыть панель">
+            <MaterialCommunityIcons name="close" size={24} color={chatTokens.textSecondary} />
+          </Pressable>
         </View>
       </GestureDetector>
 
@@ -600,7 +611,17 @@ export function ChatAttachmentPanel({
               />
             )}
           />
-          <View style={styles.captionRow}>
+          {reviewPhotos ? (
+            <View style={styles.captionRow}>
+              <Text numberOfLines={1} style={styles.recipient}>{recipient}</Text>
+              <Pressable accessibilityRole="button" onPress={() => setSelected([])} style={styles.reset}>
+                <Text style={{ color: chatTokens.accentText }}>Сбросить</Text>
+              </Pressable>
+              <Pressable style={styles.sendButton} accessibilityRole="button" onPress={() => openSelectedAsset(selected[0])}>
+                <Text style={styles.sendButtonText}>Просмотр ({selected.length})</Text>
+              </Pressable>
+            </View>
+          ) : <View style={styles.captionRow}>
           <TextInput
             value={caption}
             onChangeText={setCaption}
@@ -617,11 +638,11 @@ export function ChatAttachmentPanel({
           >
             <Text style={styles.sendButtonText}>Отправить ({selected.length})</Text>
           </Pressable>
-          </View>
+          </View>}
         </View>
       ) : null}
 
-      <View style={styles.actionRow}>
+      {!selected.length ? <ScrollView style={{ flexGrow: 0, maxHeight: expandedHeight * 0.48 }} contentContainerStyle={styles.actionRow}>
         {actions.map((action) => (
           <Pressable
             key={action.key}
@@ -630,20 +651,13 @@ export function ChatAttachmentPanel({
             accessibilityRole="button"
             accessibilityLabel={action.label}
           >
-            <MaterialCommunityIcons name={action.icon as never} size={24} color={chatTokens.textPrimary} />
+            <View style={[styles.actionDisc, { backgroundColor: actionColors[action.key] }]}>
+              <MaterialCommunityIcons name={action.icon as never} size={24} color="#fff" />
+            </View>
             <Text style={styles.actionLabel}>{action.label}</Text>
           </Pressable>
         ))}
-        <Pressable
-          onPress={closePanel}
-          style={({ pressed }) => [styles.actionButton, pressed && styles.pressed]}
-          accessibilityRole="button"
-          accessibilityLabel="Закрыть панель"
-        >
-          <MaterialCommunityIcons name="close" size={24} color={chatTokens.textSecondary} />
-          <Text style={[styles.actionLabel, { color: chatTokens.textSecondary }]}>Отмена</Text>
-        </Pressable>
-      </View>
+      </ScrollView> : null}
 
       <Modal
         visible={Boolean(previewAsset)}
@@ -813,15 +827,16 @@ function SelectedThumbCell({
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   panel: {
     backgroundColor: chatTokens.panelBg,
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
     overflow: 'hidden',
   },
   handleZone: {
     alignItems: 'center',
     paddingTop: 8,
     paddingBottom: 4,
-    minHeight: 36,
+    minHeight: 52,
+    gap: 6,
     justifyContent: 'center',
   },
   handle: {
@@ -993,23 +1008,28 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   sendButtonText: { color: '#fff', fontSize: 14, fontWeight: '800' },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    justifyContent: 'space-around',
+    justifyContent: 'flex-start',
     paddingHorizontal: 4,
     paddingTop: 6,
     paddingBottom: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: chatTokens.sidebarRowSoftActive,
   },
+  actionDisc: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  close: { position: 'absolute', right: 6, top: 6, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  recipient: { flex: 1, minWidth: 0, fontWeight: '600', color: chatTokens.textPrimary },
+  reset: { minHeight: 44, justifyContent: 'center' },
   actionButton: {
     alignItems: 'center',
     justifyContent: 'center',
     gap: 3,
-    minWidth: 60,
-    minHeight: 48,
+    width: '25%',
+    minHeight: 78,
     borderRadius: 12,
-    paddingHorizontal: 6,
+    paddingHorizontal: 2,
   },
-  actionLabel: { color: chatTokens.textPrimary, fontSize: 11, fontWeight: '600' },
+  actionLabel: { color: chatTokens.textPrimary, fontSize: 12, textAlign: 'center' },
   pressed: { opacity: 0.7 },
 });

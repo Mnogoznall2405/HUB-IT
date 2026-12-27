@@ -61,7 +61,7 @@ from backend.services.mail_attachment_download import (
     MailAttachmentDownloadError,
     should_cache_attachment_payload,
 )
-from backend.services.mail_draft_lifecycle import MailDraftLifecycle, MailDraftLifecycleError
+from backend.services.mail_draft_lifecycle import MailDraftAttachmentsUnavailable, MailDraftLifecycle, MailDraftLifecycleError
 from backend.services.mail_send_pipeline import MailSendPipeline, MailSendPipelineError
 from backend.services.mail_conversation_finder import MailConversationFinder, MailConversationFinderError
 from backend.services.mail_conversation_payloads import MailConversationPayloadBuilder
@@ -4087,6 +4087,28 @@ class MailService:
         except MailMessageContentError as exc:
             raise MailServiceError(str(exc)) from exc
 
+    def _require_send_attachment_payload(self, *, attachment: Any, account: Any) -> tuple[str, str, bytes]:
+        # Size errors keep their own meaning and credential failures propagate
+        # unchanged so the API layer can still classify them; every other download
+        # problem happens strictly before the send and is safe to retry.
+        try:
+            payload = self._build_attachment_download_payload(attachment=attachment, account=account)
+        except MailPayloadTooLargeError:
+            raise
+        except Exception as exc:
+            if self.classify_mail_error_code(exc):
+                raise
+            raise MailSendPipelineError(
+                "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.",
+                code="MAIL_SEND_SOURCE_UNAVAILABLE",
+            ) from exc
+        if payload is None:
+            raise MailSendPipelineError(
+                "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.",
+                code="MAIL_SEND_SOURCE_UNAVAILABLE",
+            )
+        return payload
+
     def forward_attachments(
         self, *, user_id: int, mailbox_id: str, message_id: str, message: dict,
     ) -> tuple[list[dict], list[tuple[str, bytes]]]:
@@ -4185,6 +4207,7 @@ class MailService:
         from backend.services.mail_outgoing_attachment import MailOutgoingAttachment
 
         forwarded_attachments: list[Any] = []
+        missing_ids = set(retain_attachment_ids or ())
         referenced_content_ids = referenced_inline_content_ids(body_html)
         used_content_ids = {
             normalize_attachment_content_id(value)
@@ -4211,6 +4234,9 @@ class MailService:
             ):
                 continue
             if is_referenced_inline and content_id in used_content_ids:
+                # A shared Content-ID alone does not prove identical bytes: an
+                # explicitly selected file stays in missing_ids and fails the send
+                # instead of being silently replaced by another part.
                 logger.warning(
                     "Mail inline attachment Content-ID is duplicated; keeping the first part: "
                     "name=%s content_id=%s",
@@ -4234,9 +4260,8 @@ class MailService:
                     continue
             if not self._is_downloadable_attachment(attachment):
                 continue
-            payload = self._build_attachment_download_payload(attachment=attachment, account=account)
-            if payload is None:
-                continue
+            payload = self._require_send_attachment_payload(attachment=attachment, account=account)
+            missing_ids.discard(attachment_id)
             filename, payload_content_type, content = payload
             if not content and is_referenced_inline:
                 # Keep the file so the quoted body's cid reference does not
@@ -4265,6 +4290,11 @@ class MailService:
                     content_type=payload_content_type or content_type,
                 )
             )
+        if missing_ids:
+            raise MailSendPipelineError(
+                "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.",
+                code="MAIL_SEND_SOURCE_UNAVAILABLE",
+            )
         return forwarded_attachments
 
     def _collect_draft_attachments(
@@ -4277,18 +4307,16 @@ class MailService:
         from backend.services.mail_outgoing_attachment import MailOutgoingAttachment
 
         retained: list[Any] = []
+        missing_ids = set(retain_attachment_ids or ())
         for attachment in (getattr(item, "attachments", None) or []):
             attachment_id = self._extract_attachment_raw_id(attachment)
             if retain_attachment_ids is not None and attachment_id not in retain_attachment_ids:
                 continue
             if not self._is_downloadable_attachment(attachment):
                 continue
-            payload = self._build_attachment_download_payload(attachment=attachment, account=account)
-            if payload is None:
-                continue
+            payload = self._require_send_attachment_payload(attachment=attachment, account=account)
+            missing_ids.discard(attachment_id)
             filename, content_type, content = payload
-            # A 0-byte file is a legitimate attachment; only a None payload
-            # (unavailable content) is dropped above.
             retained.append(
                 MailOutgoingAttachment(
                     filename=filename,
@@ -4297,6 +4325,11 @@ class MailService:
                     content_id=self._normalize_attachment_content_id(getattr(attachment, "content_id", None)),
                     is_inline=bool(getattr(attachment, "is_inline", False)),
                 )
+            )
+        if missing_ids:
+            raise MailSendPipelineError(
+                "Не удалось получить все вложения. Проверьте файлы и откройте исходное письмо заново.",
+                code="MAIL_SEND_SOURCE_UNAVAILABLE",
             )
         return retained
 
@@ -5221,6 +5254,8 @@ class MailService:
                 "attachments": detail["attachments"],
                 "message": detail,
             }
+        except MailDraftAttachmentsUnavailable as exc:
+            raise MailServiceError(str(exc), status_code=409) from exc
         except MailDraftLifecycleError as exc:
             raise MailServiceError(f"Failed to save draft: {exc}") from exc
 
@@ -5676,6 +5711,8 @@ class MailService:
                 raise MailServiceError(
                     f"Failed to confirm message delivery (the message may have been sent; check Sent items): {exc}"
                 ) from exc
+            if error_code == "MAIL_SEND_SOURCE_UNAVAILABLE":
+                raise MailServiceError(str(exc), code=error_code, status_code=409) from exc
             raise MailServiceError(f"Failed to send message: {exc}") from exc
 
         # Exchange already accepted the message. Local bookkeeping below must

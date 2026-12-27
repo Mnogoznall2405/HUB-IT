@@ -131,7 +131,7 @@ const EquipmentPhotoThumb = memo(function EquipmentPhotoThumb({
           <View style={styles.thumbState}>
             {failed
               ? <MaterialCommunityIcons name="image-off-outline" size={26} color={tokens.iconMuted} />
-              : <ActivityIndicator size="small" color={tokens.primary} />}
+              : <ActivityIndicator size="small" color={tokens.accentText} />}
           </View>
         )}
       </Pressable>
@@ -652,7 +652,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
             onPress={() => queue?.retryFailed(photoTarget)}
             style={styles.queueAction}
           >
-            <Text style={[styles.queueLink, { color: tokens.primary }]}>Повторить</Text>
+            <Text style={[styles.queueLink, { color: tokens.accentText }]}>Повторить</Text>
           </Pressable>
           <Pressable
             testID="native-equipment-photos-queue-discard"
@@ -675,7 +675,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
           {canWrite ? 'После подключения HUB отправит снимки автоматически. Ранее загруженные фото доступны только онлайн.' : 'Фотографии доступны только при подключении к сети.'}
         </Text>
       ) : loading ? (
-        <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
+        <View style={styles.loading}><ActivityIndicator color={tokens.accentText} /></View>
       ) : photos.length === 0 ? (
         <View style={[styles.empty, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
           <MaterialCommunityIcons name="image-outline" size={34} color={tokens.iconMuted} />

@@ -46,7 +46,7 @@ function LinesList({ items, ordered, tokens }: { items: string[]; ordered?: bool
     <View style={styles.lines}>
       {rows.map((item, index) => (
         <View key={index} style={styles.lineRow}>
-          <Text style={[styles.lineBullet, { color: tokens.primary }]}>{ordered ? `${index + 1}.` : '•'}</Text>
+          <Text style={[styles.lineBullet, { color: tokens.accentText }]}>{ordered ? `${index + 1}.` : '•'}</Text>
           <Text style={[styles.lineText, { color: tokens.textPrimary }]}>{item}</Text>
         </View>
       ))}
@@ -111,7 +111,7 @@ export function NativeKbArticleSheet({
           />
           {loading ? (
             <View style={styles.loading}>
-              <ActivityIndicator color={tokens.primary} />
+              <ActivityIndicator color={tokens.accentText} />
               <Text style={[styles.hint, { color: tokens.textSecondary }]}>Загружаем статью…</Text>
             </View>
           ) : null}
@@ -191,8 +191,8 @@ export function NativeKbArticleSheet({
                           ) : null}
                         </View>
                         {busy
-                          ? <ActivityIndicator size="small" color={tokens.primary} />
-                          : <MaterialCommunityIcons name="download-outline" size={20} color={tokens.primary} />}
+                          ? <ActivityIndicator size="small" color={tokens.accentText} />
+                          : <MaterialCommunityIcons name="download-outline" size={20} color={tokens.accentText} />}
                       </Pressable>
                     );
                   })}

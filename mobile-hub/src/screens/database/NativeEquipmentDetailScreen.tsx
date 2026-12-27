@@ -52,6 +52,7 @@ import { NativeEquipmentWorkHistoryCard } from '../../components/database/Native
 import { NativeToastHost } from '../../components/nativeToast';
 import { NativeEmployeeCompareSheet } from '../../components/warehouse1c/NativeEmployeeCompareSheet';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
+import { IconBlock } from '../../components/ui/WorkspaceVisuals';
 import {
   equipmentIcon,
   equipmentLocation,
@@ -84,7 +85,7 @@ import {
 } from '../../database/nativeDatabaseSnapshot';
 import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import {
   AccountField,
   AccountLoading,
@@ -107,7 +108,7 @@ function asDetailTab(value: string): EquipmentDetailTab {
   return value === 'works' || value === 'acts' || value === 'photos' || value === 'history' ? value : 'general';
 }
 
-function statusToneColor(tone: EquipmentStatusTone, tokens: ReturnType<typeof useFluentTokens>): string {
+function statusToneColor(tone: EquipmentStatusTone, tokens: ReturnType<typeof useWorkspaceTokens>): string {
   if (tone === 'success') return tokens.success;
   if (tone === 'info') return tokens.primary;
   if (tone === 'warning') return tokens.warning;
@@ -133,7 +134,7 @@ function EquipmentDetailContent() {
   const fromLocalSearch = first(params.fromLocalSearch) === '1';
   const { user, hasPermission, offlineMode, checkServerNow } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const allowed = hasPermission('database.read');
   const requestRef = useRef(0);
   const detailFocusLoadedRef = useRef(false);
@@ -852,8 +853,8 @@ function EquipmentDetailContent() {
             style={({ pressed }) => [styles.checkConnection, { borderColor: tokens.border, opacity: checkBusy ? 0.6 : pressed ? 0.75 : 1 }]}
           >
             {checkBusy
-              ? <ActivityIndicator size="small" color={tokens.primary} />
-              : <Text style={[styles.checkConnectionText, { color: tokens.primary }]}>Проверить связь</Text>}
+              ? <ActivityIndicator size="small" color={tokens.accentText} />
+              : <Text style={[styles.checkConnectionText, { color: tokens.accentText }]}>Проверить связь</Text>}
           </Pressable>
           {checkFailed ? (
             <Text accessibilityLiveRegion="polite" style={[styles.checkFailedText, { color: tokens.textSecondary }]}>Сервер пока недоступен. Повторим проверку автоматически.</Text>
@@ -866,7 +867,7 @@ function EquipmentDetailContent() {
         <AccountSectionCard tokens={tokens} title="Карточка недоступна" description="Проверьте инвентарный номер или обновите страницу.">
           {offlineMode ? null : (
             <Pressable onPress={() => { void loadEquipment(); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-              <Text style={{ color: tokens.primary, fontWeight: '800' }}>Повторить</Text>
+              <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Повторить</Text>
             </Pressable>
           )}
         </AccountSectionCard>
@@ -874,8 +875,8 @@ function EquipmentDetailContent() {
 
       {equipment ? (
         <>
-          <View style={styles.hero}>
-            {compact ? null : <View style={[styles.heroIcon, { backgroundColor: tokens.accentSoft }]}><MaterialCommunityIcons name={equipmentIcon(equipment)} size={30} color={tokens.primary} /></View>}
+          <View style={[styles.hero, { backgroundColor: tokens.panelSolid }]}>
+            {compact ? null : <IconBlock icon={equipmentIcon(equipment)} size={56} />}
             <View style={styles.heroBody}>
               <Pressable
                 testID="native-equipment-title"
@@ -905,8 +906,8 @@ function EquipmentDetailContent() {
                   onPress={() => { void copyNativeFieldValue(equipment.inv_no, 'Инвентарный номер скопирован'); }}
                   style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
                 >
-                  <Text style={[styles.invNo, { color: tokens.primary, flexShrink: 1, minWidth: 0 }]}>Инв. № {equipment.inv_no}</Text>
-                  <MaterialCommunityIcons name="content-copy" size={14} color={tokens.primary} />
+                  <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>Инв. № {equipment.inv_no}</Text>
+                  <MaterialCommunityIcons name="content-copy" size={14} color={tokens.accentText} />
                 </Pressable>
                 <View
                   accessible
@@ -924,8 +925,8 @@ function EquipmentDetailContent() {
                     onPress={() => { void copyNativeFieldValue(equipment.serial_no, 'Серийный номер скопирован'); }}
                     style={({ pressed }) => [styles.invPill, compact && styles.invPillCompact, { backgroundColor: tokens.accentSoft, opacity: pressed ? 0.75 : 1 }]}
                   >
-                    <Text style={[styles.invNo, { color: tokens.primary, flexShrink: 1, minWidth: 0 }]}>S/N {breakLongTokens(equipment.serial_no)}</Text>
-                    <MaterialCommunityIcons name="content-copy" size={14} color={tokens.primary} />
+                    <Text style={[styles.invNo, { color: tokens.accentText, flexShrink: 1, minWidth: 0 }]}>S/N {breakLongTokens(equipment.serial_no)}</Text>
+                    <MaterialCommunityIcons name="content-copy" size={14} color={tokens.accentText} />
                   </Pressable>
                 ) : null}
               </View>
@@ -1005,7 +1006,7 @@ function EquipmentDetailContent() {
                             <MaterialCommunityIcons name="content-copy" size={18} color={tokens.iconMuted} />
                           </Pressable>
                         </View>
-                        <Text style={[styles.employeeCompareHint, { color: tokens.primary }]}>Склад в Хабе и в 1С</Text>
+                        <Text style={[styles.employeeCompareHint, { color: tokens.accentText }]}>Склад в Хабе и в 1С</Text>
                       </View>
                       <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
                     </Pressable>
@@ -1063,7 +1064,7 @@ function EquipmentDetailContent() {
                     onPress={() => setTab('works')}
                     style={({ pressed }) => [styles.maintenanceLink, { opacity: pressed ? 0.7 : 1 }]}
                   >
-                    <Text style={[styles.maintenanceLinkText, { color: tokens.primary }]}>Все работы →</Text>
+                    <Text style={[styles.maintenanceLinkText, { color: tokens.accentText }]}>Все работы →</Text>
                   </Pressable>
                 </AccountSectionCard>
               ) : null}
@@ -1087,7 +1088,7 @@ function EquipmentDetailContent() {
           {tab !== 'general' ? (
             <View>
               {tabError ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{tabError}</Text> : null}
-              {tabLoading ? <View style={styles.tabLoading}><ActivityIndicator color={tokens.primary} /></View> : null}
+              {tabLoading ? <View style={styles.tabLoading}><ActivityIndicator color={tokens.accentText} /></View> : null}
               {!tabLoading && tab === 'acts' ? (
                 acts.length ? acts.map((act) => (
                   <NativeEquipmentActCard
@@ -1120,7 +1121,7 @@ function EquipmentDetailContent() {
                       >
                         {offlineMode ? null : (
                           <Pressable onPress={() => { void loadTab('works', true); }} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-                            <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
+                            <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Обновить</Text>
                           </Pressable>
                         )}
                       </AccountSectionCard>
@@ -1161,7 +1162,7 @@ function EquipmentDetailContent() {
                 history.length ? history.map((row, index) => (
                   <View key={`${historyDate(row)}:${index}`} style={[styles.historyCard, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
                     <View style={styles.historyTitleRow}>
-                      <MaterialCommunityIcons name="history" size={20} color={tokens.primary} />
+                      <MaterialCommunityIcons name="history" size={20} color={tokens.accentText} />
                       <Text style={[styles.historyTitle, { color: tokens.textPrimary }]}>{historyTitle(row)}</Text>
                     </View>
                     <Text style={[styles.historyDescription, { color: tokens.textSecondary }]}>{historyDescription(row)}</Text>
@@ -1227,14 +1228,14 @@ function EquipmentDetailContent() {
             </Pressable>
             {compact ? null : <Text accessibilityRole="header" style={[styles.editorTitle, { color: tokens.textPrimary }]}>Редактирование</Text>}
             <Pressable testID="native-equipment-edit-save" accessibilityRole="button" accessibilityLabel="Сохранить карточку" accessibilityState={{ disabled: editBusy || !editDirty || offlineMode }} disabled={editBusy || !editDirty || offlineMode} onPress={() => { void saveEditor(); }} style={[styles.editorHeaderAction, compact && styles.editorHeaderActionCompact]}>
-              {editBusy ? <ActivityIndicator size="small" color={tokens.primary} /> : <Text style={[styles.editorHeaderButton, { color: editDirty && !offlineMode ? tokens.primary : tokens.textTertiary }]}>Сохранить</Text>}
+              {editBusy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <Text style={[styles.editorHeaderButton, { color: editDirty && !offlineMode ? tokens.primary : tokens.textTertiary }]}>Сохранить</Text>}
             </Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editorContent}>
             {compact ? <Text accessibilityRole="header" style={[styles.editorTitleInContent, { color: tokens.textPrimary }]}>Редактирование</Text> : null}
             {offlineMode ? <Text accessibilityRole="alert" style={[styles.editorOfflineNote, { color: tokens.warning }]}>Нет сети. Изменения можно сохранить после подключения.</Text> : null}
             <Text style={[styles.editorHint, { color: tokens.textSecondary }]}>Инв. № {equipment?.inv_no}. Все справочные значения проверяются сервером текущей базы.</Text>
-            {editOptionsBusy ? <ActivityIndicator style={styles.editorOptionsLoading} color={tokens.primary} /> : null}
+            {editOptionsBusy ? <ActivityIndicator style={styles.editorOptionsLoading} color={tokens.accentText} /> : null}
             <EditorPickerRow
               testID="native-equipment-edit-pick-status"
               label="Статус"
@@ -1413,7 +1414,7 @@ function EditorPickerRow({ label, value, hint, disabled, onPress, tokens, testID
   hint?: string;
   disabled?: boolean;
   onPress: () => void;
-  tokens: ReturnType<typeof useFluentTokens>;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
   testID: string;
 }) {
   return (
@@ -1436,12 +1437,12 @@ function EditorPickerRow({ label, value, hint, disabled, onPress, tokens, testID
   );
 }
 
-function EmptyTab({ tokens, label, onRetry }: { tokens: ReturnType<typeof useFluentTokens>; label: string; onRetry?: () => void }) {
+function EmptyTab({ tokens, label, onRetry }: { tokens: ReturnType<typeof useWorkspaceTokens>; label: string; onRetry?: () => void }) {
   return (
     <AccountSectionCard tokens={tokens} title={label}>
       {onRetry ? (
         <Pressable onPress={onRetry} accessibilityRole="button" style={[styles.retry, { borderColor: tokens.border }]}>
-          <Text style={{ color: tokens.primary, fontWeight: '800' }}>Обновить</Text>
+          <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Обновить</Text>
         </Pressable>
       ) : null}
     </AccountSectionCard>
@@ -1471,11 +1472,10 @@ const styles = StyleSheet.create({
   error: { fontSize: 12, lineHeight: 17, fontWeight: '700' },
   workNotice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   retry: { minHeight: 44, borderWidth: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  hero: { flexDirection: 'row', gap: 12, alignItems: 'center', paddingVertical: 5 },
-  heroIcon: { width: 56, height: 56, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  hero: { flexDirection: 'row', gap: 12, alignItems: 'center', padding: 14, borderRadius: 21 },
   heroBody: { flex: 1, minWidth: 0, gap: 3 },
   heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
-  heroTitle: { flexShrink: 1, fontSize: 21, lineHeight: 26, fontWeight: '900' },
+  heroTitle: { flexShrink: 1, fontFamily: 'Manrope', fontSize: 21, lineHeight: 28, fontWeight: '800' },
   heroCopyButton: { width: 44, height: 44, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   invNo: { fontSize: 13, fontWeight: '900' },
   invPill: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 44, borderRadius: 9, paddingHorizontal: 9, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 6 },

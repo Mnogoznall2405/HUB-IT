@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
@@ -13,7 +14,6 @@ import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/Na
 import {
   MONITORING_FILTER_OPTIONS,
   MONITORING_REFRESH_MS,
-  countMonitoringIssues,
   displayTargetName,
   eventTone,
   filterMonitoringTargets,
@@ -27,8 +27,8 @@ import {
 } from '../../monitoring/monitoringModel';
 import { useMonitoringActive } from '../../monitoring/useMonitoringActive';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useFluentTokens } from '../../theme/fluentTokens';
-import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
+import { heading, useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { AccountScreenScaffold, AccountSecondaryButton, AccountSectionCard } from '../account/AccountChrome';
 import { NativeMonitoringDetail, toneColor } from './NativeMonitoringDetail';
 
 type MonitoringSection = 'targets' | 'events';
@@ -44,7 +44,7 @@ export function NativeMonitoringScreen() {
 
 function MonitoringContent() {
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { hasPermission, offlineMode } = useAuth();
   const canView = hasPermission('monitoring.read');
 
@@ -130,7 +130,15 @@ function MonitoringContent() {
     return map;
   }, [targets]);
   const visible = useMemo(() => filterMonitoringTargets(targets, query, filter), [targets, query, filter]);
-  const issues = useMemo(() => countMonitoringIssues(targets), [targets]);
+  const { online, paused, issues } = useMemo(() => {
+    const now = Date.now();
+    const counts = { online: 0, paused: 0, issues: 0 };
+    for (const target of targets) {
+      const { key } = targetStatus(target, now);
+      counts[key === 'online' || key === 'paused' ? key : 'issues']++;
+    }
+    return counts;
+  }, [targets]);
   const selected = targets.find((row) => row.id === selectedId) ?? null;
   const worker = data?.worker;
 
@@ -144,9 +152,13 @@ function MonitoringContent() {
       return <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.textSecondary }]}>Нет доступа к разделу «Мониторинг».</Text>;
     }
     if (offlineMode) {
-      return <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: мониторинг показывает только живые данные, подключитесь к сети.</Text>;
+      return <View style={styles.stack}>
+        <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.warning }]}>Автономный режим: мониторинг показывает только живые данные, подключитесь к сети.</Text>
+        <AccountSecondaryButton tokens={tokens} label="Проверка соединения"
+          onPress={() => router.push({ pathname: '/(shell)/menu/settings/app', params: { section: 'network' } } as never)} />
+      </View>;
     }
-    if (loading && !data) return <ActivityIndicator testID="native-monitoring-loading" color={tokens.primary} style={styles.loader} />;
+    if (loading && !data) return <ActivityIndicator testID="native-monitoring-loading" color={tokens.accentText} style={styles.loader} />;
     if (selected) return <NativeMonitoringDetail target={selected} tokens={tokens} canManage={hasPermission('monitoring.manage')} offline={offlineMode} />;
     return (
       <View style={styles.stack}>
@@ -169,7 +181,7 @@ function MonitoringContent() {
         {section === 'events' ? (
           <AccountSectionCard tokens={tokens} title="История событий">
             {eventsError ? <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.error }]}>{eventsError}</Text> : null}
-            {!events && !eventsError ? <ActivityIndicator testID="native-monitoring-events-loading" color={tokens.primary} style={styles.loader} /> : null}
+            {!events && !eventsError ? <ActivityIndicator testID="native-monitoring-events-loading" color={tokens.accentText} style={styles.loader} /> : null}
             {events && !events.length ? (
               <Text style={[styles.notice, { color: tokens.textSecondary }]}>Событий пока нет. Здесь появятся изменения состояния и предупреждения.</Text>
             ) : null}
@@ -199,6 +211,20 @@ function MonitoringContent() {
         ) : null}
         {section === 'targets' ? (
           <>
+        {data && targets.length > 0 ? <View style={styles.summary}>
+          <View style={styles.cardHead}>
+            <Text style={[styles.cardMain, styles.cardTitle, { color: '#fff' }]}>На связи</Text>
+            <MaterialCommunityIcons name="pulse" size={25} color="#fff" />
+          </View>
+          <Text style={[heading, { color: '#fff', fontSize: 30 }]}>{online} из {targets.length}</Text>
+          <View accessible={false} style={styles.availability}>
+            {online > 0 ? <View style={{ flex: online, backgroundColor: '#57e0c5' }} /> : null}
+            {issues > 0 ? <View style={{ flex: issues, backgroundColor: '#ffc16a' }} /> : null}
+            {paused > 0 ? <View style={{ flex: paused, backgroundColor: '#a2b8d6' }} /> : null}
+          </View>
+          <Text style={{ color: '#fff', fontWeight: '600' }}>Требуют внимания: {issues}{paused ? ` · Приостановлено: ${paused}` : ''}</Text>
+          {data.checked_at ? <Text style={{ color: '#e0edff', fontSize: 13 }}>Последняя проверка: {formatTime(data.checked_at)}</Text> : null}
+        </View> : null}
         <View style={[styles.search, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
           <MaterialCommunityIcons name="magnify" size={20} color={tokens.iconMuted} />
           <TextInput
@@ -272,9 +298,6 @@ function MonitoringContent() {
             </Pressable>
           );
         })}
-        {data?.checked_at ? (
-          <Text style={[styles.cardMeta, { color: tokens.textTertiary }]}>Сводка обновлена: {formatTime(data.checked_at)}</Text>
-        ) : null}
           </>
         ) : null}
       </View>
@@ -301,10 +324,12 @@ const styles = StyleSheet.create({
   search: { minHeight: 44, borderWidth: 1, borderRadius: 13, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  card: { borderWidth: 1, borderRadius: 14, padding: 12, gap: 6 },
+  summary: { gap: 5, padding: 16, borderRadius: 21, backgroundColor: '#15569c' },
+  availability: { height: 10, flexDirection: 'row', borderRadius: 5, gap: 2, overflow: 'hidden', marginVertical: 6 },
+  card: { borderWidth: 1, borderRadius: 18, padding: 13, gap: 6 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardMain: { flex: 1, minWidth: 0 },
-  cardTitle: { fontSize: 15, fontWeight: '800' },
+  cardTitle: { fontFamily: 'Manrope', fontSize: 16, fontWeight: '800' },
   cardMeta: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
   cardStatus: { fontSize: 12, fontWeight: '800' },
   eventRow: { borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 8 },

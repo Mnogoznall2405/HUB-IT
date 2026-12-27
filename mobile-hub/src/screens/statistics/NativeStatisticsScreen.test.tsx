@@ -125,6 +125,8 @@ it('loads pc statistics for the current database and filters branches', async ()
   }));
   expect(view.getByText('20')).toBeTruthy(); // ПК всего
   expect(view.getByText('75%')).toBeTruthy();
+  expect(view.getByRole('progressbar', { name: 'Почищено 15 из 20 ПК. Чисток за период: 15.' })).toHaveAccessibilityValue({ now: 75 });
+  expect(view.queryByRole('button', { name: 'Компьютеры' })).toBeNull();
 
   await fireEvent.changeText(view.getByTestId('native-statistics-search'), 'юг');
   await waitFor(() => expect(view.queryByText('Центральный')).toBeNull());

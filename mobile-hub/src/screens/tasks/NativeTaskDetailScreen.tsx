@@ -26,7 +26,6 @@ import {
   getTaskProjects,
   getTaskStatusLog,
   markTaskCommentsSeen,
-  openTaskDiscussion,
   reopenTask,
   reviewTask,
   searchTaskAssignees,
@@ -41,6 +40,7 @@ import {
   type TaskAssignee,
   type TaskChecklistItem,
   type TaskComment,
+  type TaskReport,
   type TaskStatusLog,
   type TaskObject,
   type TaskProject,
@@ -50,6 +50,9 @@ import {
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { useAuth } from '../../auth/AuthContext';
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
+import { NATIVE_CHAT_ENABLED } from '../../chat/nativeChatFeature';
+import { NativeDatabaseActUploadModal } from '../../components/database/NativeDatabaseActUploadModal';
+import { FileBadge, ProgressTrack } from '../../components/ui/WorkspaceVisuals';
 import { hubRealtimeSocket } from '../../realtime/hubRealtimeSocket';
 import { useFocusedRealtimeRefresh } from '../../realtime/useFocusedRealtimeRefresh';
 import {
@@ -71,16 +74,17 @@ import {
   formatTaskDate,
   normalizeDueDate,
   TASK_PRIORITY_OPTIONS,
-  taskDiscussionConversationId,
-  taskPerson,
+  taskFileSize,
   taskPriorityLabel,
   canDeleteTaskAttachment,
 } from '../../tasks/taskFormat';
-import { downloadNativeTaskAttachment, pickNativeTaskFile } from '../../tasks/nativeTaskFiles';
+import { downloadNativeTaskAttachment, downloadNativeTaskReport, pickNativeTaskFile } from '../../tasks/nativeTaskFiles';
+import { TaskPeople, TaskResult, TaskSection, TaskSheet } from '../../components/tasks/TaskDetailPanels';
+import { NativeMailDateField } from '../../components/mail/NativeMailDateField';
 import { NativeTaskParentLink, NativeTaskSubtasksCard, openSubtasksWarning } from '../../components/tasks/NativeTaskSubtasks';
-import { useFluentTokens, type FluentTokens } from '../../theme/fluentTokens';
+import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
-  AccountField,
+  AccountActionRow,
   AccountLoading,
   AccountSubpage,
   AccountScreenScaffold,
@@ -88,6 +92,9 @@ import {
 } from '../account/AccountChrome';
 import { goBackOrReplace } from '../account/accountBack';
 import { NativeTaskCommentComposer } from './NativeTaskCommentComposer';
+import { taskDocumentName, transferActInfo } from '../../tasks/taskTransferAct';
+import { TaskDiscussion } from './TaskDiscussion';
+import { TaskSignedActs, type SignedAct } from './TaskSignedActs';
 
 function actionSuccessMessage(key: TaskActionKey): string {
   return {
@@ -108,13 +115,14 @@ function taskDueDateInput(value: unknown): string {
   return String(value || '').trim().slice(0, 10);
 }
 
-function taskFileSize(value: unknown): string {
-  const bytes = Math.max(0, Number(value || 0));
-  if (!bytes) return 'Размер не указан';
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-}
+const nextStatus: Record<TaskActionKey, string> = {
+  start: 'in_progress',
+  submit: 'review',
+  approve: 'done',
+  reject: 'in_progress',
+  complete: 'done',
+  reopen: 'in_progress',
+};
 
 type NativeTaskDetailSnapshot = {
   task: HubTask;
@@ -137,12 +145,14 @@ export function NativeTaskDetailScreen({ taskId }: { taskId: string }) {
 
 function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const [detailTab, setDetailTab] = useState<'overview' | 'discussion' | 'files'>('overview');
+  const [fileQuery, setFileQuery] = useState('');
+  const [fileMenuId, setFileMenuId] = useState('');
   const [actionsOpen, setActionsOpen] = useState(false);
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { width, fontScale } = useWindowDimensions();
-  const accent = tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary;
+  const accent = tokens.accentText;
   const bottomInset = useNativeBottomNavInset(true);
   const allowed = hasPermission('tasks.read');
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
@@ -163,11 +173,13 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const [cachedAt, setCachedAt] = useState(0);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
-  const [pendingAction, setPendingAction] = useState<TaskAction | null>(null);
+  const [pendingAction, setPendingAction] = useState<(TaskAction & { reportId?: string }) | null>(null);
+  const submitting = useRef(false);
   const [actionComment, setActionComment] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [actionFile, setActionFile] = useState<TaskUploadFile | null>(null);
-  const [discussionBusy, setDiscussionBusy] = useState(false);
+  const [actOpen, setActOpen] = useState(false);
+  const [signedActs, setSignedActs] = useState<SignedAct[]>([]);
   const [editOpen, setEditOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
@@ -212,11 +224,12 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   }, []);
 
   const cancelAction = useCallback(() => {
-    if (actionBusy) return;
+    if (submitting.current) return;
     setPendingAction(null);
     setActionComment('');
     setActionFile(null);
-  }, [actionBusy]);
+    setError('');
+  }, []);
 
   useAndroidBackHandler(() => {
     if (pendingAction) {
@@ -228,7 +241,11 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       return true;
     }
     if (deleteConfirmOpen) {
-      setDeleteConfirmOpen(false);
+      if (!deleteBusy) setDeleteConfirmOpen(false);
+      return true;
+    }
+    if (actionsOpen) {
+      setActionsOpen(false);
       return true;
     }
     goBack();
@@ -439,13 +456,35 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     }
   }, [canDeleteTask, deleteBusy, offlineMode, task?.id]);
 
-  const executeAction = useCallback(async () => {
-    if (!task || !pendingAction || actionBusy || offlineMode) return;
+  const actions = getTaskActions(task?.capabilities);
+  const reviewing = Boolean(task?.capabilities?.can_review);
+  const primaryActions = reviewing
+    ? actions.filter(action => action.key === 'approve' || action.key === 'reject').reverse()
+    : actions.slice(0, 1);
+  const otherActions = actions.filter(action => !primaryActions.includes(action));
+  const reviewingResult = pendingAction?.key === 'approve' || pendingAction?.key === 'reject';
+  const actionChanged = pendingAction && (!actions.some(item => item.key === pendingAction.key)
+    || (reviewingResult && pendingAction.reportId !== task?.latest_report?.id));
+  const confirmDisabled = Boolean(actionBusy || offlineMode || actionChanged || (reviewingResult && cachedAt)
+    || (pendingAction?.key === 'submit' && fileBusy));
+
+  const chooseAction = (action: TaskAction) => {
+    setActionsOpen(false);
+    setPendingAction({ ...action, reportId: task?.latest_report?.id });
+    setActionComment('');
+    setActionFile(null);
+    setError('');
+    setMessage('');
+  };
+
+  const executeAction = async () => {
+    if (!task || !pendingAction || submitting.current || confirmDisabled) return;
     const comment = actionComment.trim();
     if (pendingAction.commentRequired && !comment) {
       setError('Для возврата на доработку укажите комментарий.');
       return;
     }
+    submitting.current = true;
     setActionBusy(true);
     setError('');
     try {
@@ -483,9 +522,10 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       await loadTask('refresh');
       setError(actionError);
     } finally {
+      submitting.current = false;
       setActionBusy(false);
     }
-  }, [actionBusy, actionComment, actionFile, loadTask, offlineMode, pendingAction, task]);
+  };
 
   const openEdit = useCallback(() => {
     if (!task) return;
@@ -773,6 +813,20 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     }
   }, [fileBusy, offlineMode, task]);
 
+  const openReport = async (report: TaskReport) => {
+    if (offlineMode || fileBusy) return;
+    setError('');
+    setFileBusy(true);
+    try {
+      const file = await downloadNativeTaskReport(report);
+      await openNativeFile(file, report.file_mime);
+    } catch (cause) {
+      setError(formatApiError(cause, 'Не удалось открыть файл отчёта.'));
+    } finally {
+      setFileBusy(false);
+    }
+  };
+
   const onCommentSent = (created: TaskComment) => {
     setComments((current) => [...current, created]);
     setTask((current) => current ? {
@@ -781,25 +835,6 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
     } : current);
     setMessage('Комментарий добавлен.');
   };
-
-  const openDiscussion = useCallback(async () => {
-    if (!task || discussionBusy || offlineMode) return;
-    setDiscussionBusy(true);
-    setError('');
-    try {
-      const payload = await openTaskDiscussion(task.id);
-      const conversationId = taskDiscussionConversationId(payload);
-      if (!conversationId) throw new Error('Сервер не вернул идентификатор чата задачи.');
-      router.push({
-        pathname: '/(shell)/chat/[conversationId]',
-        params: { conversationId },
-      } as never);
-    } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось открыть чат задачи.'));
-    } finally {
-      setDiscussionBusy(false);
-    }
-  }, [discussionBusy, offlineMode, task]);
 
   const openRelatedTask = (relatedTaskId: string) => {
     router.push({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: relatedTaskId } } as never);
@@ -832,42 +867,55 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   }
 
   const showComments = detailTab === 'discussion' && !task?.capabilities?.can_open_discussion;
+  const thread = detailTab === 'discussion' && task?.capabilities?.can_open_discussion;
+  const transfer = task && transferActInfo(task);
+  const reminder = transfer && task?.integration_payload;
+  const actTarget = hasPermission('database.write') && task?.id === taskId && !cachedAt ? transfer?.target : null;
+  const files = task?.attachments ?? [];
+  const menuFile = fileMenuId ? files.find(file => file.id === fileMenuId) : undefined;
+  const fileTerm = fileQuery.trim().toLowerCase();
+  const visibleFiles = detailTab === 'files' && fileTerm
+    ? files.filter(file => `${taskDocumentName(file)} ${file.file_name} ${file.uploaded_by_username || ''}`.toLowerCase().includes(fileTerm))
+    : files;
+  const checklist = task?.checklist_items ?? [];
+  const checked = checklist.filter(item => item.done).length;
+  const showReport = reviewing || task?.status === 'review';
+  const statusColor = task?.status === 'done' ? tokens.success : task?.status === 'in_progress' ? tokens.warning : accent;
+  const compact = width / fontScale < 355;
+  const warning = task ? openSubtasksWarning(task) : '';
   return (
     <AccountScreenScaffold
-      title="Задача"
+      title={reviewing ? (compact ? 'Проверка' : 'Проверка результата') : 'Задача'}
       tokens={tokens}
       scroll={false}
       onBack={goBack}
       rightAction={(
-        <View style={styles.headerActions}>
-          {task?.capabilities?.can_edit ? (
-            <Pressable
-              testID="native-task-edit-open"
-              onPress={openEdit}
-              disabled={offlineMode}
-              accessibilityRole="button"
-              accessibilityLabel="Редактировать задачу"
-              accessibilityState={{ disabled: offlineMode }}
-              style={styles.headerAction}
-            >
-              <MaterialCommunityIcons name="pencil-outline" size={21} color={accent} />
-            </Pressable>
-          ) : null}
-          {task ? (
-            <Pressable
-              testID="native-task-copy-link"
-              onPress={() => { void copyTaskLink(); }}
-              accessibilityRole="button"
-              accessibilityLabel="Скопировать ссылку на задачу"
-              style={styles.headerAction}
-            >
-              <MaterialCommunityIcons name="link-variant" size={21} color={tokens.iconMuted} />
-            </Pressable>
-          ) : null}
-        </View>
+        task ? (
+          <Pressable testID="native-task-actions-more" accessibilityRole="button" accessibilityLabel="Действия задачи"
+            onPress={() => setActionsOpen(true)} style={styles.headerAction}>
+            <MaterialCommunityIcons name="dots-horizontal" size={25} color={tokens.iconPrimary} />
+          </Pressable>
+        ) : null
       )}
     >
-      <KeyboardAvoidingView
+      {task ? (
+        <View style={[styles.tabBar, { backgroundColor: tokens.panelSolid }]} accessibilityRole="tablist">
+          {([['overview', 'Задача'], ['discussion', 'Обсуждение'], ['files', transfer ? 'Файлы' : `Файлы · ${files.length}`]] as const).map(([key, label]) => {
+            const active = detailTab === key;
+            return (
+              <Pressable key={key} testID={`native-task-tab-${key}`} accessibilityRole="tab"
+                accessibilityState={{ selected: active }} onPress={() => setDetailTab(key)}
+                style={[styles.tab, active && { backgroundColor: tokens.accentSoft }]}>
+                <Text style={[styles.tabLabel, { color: active ? accent : tokens.textSecondary }]}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      {thread ? (
+        NATIVE_CHAT_ENABLED ? <TaskDiscussion key={`${user?.id}:${taskId}`} taskId={taskId} userId={Number(user?.id)} offline={offlineMode} tokens={tokens} />
+          : <Text style={{ color: tokens.textSecondary }}>Чат отключён в этой сборке.</Text>
+      ) : <KeyboardAvoidingView
         testID="native-task-detail-keyboard-host"
         style={styles.flex}
         {...chatKeyboardAvoidingProps()}
@@ -885,7 +933,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
             accessibilityRole="button"
             style={[styles.retryButton, { borderColor: tokens.border }]}
           >
-            <Text style={{ color: tokens.primary, fontWeight: '800' }}>Повторить</Text>
+            <Text style={{ color: tokens.accentText, fontWeight: '800' }}>Повторить</Text>
           </Pressable>
         </View>
       ) : (
@@ -898,19 +946,21 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
             maxToRenderPerBatch={10}
             windowSize={7}
             renderItem={({ item: comment }) => (
-              <View style={[styles.comment, { borderColor: tokens.borderSoft }]}>
-                <Text style={[styles.commentAuthor, { color: tokens.textPrimary }]}>{commentAuthor(comment)}</Text>
-                <Text style={[styles.commentDate, { color: tokens.textTertiary }]}>{formatTaskDate(comment.created_at)}</Text>
-                <Text style={[styles.commentBody, { color: tokens.textPrimary }]}>{comment.body}</Text>
+              <View style={[styles.comment, comment.user_id && comment.user_id === user?.id
+                ? { alignSelf: 'flex-end', backgroundColor: tokens.selected, borderBottomRightRadius: 4 }
+                : { alignSelf: 'flex-start', backgroundColor: tokens.panelSolid, borderBottomLeftRadius: 4 }]}>
+                <Text style={[styles.commentAuthor, { color: accent }]}>{commentAuthor(comment)}</Text>
+                <Text selectable style={[styles.commentBody, { color: tokens.textPrimary }]}>{comment.body}</Text>
+                {comment.created_at ? <Text style={[styles.commentDate, { color: tokens.textSecondary, textAlign: 'right' }]}>{formatTaskDate(comment.created_at)}</Text> : null}
               </View>
             )}
             style={styles.flex}
             contentContainerStyle={[styles.content, { paddingBottom: 12 }]}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            refreshControl={undefined}
-            ListHeaderComponent={<>
-            {refreshing ? <ActivityIndicator color={tokens.primary} /> : null}
+            refreshing={refreshing}
+            onRefresh={offlineMode ? undefined : () => { void loadTask('refresh'); }}
+            ListHeaderComponent={<View style={styles.content}>
             {offlineMode ? (
               <Text accessibilityRole="alert" style={[styles.offlineText, { color: tokens.warning }]}>
                 Автономный режим: действия и комментарии отключены.{cachedAt ? ` Копия от ${formatNativeSnapshotSavedAt(cachedAt)}.` : ''}
@@ -921,17 +971,31 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               <Text accessibilityLiveRegion="polite" style={[styles.message, { color: tokens.success }]}>{message}</Text>
             ) : null}
 
-            <View style={styles.hero}>
+            {detailTab === 'overview' ? <View style={[styles.hero, { backgroundColor: tokens.panelSolid }]}>
               {task.parent ? (
                 <NativeTaskParentLink parent={task.parent} tokens={tokens} onOpen={openRelatedTask} />
               ) : null}
-              <TaskTitle key={`${width}:${fontScale}:${task.title}`} title={task.title || 'Задача'} tokens={tokens} />
-              <Text style={{ color: tokens.textSecondary }}>{taskPerson(task, 'assignee')} · {formatTaskDate(task.due_at)}</Text>
               <View style={styles.badgeRow}>
-                <TaskBadge label={taskStatusLabel(task.status)} color={accent} tokens={tokens} />
-                <TaskBadge label={taskPriorityLabel(task.priority)} color={task.priority === 'urgent' ? tokens.error : tokens.warning} tokens={tokens} />
+                <TaskBadge label={taskStatusLabel(task.status)} color={statusColor} tokens={tokens} />
+                <TaskBadge label={taskPriorityLabel(task.priority)} color={task.priority === 'urgent' ? tokens.error : task.priority === 'high' ? tokens.warning : tokens.textSecondary} tokens={tokens} />
                 {task.is_overdue ? <TaskBadge label="Просрочена" color={tokens.error} tokens={tokens} /> : null}
               </View>
+              <TaskTitle key={`${width}:${fontScale}:${task.title}`} title={task.title || 'Задача'} tokens={tokens} />
+              <View style={styles.metaRow}>
+                <MaterialCommunityIcons name="calendar-clock-outline" size={19} color={task.is_overdue ? tokens.error : tokens.iconMuted} />
+                <Text style={[styles.metaText, { color: task.is_overdue ? tokens.error : tokens.textPrimary }]}>{formatTaskDate(task.due_at)}</Text>
+              </View>
+              {task.project_name || task.object_name ? (
+                <View style={styles.metaRow}>
+                  <MaterialCommunityIcons name="folder-outline" size={19} color={tokens.iconMuted} />
+                  <Text style={[styles.flex, { color: tokens.textSecondary }]}>{[task.project_name, task.object_name].filter(Boolean).join(' · ')}</Text>
+                </View>
+              ) : null}
+              {detailTab === 'overview' && !showReport ? (
+                <Text selectable style={[styles.description, { color: tokens.textPrimary }]}>
+                  {String(task.description || '').trim() || 'Описание задачи не заполнено.'}
+                </Text>
+              ) : null}
               {presencePeers.filter((peer) => Number(peer.id || 0) !== Number(user?.id || 0)).length ? (
                 <Text
                   accessibilityLiveRegion="polite"
@@ -945,43 +1009,44 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                 </Text>
               ) : null}
 
-            </View>
+            </View> : <Text numberOfLines={2} style={[styles.sheetTitle, { color: tokens.textPrimary }]}>{task.title}</Text>}
 
-            <View style={styles.tabBar} accessibilityRole="tablist">
-              {([['overview', 'Описание'], ['discussion', 'Обсуждение'], ['files', 'Файлы']] as const).map(([key, label]) => {
-                const active = detailTab === key;
-                return (
-                  <Pressable
-                    key={key}
-                    testID={`native-task-tab-${key}`}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => setDetailTab(key)}
-                    style={[styles.tab, { backgroundColor: active ? tokens.selected : tokens.panelSolid, borderColor: active ? tokens.selectedBorder : tokens.borderSoft }]}
-                  >
-                    <Text style={[styles.tabLabel, { color: active ? accent : tokens.textSecondary }]}>{label}</Text>
+            {transfer && detailTab !== 'discussion' ? (
+              <AccountSectionCard tokens={tokens} title="Акты перемещения">
+                <Text style={{ color: tokens.textSecondary }}>
+                  {transfer.pending == null ? 'Обновите задачу для проверки статуса.' : `Загружено: ${transfer.completed} · Осталось: ${transfer.pending}`}
+                </Text>
+                {transfer.pending != null ? <ProgressTrack tokens={tokens} value={100 * transfer.completed / Math.max(1, transfer.completed + transfer.pending)} /> : null}
+                {actTarget ? (
+                  <Pressable testID="native-task-upload-signed-act" accessibilityRole="button" disabled={offlineMode || fileBusy}
+                    onPress={() => setActOpen(true)}
+                    style={[styles.actionButton, { backgroundColor: tokens.primary, opacity: offlineMode || fileBusy ? 0.5 : 1 }]}>
+                    <MaterialCommunityIcons name="file-sign" color="#fff" size={22} />
+                    <Text style={styles.confirmLabel}>Загрузить подписанный акт</Text>
                   </Pressable>
-                );
-              })}
-            </View>
+                ) : transfer.pending && transfer.pending > 0 ? (
+                  <Text style={{ color: tokens.textSecondary }}>{cachedAt ? 'Для загрузки обновите задачу при наличии сети.' : 'Загрузка недоступна для этой задачи или роли.'}</Text>
+                ) : null}
+              </AccountSectionCard>
+            ) : null}
             {detailTab === 'overview' ? <>
-              <Text style={[styles.description, { color: tokens.textSecondary }]}>
-                {String(task.description || '').trim() || 'Описание задачи не заполнено.'}
-              </Text>
-            <AccountSectionCard tokens={tokens} title="Участники и срок">
-              <AccountField tokens={tokens} label="Постановщик" value={taskPerson(task, 'created_by')} />
-              <AccountField tokens={tokens} label="Исполнители" value={taskPerson(task, 'assignee')} />
-              <AccountField tokens={tokens} label="Контролёр" value={taskPerson(task, 'controller')} />
-              <AccountField tokens={tokens} label="Срок" value={formatTaskDate(task.due_at)} />
-              {task.project_name ? <AccountField tokens={tokens} label="Проект" value={task.project_name} /> : null}
-              {task.object_name ? <AccountField tokens={tokens} label="Объект" value={task.object_name} /> : null}
-            </AccountSectionCard>
-
-            <AccountSectionCard
+            {showReport ? <>
+              <TaskResult report={task.latest_report} tokens={tokens} offline={offlineMode} busy={fileBusy} onOpen={openReport} />
+              {warning ? <Text style={[styles.warning, { color: tokens.warning, backgroundColor: tokens.warningSoft }]}>{warning}</Text> : null}
+              <TaskSection title="Описание задачи" icon="text-box-outline" tokens={tokens}>
+                <Text selectable style={[styles.description, { color: tokens.textPrimary }]}>
+                  {String(task.description || '').trim() || 'Описание задачи не заполнено.'}
+                </Text>
+              </TaskSection>
+            </> : null}
+            <TaskPeople task={task} tokens={tokens} />
+            <TaskSection
               tokens={tokens}
-              title={`Чек-лист · ${(task.checklist_items || []).filter((item) => item.done).length}/${(task.checklist_items || []).length}`}
-              description={task.capabilities?.can_update_checklist ? 'Отмечайте выполненные пункты — состояние сразу синхронизируется с HUB-IT.' : 'Чек-лист доступен только для просмотра.'}
+              icon="format-list-checks"
+              title={`Чек-лист · ${checked}/${checklist.length}`}
+              progress={{ done: checked, total: checklist.length }}
             >
+              {!task.capabilities?.can_update_checklist ? <Text style={{ color: tokens.textSecondary }}>Чек-лист доступен только для просмотра.</Text> : null}
               {(task.checklist_items || []).length ? (task.checklist_items || []).map((item) => (
                 <View key={item.id} style={[styles.checklistRow, { borderColor: tokens.borderSoft }]}>
                   <Pressable
@@ -1036,7 +1101,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   </Pressable>
                 </View>
               ) : null}
-            </AccountSectionCard>
+            </TaskSection>
 
             <NativeTaskSubtasksCard
               task={task}
@@ -1046,13 +1111,13 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               onCreate={openSubtaskCreate}
             />
 
-            <AccountSectionCard tokens={tokens} collapsible title={`История статусов (${statusLog.length})`}>
+            <TaskSection tokens={tokens} icon="history" title={`История статусов (${statusLog.length})`}>
               {statusLogError ? (
                 <Text accessibilityRole="alert" style={[styles.error, { color: tokens.warning }]}>{statusLogError}</Text>
               ) : null}
               {statusLog.length ? statusLog.map((item, index) => (
                 <View key={String(item.id || `${item.changed_at || ''}-${index}`)} style={[styles.historyRow, { borderColor: tokens.borderSoft }]}>
-                  <MaterialCommunityIcons name="history" size={20} color={tokens.primary} />
+                  <MaterialCommunityIcons name="history" size={20} color={tokens.accentText} />
                   <View style={styles.flex}>
                     <Text style={[styles.historyTitle, { color: tokens.textPrimary }]}>
                       {taskStatusLabel(item.old_status)} → {taskStatusLabel(item.new_status)}
@@ -1065,91 +1130,57 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
               )) : !statusLogError ? (
                 <Text style={{ color: tokens.textSecondary }}>Изменений статуса пока нет.</Text>
               ) : null}
-            </AccountSectionCard>
-
-            {canDeleteTask ? (
-              <AccountSectionCard tokens={tokens} title="Удаление задачи" description="Удаление доступно автору задачи и администратору.">
-                {deleteConfirmOpen ? (
-                  <View style={styles.deleteConfirm}>
-                    <Text accessibilityRole="alert" style={{ color: tokens.error, fontWeight: '700' }}>
-                      Удалить задачу без возможности восстановления?
-                    </Text>
-                    <View style={styles.confirmActions}>
-                      <Pressable
-                        testID="native-task-delete-cancel"
-                        onPress={() => setDeleteConfirmOpen(false)}
-                        disabled={deleteBusy}
-                        accessibilityRole="button"
-                        style={[styles.confirmButton, { borderColor: tokens.border }]}
-                      >
-                        <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Отмена</Text>
-                      </Pressable>
-                      <Pressable
-                        testID="native-task-delete-confirm"
-                        onPress={() => { void confirmDeleteTask(); }}
-                        disabled={deleteBusy || offlineMode}
-                        accessibilityRole="button"
-                        accessibilityState={{ busy: deleteBusy, disabled: deleteBusy || offlineMode }}
-                        style={[styles.confirmButton, { backgroundColor: tokens.error, opacity: deleteBusy || offlineMode ? 0.55 : 1 }]}
-                      >
-                        {deleteBusy ? <ActivityIndicator size="small" color="#fff" /> : null}
-                        <Text style={styles.confirmLabel}>Удалить</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : (
-                  <Pressable
-                    testID="native-task-delete-open"
-                    onPress={() => setDeleteConfirmOpen(true)}
-                    disabled={offlineMode}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: offlineMode }}
-                    style={[styles.uploadButton, { borderColor: tokens.error, opacity: offlineMode ? 0.55 : 1 }]}
-                  >
-                    <MaterialCommunityIcons name="delete-outline" size={20} color={tokens.error} />
-                    <Text style={{ color: tokens.error, fontWeight: '800' }}>Удалить задачу</Text>
-                  </Pressable>
-                )}
-              </AccountSectionCard>
-            ) : null}
+            </TaskSection>
 
             </> : null}
             {detailTab === 'files' ? <>
-            <AccountSectionCard tokens={tokens} title={`Файлы · ${(task.attachments || []).length}`} description="Открывайте оригиналы или прикрепляйте новый файл размером до 20 МБ.">
-              {(task.attachments || []).length ? (task.attachments || []).map((attachment) => (
+            {reminder?.reminder_id && (signedActs.length || transfer?.completed) && !offlineMode && !cachedAt && hasPermission('database.write') ? (
+              <TaskSignedActs key={`${reminder.reminder_id}:${reminder.db_id}`} taskId={taskId}
+                databaseId={reminder.db_id || undefined} reminderId={reminder.reminder_id} recent={signedActs}
+                revision={transfer?.completed ?? 0} tokens={tokens} />
+            ) : null}
+            <AccountSectionCard tokens={tokens} title={`Документы · ${visibleFiles.length}`} description={task.capabilities?.can_upload_files ? 'До 20 МБ на файл.' : undefined}>
+              {files.length > 1 || fileQuery ? (
+                <TextInput testID="native-task-file-search" value={fileQuery} onChangeText={setFileQuery}
+                  placeholder="Имя файла или автор" accessibilityLabel="Поиск по файлам задачи" placeholderTextColor={tokens.textTertiary}
+                  style={[styles.input, { backgroundColor: tokens.panelInset, color: tokens.textPrimary, borderColor: tokens.borderSoft }]} />
+              ) : null}
+              {visibleFiles.length ? visibleFiles.map((attachment) => (
                 <View key={attachment.id} style={[styles.fileRow, { borderColor: tokens.borderSoft }]}>
                   <Pressable
                     testID={`native-task-attachment-${attachment.id}`}
                     onPress={() => { void openAttachment(attachment); }}
                     disabled={fileBusy || offlineMode}
                     accessibilityRole="button"
-                    accessibilityLabel={`Открыть файл ${attachment.file_name}`}
+                    accessibilityLabel={`Открыть файл ${taskDocumentName(attachment)}`}
                     accessibilityState={{ disabled: fileBusy || offlineMode }}
                     style={styles.fileOpen}
                   >
-                    <MaterialCommunityIcons name="file-outline" size={23} color={tokens.primary} />
+                    <FileBadge name={attachment.file_name} />
                     <View style={styles.flex}>
-                      <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{attachment.file_name}</Text>
-                      <Text style={[styles.fileMeta, { color: tokens.textSecondary }]}>{taskFileSize(attachment.file_size)} · {formatTaskDate(attachment.uploaded_at)}</Text>
+                      <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{taskDocumentName(attachment)}</Text>
+                      <Text style={[styles.fileMeta, { color: tokens.textSecondary }]}>
+                        {[attachment.scope === 'report' && 'Отчёт', taskFileSize(attachment.file_size), attachment.uploaded_by_username,
+                          attachment.uploaded_at && formatTaskDate(attachment.uploaded_at)].filter(Boolean).join(' · ')}
+                      </Text>
                     </View>
                     <MaterialCommunityIcons name="open-in-new" size={19} color={tokens.iconMuted} />
                   </Pressable>
-                  {canDeleteTaskAttachment(task, attachment, user) ? (
+                  {attachment.scope === 'transfer_act_generated' || canDeleteTaskAttachment(task, attachment, user) ? (
                     <Pressable
-                      testID={`native-task-attachment-delete-${attachment.id}`}
-                      onPress={() => removeAttachment(attachment)}
+                      testID={`native-task-attachment-menu-${attachment.id}`}
+                      onPress={() => setFileMenuId(attachment.id)}
                       disabled={fileBusy || offlineMode}
                       accessibilityRole="button"
-                      accessibilityLabel={`Удалить файл ${attachment.file_name}`}
+                      accessibilityLabel={`Действия с файлом ${attachment.file_name}`}
                       accessibilityState={{ disabled: fileBusy || offlineMode }}
-                      hitSlop={6}
                       style={[styles.fileDelete, { opacity: fileBusy || offlineMode ? 0.4 : 1 }]}
                     >
-                      <MaterialCommunityIcons name="trash-can-outline" size={22} color={tokens.error} />
+                      <MaterialCommunityIcons name="dots-vertical" size={22} color={tokens.iconMuted} />
                     </Pressable>
                   ) : null}
                 </View>
-              )) : <Text style={{ color: tokens.textSecondary }}>Файлов пока нет.</Text>}
+              )) : <Text style={{ color: tokens.textSecondary }}>{fileTerm ? 'Файлы не найдены.' : 'Файлов пока нет.'}</Text>}
               {task.capabilities?.can_upload_files ? (
                 <Pressable
                   testID="native-task-attachment-upload"
@@ -1159,49 +1190,45 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   accessibilityState={{ busy: fileBusy, disabled: fileBusy || offlineMode }}
                   style={[styles.uploadButton, { borderColor: tokens.primary, opacity: fileBusy || offlineMode ? 0.55 : 1 }]}
                 >
-                  {fileBusy ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="paperclip" size={20} color={tokens.primary} />}
-                  <Text style={{ color: tokens.primary, fontWeight: '800' }}>Прикрепить файл</Text>
+                  {fileBusy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <MaterialCommunityIcons name="paperclip" size={20} color={tokens.accentText} />}
+                  <Text style={{ color: tokens.accentText, fontWeight: '800', flexShrink: 1 }}>Прикрепить файл</Text>
                 </Pressable>
               ) : null}
             </AccountSectionCard>
 
             </> : null}
-            {detailTab === 'discussion' ? <>
-            {task.capabilities?.can_open_discussion ? (
-              <AccountSectionCard
-                tokens={tokens}
-                title="Обсуждение"
-                description="Комментарии задачи ведутся в корпоративном чате."
-              >
-                <Pressable
-                  testID="native-task-open-discussion"
-                  onPress={() => { void openDiscussion(); }}
-                  disabled={discussionBusy || offlineMode}
-                  accessibilityRole="button"
-                  accessibilityState={{ disabled: discussionBusy || offlineMode, busy: discussionBusy }}
-                  style={[
-                    styles.discussionButton,
-                    { backgroundColor: tokens.primary, opacity: discussionBusy || offlineMode ? 0.6 : 1 },
-                  ]}
-                >
-                  <MaterialCommunityIcons name="forum-outline" size={20} color="#fff" />
-                  <Text style={styles.confirmLabel}>{discussionBusy ? 'Открываем…' : 'Открыть чат задачи'}</Text>
-                </Pressable>
-              </AccountSectionCard>
-            ) : (
+            {showComments ? (
               <AccountSectionCard tokens={tokens} title={`Комментарии (${comments.length})`}>
                 {comments.length === 0 ? (
                   <Text style={{ color: tokens.textSecondary }}>Комментариев пока нет.</Text>
                 ) : null}
               </AccountSectionCard>
-            )}
-            </> : null}
-            </>}
+            ) : null}
+            </View>}
           />
-          {getTaskActions(task.capabilities).length ? (
-            <View style={[styles.actions, { padding: 8, backgroundColor: tokens.panelSolid }]}>
-              {getTaskActions(task.capabilities).slice(0, 1).map((action) => <Pressable key={action.key} testID={`native-task-primary-${action.key}`} disabled={offlineMode || actionBusy} accessibilityRole="button" accessibilityState={{ disabled: offlineMode || actionBusy }} onPress={() => { setPendingAction(action); setActionComment(''); setError(''); }} style={[styles.actionButton, { backgroundColor: action.tone === 'danger' ? tokens.error : tokens.primary, opacity: offlineMode || actionBusy ? 0.5 : 1 }]}><Text style={styles.confirmLabel}>{action.label}</Text></Pressable>)}
-              {getTaskActions(task.capabilities).length > 1 ? <Pressable testID="native-task-actions-more" accessibilityRole="button" onPress={() => setActionsOpen(true)} style={[styles.actionButton, { borderColor: tokens.border }]}><Text style={{ color: tokens.textPrimary }}>Ещё действия</Text></Pressable> : null}
+          {detailTab === 'overview' && primaryActions.length ? (
+            <View style={[styles.actions, { backgroundColor: tokens.panelSolid, flexDirection: compact ? 'column' : 'row' }]}>
+              {primaryActions.map(action => {
+                const reject = action.key === 'reject';
+                const approve = action.key === 'approve';
+                const backgroundColor = reject ? tokens.accentSoft : approve ? tokens.success : tokens.primary;
+                const color = reject ? accent : approve && tokens.scheme === 'dark' ? tokens.pageBg : tokens.onPrimary;
+                return (
+                  <Pressable
+                    key={action.key}
+                    testID={`native-task-primary-${action.key}`}
+                    disabled={offlineMode || actionBusy}
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: offlineMode || actionBusy }}
+                    onPress={() => chooseAction(action)}
+                    style={({ pressed }) => [styles.actionButton, !compact && styles.flex, {
+                      backgroundColor, opacity: offlineMode || actionBusy ? 0.5 : pressed ? 0.8 : 1,
+                    }]}
+                  >
+                    <Text style={[styles.confirmLabel, { color }]}>{reject ? 'На доработку' : action.label}</Text>
+                  </Pressable>
+                );
+              })}
             </View>
           ) : null}
         </>
@@ -1216,9 +1243,19 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
         onError={setError}
       /> : null}
       </View>
-            {task && editOpen ? (<AccountSubpage visible title="Редактировать задачу" tokens={tokens} onClose={() => { if (!editBusy) setEditOpen(false); }}>
+      </KeyboardAvoidingView>}
+            {task && editOpen ? (<AccountSubpage visible title="Изменить задачу" tokens={tokens} onClose={() => { if (!editBusy) setEditOpen(false); }}
+              footer={(
+                <Pressable testID="native-task-edit-save" onPress={() => { void saveEdit(); }}
+                  disabled={editBusy || offlineMode || !task.capabilities?.can_edit}
+                  accessibilityRole="button" accessibilityState={{ busy: editBusy, disabled: editBusy || offlineMode || !task.capabilities?.can_edit }}
+                  style={[styles.actionButton, { backgroundColor: tokens.primary, opacity: editBusy || offlineMode || !task.capabilities?.can_edit ? 0.55 : 1 }]}>
+                  {editBusy ? <ActivityIndicator size="small" color={tokens.onPrimary} /> : null}
+                  <Text style={styles.confirmLabel}>Сохранить изменения</Text>
+                </Pressable>
+              )}>
 {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-              <AccountSectionCard tokens={tokens} title="Редактирование" description="Изменения сохраняются в общей задаче HUB-IT.">
+              <AccountSectionCard tokens={tokens}>
                 <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>Название</Text>
                 <TextInput
                   testID="native-task-edit-title"
@@ -1238,6 +1275,9 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   accessibilityLabel="Описание задачи"
                   style={[styles.textArea, { color: tokens.textPrimary, borderColor: tokens.border }]}
                 />
+              </AccountSectionCard>
+              <TaskSection testID="native-task-edit-dates" title="Срок и напоминание" hint={editDueDate || 'Без срока'} icon="calendar-blank-outline" tokens={tokens}>
+                <NativeMailDateField testID="native-task-edit-picker" label="Календарь" value={editDueDate} onChange={setEditDueDate} tokens={tokens} />
                 <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>Срок · ГГГГ-ММ-ДД</Text>
                 <TextInput
                   testID="native-task-edit-due-date"
@@ -1258,7 +1298,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   accessibilityLabel="Дата протокола задачи"
                   style={[styles.input, { color: tokens.textPrimary, borderColor: tokens.border }]}
                 />
-                <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>Напомнить по e-mail за часов</Text>
+                <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>За сколько часов напомнить по почте</Text>
                 <TextInput
                   testID="native-task-edit-email-reminder"
                   value={editEmailReminder}
@@ -1269,6 +1309,8 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                   accessibilityLabel="Напоминание о сроке по электронной почте в часах"
                   style={[styles.input, { color: tokens.textPrimary, borderColor: tokens.border }]}
                 />
+              </TaskSection>
+              <TaskSection title="Приоритет" icon="flag-outline" tokens={tokens} hint={taskPriorityLabel(editPriority)} testID="native-task-edit-priority">
                 <View accessibilityRole="radiogroup" style={styles.chipRow}>
                   {TASK_PRIORITY_OPTIONS.map((option) => {
                     const selected = editPriority === option.value;
@@ -1286,8 +1328,10 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     );
                   })}
                 </View>
-                {editMetaLoading ? <ActivityIndicator color={tokens.primary} style={styles.editMetaLoading} /> : (
+              </TaskSection>
+              {editMetaLoading ? <ActivityIndicator color={tokens.accentText} style={styles.editMetaLoading} /> : (
                   <>
+                  <TaskSection title="Участники" hint={`Исполнители: ${editAssigneeIds.length}`} icon="account-group-outline" tokens={tokens} testID="native-task-edit-people">
                     <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>Поиск участников</Text>
                     <TextInput
                       testID="native-task-edit-user-search"
@@ -1388,6 +1432,8 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                       })}
                     </View>
 
+                  </TaskSection>
+                  <TaskSection title="Проект и доступ" tokens={tokens} icon="folder-outline" testID="native-task-edit-access">
                     <TaskEditChoiceGroup
                       title="Проект"
                       testPrefix="native-task-edit-project"
@@ -1431,89 +1477,96 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                       disabled={!editDepartmentId}
                       tokens={tokens}
                     />
+                  </TaskSection>
                   </>
                 )}
+            </AccountSubpage>) : null}
+
+            {task && menuFile && !offlineMode ? (
+              <TaskSheet title="Действия с файлом" tokens={tokens} onClose={() => setFileMenuId('')}>
+                <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]}>{menuFile.file_name}</Text>
+                <AccountActionRow label="Открыть оригинал" icon="open-in-new" tokens={tokens}
+                  onPress={() => { setFileMenuId(''); void openAttachment(menuFile); }} />
+                {canDeleteTaskAttachment(task, menuFile, user) ? (
+                  <AccountActionRow label="Удалить файл" danger icon="delete-outline" tokens={tokens}
+                    testID={`native-task-attachment-delete-${menuFile.id}`}
+                    onPress={() => { setFileMenuId(''); removeAttachment(menuFile); }} />
+                ) : null}
+              </TaskSheet>
+            ) : null}
+            {task && actionsOpen ? (
+              <TaskSheet title="Действия задачи" tokens={tokens} onClose={() => setActionsOpen(false)}>
+                <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]}>{task.title}</Text>
+                {!offlineMode && task.capabilities?.can_edit ? (
+                  <AccountActionRow testID="native-task-edit-open" icon="pencil-outline" label="Редактировать задачу" tokens={tokens}
+                    onPress={() => { setActionsOpen(false); void openEdit(); }} />
+                ) : null}
+                {!offlineMode && otherActions.map(action => (
+                  <AccountActionRow key={action.key} testID={`native-task-action-${action.key}`} tokens={tokens}
+                    icon={action.key === 'submit' ? 'send-outline' : 'check-circle-outline'} label={action.label}
+                    onPress={() => chooseAction(action)} />
+                ))}
+                <AccountActionRow testID="native-task-copy-link" tokens={tokens} label="Скопировать ссылку на задачу" icon="link-variant"
+                  onPress={() => { setActionsOpen(false); void copyTaskLink(); }} />
+                {canDeleteTask && !offlineMode ? (
+                  <AccountActionRow testID="native-task-delete-open" tokens={tokens} label="Удалить задачу" icon="delete-outline" danger
+                    onPress={() => { setActionsOpen(false); setError(''); setDeleteConfirmOpen(true); }} />
+                ) : null}
+              </TaskSheet>
+            ) : null}
+            {task && canDeleteTask && deleteConfirmOpen ? (
+              <TaskSheet title="Удалить задачу?" tokens={tokens} busy={deleteBusy} onClose={() => setDeleteConfirmOpen(false)}>
+                <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]}>{task.title}</Text>
+                <Text accessibilityRole="alert" style={{ color: tokens.error }}>Восстановить задачу не получится.</Text>
+                {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
                 <View style={styles.confirmActions}>
-                  <Pressable onPress={() => setEditOpen(false)} disabled={editBusy} accessibilityRole="button" style={[styles.confirmButton, { borderColor: tokens.border }]}>
-                    <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Отмена</Text>
+                  <Pressable testID="native-task-delete-cancel" onPress={() => setDeleteConfirmOpen(false)}
+                    disabled={deleteBusy} accessibilityRole="button" style={[styles.confirmButton, { borderColor: tokens.border }]}>
+                    <Text style={{ color: tokens.textPrimary, fontWeight: '700' }}>Отмена</Text>
                   </Pressable>
-                  <Pressable
-                    testID="native-task-edit-save"
-                    onPress={() => { void saveEdit(); }}
-                    disabled={editBusy || offlineMode}
-                    accessibilityRole="button"
-                    accessibilityState={{ busy: editBusy, disabled: editBusy || offlineMode }}
-                    style={[styles.confirmButton, { backgroundColor: tokens.primary, opacity: editBusy || offlineMode ? 0.55 : 1 }]}
-                  >
-                    {editBusy ? <ActivityIndicator size="small" color="#fff" /> : null}
-                    <Text style={styles.confirmLabel}>Сохранить</Text>
+                  <Pressable testID="native-task-delete-confirm" onPress={() => { void confirmDeleteTask(); }}
+                    disabled={deleteBusy || offlineMode} accessibilityRole="button"
+                    accessibilityState={{ busy: deleteBusy, disabled: deleteBusy || offlineMode }}
+                    style={[styles.confirmButton, { backgroundColor: tokens.error, opacity: deleteBusy || offlineMode ? 0.55 : 1 }]}>
+                    {deleteBusy ? <ActivityIndicator size="small" color={tokens.panelSolid} /> : null}
+                    <Text style={[styles.confirmLabel, { color: tokens.panelSolid }]}>Удалить</Text>
                   </Pressable>
                 </View>
-              </AccountSectionCard>
-            </AccountSubpage>) : null}
+              </TaskSheet>
+            ) : null}
 
-            {task && actionsOpen ? (<AccountSubpage visible title="Действия задачи" tokens={tokens} onClose={() => setActionsOpen(false)}>
-              <AccountSectionCard
-                tokens={tokens}
-                title="Действия"
-                description="Доступны только операции, разрешённые сервером."
-              >
-                <View style={styles.actions}>
-                  {getTaskActions(task.capabilities).slice(1).map((action) => (
-                    <Pressable
-                      key={action.key}
-                      testID={`native-task-action-${action.key}`}
-                      disabled={offlineMode || actionBusy}
-                      onPress={() => {
-                        setActionsOpen(false);
-                        setPendingAction(action);
-                        setActionComment('');
-                        setError('');
-                      }}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: offlineMode || actionBusy }}
-                      style={[
-                        styles.actionButton,
-                        {
-                          borderColor: action.tone === 'danger' ? tokens.error : tokens.border,
-                          backgroundColor: action.tone === 'success' ? `${tokens.success}14` : tokens.actionBg,
-                          opacity: offlineMode || actionBusy ? 0.5 : 1,
-                        },
-                      ]}
-                    >
-                      <Text style={{ color: action.tone === 'danger' ? tokens.error : tokens.textPrimary, fontWeight: '800' }}>
-                        {action.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </AccountSectionCard>
-            </AccountSubpage>) : null}
-
-            {pendingAction ? (<AccountSubpage visible title={pendingAction.label} tokens={tokens} onClose={cancelAction}>
+            {pendingAction ? (<TaskSheet title={pendingAction.label} tokens={tokens} onClose={cancelAction} busy={actionBusy}>
+              <Text style={[styles.sheetTitle, { color: tokens.textPrimary }]}>{task?.title}</Text>
+              {actionChanged && !actionBusy ? (
+                <Text accessibilityRole="alert" style={{ color: tokens.warning }}>Задача изменилась. Закройте панель и проверьте актуальный результат.</Text>
+              ) : offlineMode || (reviewingResult && cachedAt) ? (
+                <Text accessibilityRole="alert" style={{ color: tokens.warning }}>Для подтверждения обновите задачу при наличии сети.</Text>
+              ) : (
+                <Text style={{ color: tokens.textSecondary }}>{taskStatusLabel(task?.status)} → {taskStatusLabel(nextStatus[pendingAction.key])}</Text>
+              )}
               {error ? <Text testID="native-task-action-error" accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-              <AccountSectionCard
-                tokens={tokens}
-                title={pendingAction.label}
-                description="Подтвердите изменение состояния задачи."
-              >
-                {['submit', 'approve', 'complete'].includes(pendingAction.key) && task && openSubtasksWarning(task) ? (
-                  <Text testID="native-task-open-subtasks-warning" accessibilityRole="alert" style={[styles.error, { color: tokens.warning }]}>
-                    {openSubtasksWarning(task)}
+              {['submit', 'approve', 'complete'].includes(pendingAction.key) && warning ? (
+                  <Text testID="native-task-open-subtasks-warning" accessibilityRole="alert" style={[styles.warning, { color: tokens.warning, backgroundColor: tokens.warningSoft }]}>
+                    {warning}
                   </Text>
                 ) : null}
                 {['submit', 'approve', 'reject', 'complete'].includes(pendingAction.key) ? (
-                  <TextInput
-                    testID="native-task-action-comment"
-                    value={actionComment}
-                    editable={!actionBusy}
-                    onChangeText={setActionComment}
-                    placeholder={pendingAction.commentRequired ? 'Комментарий обязателен' : 'Комментарий (необязательно)'}
-                    placeholderTextColor={tokens.textTertiary}
-                    accessibilityLabel="Комментарий к действию"
-                    multiline
-                    style={[styles.textArea, { color: tokens.textPrimary, borderColor: tokens.border }]}
-                  />
+                  <View style={{ gap: 6 }}>
+                    <Text style={[styles.fieldLabel, { color: tokens.textSecondary }]}>
+                      {pendingAction.commentRequired ? 'Что нужно исправить · обязательно' : 'Комментарий · необязательно'}
+                    </Text>
+                    <TextInput
+                      testID="native-task-action-comment"
+                      value={actionComment}
+                      editable={!actionBusy}
+                      onChangeText={setActionComment}
+                      placeholder={pendingAction.commentRequired ? 'Опишите, что нужно исправить' : 'Добавить комментарий'}
+                      placeholderTextColor={tokens.textTertiary}
+                      accessibilityLabel={pendingAction.commentRequired ? 'Причина возврата, обязательное поле' : 'Комментарий к действию'}
+                      multiline
+                      style={[styles.textArea, { color: tokens.textPrimary, borderColor: tokens.border }]}
+                    />
+                  </View>
                 ) : null}
                 {pendingAction.key === 'submit' ? (
                   <View style={styles.reportFileBlock}>
@@ -1525,12 +1578,12 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                       accessibilityState={{ busy: fileBusy, disabled: actionBusy || fileBusy || offlineMode }}
                       style={[styles.uploadButton, { borderColor: tokens.primary }]}
                     >
-                      <MaterialCommunityIcons name="file-upload-outline" size={20} color={tokens.primary} />
-                      <Text style={{ color: tokens.primary, fontWeight: '800' }}>{actionFile ? 'Заменить файл отчёта' : 'Добавить файл отчёта'}</Text>
+                      <MaterialCommunityIcons name="file-upload-outline" size={20} color={tokens.accentText} />
+                      <Text style={{ color: tokens.accentText, fontWeight: '800', flexShrink: 1 }}>{actionFile ? 'Заменить файл отчёта' : 'Добавить файл отчёта'}</Text>
                     </Pressable>
                     {actionFile ? (
                       <View style={styles.selectedFileRow}>
-                        <Text numberOfLines={2} style={[styles.fileName, { color: tokens.textPrimary }]}>{actionFile.name} · {taskFileSize(actionFile.size)}</Text>
+                        <Text numberOfLines={2} style={[styles.fileName, styles.flex, { color: tokens.textPrimary }]}>{actionFile.name} · {taskFileSize(actionFile.size)}</Text>
                         <Pressable onPress={() => setActionFile(null)} disabled={actionBusy} accessibilityRole="button" accessibilityLabel="Убрать файл отчёта" style={styles.inlineIconButton}>
                           <MaterialCommunityIcons name="close" size={20} color={tokens.error} />
                         </Pressable>
@@ -1538,31 +1591,46 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                     ) : null}
                   </View>
                 ) : null}
-                <View style={styles.confirmActions}>
+                <View style={styles.sheetButtons}>
                   <Pressable
                     onPress={cancelAction}
                     disabled={actionBusy}
                     accessibilityRole="button"
-                    style={[styles.confirmButton, { borderColor: tokens.border, opacity: actionBusy ? 0.6 : 1 }]}
+                    style={[styles.actionButton, { backgroundColor: tokens.panelInset, opacity: actionBusy ? 0.6 : 1 }]}
                   >
                     <Text style={{ color: tokens.textPrimary, fontWeight: '800' }}>Отмена</Text>
                   </Pressable>
                   <Pressable
                     testID="native-task-action-confirm"
                     onPress={() => { void executeAction(); }}
-                    disabled={actionBusy}
+                    disabled={confirmDisabled}
                     accessibilityRole="button"
-                    accessibilityState={{ busy: actionBusy, disabled: actionBusy }}
-                    style={[styles.confirmButton, { backgroundColor: tokens.primary, opacity: actionBusy ? 0.6 : 1 }]}
+                    accessibilityState={{ busy: actionBusy, disabled: confirmDisabled }}
+                    style={[styles.actionButton, { backgroundColor: tokens.primary, opacity: confirmDisabled ? 0.6 : 1 }]}
                   >
                     {actionBusy ? <ActivityIndicator size="small" color="#fff" /> : null}
-                    <Text style={styles.confirmLabel}>Подтвердить</Text>
+                    <Text style={styles.confirmLabel}>{pendingAction.key === 'approve' ? 'Принять и завершить' : pendingAction.label}</Text>
                   </Pressable>
                 </View>
-              </AccountSectionCard>
-            </AccountSubpage>) : null}
+            </TaskSheet>) : null}
 
-      </KeyboardAvoidingView>
+      {actOpen && actTarget ? (
+        <NativeDatabaseActUploadModal key={`${actTarget.reminderId}:${actTarget.databaseId}`} visible
+          target={actTarget} databaseId={actTarget.databaseId} offline={offlineMode} tokens={tokens}
+          onClose={() => setActOpen(false)}
+          onCommitted={(notice, result, name) => {
+            const linked = result.reminder_id === actTarget.reminderId && result.reminder_task_id === taskId
+              && ['matched_partial', 'completed'].includes(result.reminder_status || '');
+            if (linked) {
+              setSignedActs(previous => [...previous, { docNo: result.doc_no, name, invNo: result.linked_inv_nos[0] }]);
+              setDetailTab('files');
+              setFileQuery('');
+              setActOpen(false);
+            }
+            setMessage(notice);
+            void loadTask('refresh');
+          }} />
+      ) : null}
     </AccountScreenScaffold>
   );
 }
@@ -1596,7 +1664,7 @@ function TaskTitle({ title, tokens }: { title: string; tokens: FluentTokens }) {
           onPress={() => setExpanded((value) => !value)}
           style={styles.titleToggle}
         >
-          <Text style={[styles.titleToggleText, { color: tokens.scheme === 'dark' ? tokens.primaryLight : tokens.primary }]}>
+          <Text style={[styles.titleToggleText, { color: tokens.accentText }]}>
             {expanded ? 'Свернуть название' : 'Показать название целиком'}
           </Text>
         </Pressable>
@@ -1668,7 +1736,6 @@ function TaskEditChoiceGroup({
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  headerActions: { flexDirection: 'row', alignItems: 'center' },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   content: { gap: 14 },
   emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
@@ -1676,11 +1743,15 @@ const styles = StyleSheet.create({
   message: { fontSize: 13, fontWeight: '700' },
   offlineText: { fontSize: 13, fontWeight: '700' },
   retryButton: { minHeight: 44, minWidth: 120, borderWidth: 1, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  hero: { gap: 8 },
-  title: { fontSize: 20, lineHeight: TITLE_LINE_HEIGHT, fontWeight: '800' },
+  hero: { gap: 11, padding: 16, borderRadius: 21, elevation: 2, shadowColor: '#102744' },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  metaText: { flex: 1, fontWeight: '700', fontSize: 14 },
+  warning: { fontSize: 14, lineHeight: 20, padding: 12, borderRadius: 12 },
+  sheetTitle: { fontSize: 17, lineHeight: 23, fontWeight: '700' },
+  title: { fontFamily: 'Manrope', fontSize: 20, lineHeight: TITLE_LINE_HEIGHT, fontWeight: '800' },
   titleToggle: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
   titleToggleText: { fontSize: 13, fontWeight: '700' },
-  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
   badge: { minHeight: 30, borderRadius: 15, borderWidth: 1, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
   presence: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
   description: { fontSize: 15, lineHeight: 22 },
@@ -1711,18 +1782,17 @@ const styles = StyleSheet.create({
   uploadButton: { minHeight: 44, marginTop: 10, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   reportFileBlock: { marginTop: 2 },
   selectedFileRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  actions: { gap: 10 },
-  tabBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  tab: { flexGrow: 1, maxWidth: '100%', minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center' },
-  tabLabel: { fontSize: 14, fontWeight: '800', textAlign: 'center' },
-  actionButton: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  actions: { gap: 8, padding: 10, borderRadius: 16 },
+  sheetButtons: { gap: 8, marginTop: 4, flexDirection: 'column-reverse' },
+  tabBar: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 17, padding: 3, marginBottom: 12 },
+  tab: { flexGrow: 1, maxWidth: '100%', minHeight: 44, borderRadius: 14, paddingHorizontal: 5, alignItems: 'center', justifyContent: 'center' },
+  tabLabel: { fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  actionButton: { minHeight: 48, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 10, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center' },
   textArea: { minHeight: 88, maxHeight: 160, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15, textAlignVertical: 'top' },
   confirmActions: { flexDirection: 'row', gap: 12, marginTop: 12 },
   confirmButton: { flex: 1, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
-  confirmLabel: { color: '#fff', fontWeight: '800', fontSize: 14 },
-  deleteConfirm: { gap: 12 },
-  discussionButton: { minHeight: 48, borderRadius: 12, paddingHorizontal: 14, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
-  comment: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 12 },
+  confirmLabel: { color: '#fff', fontWeight: '800', fontSize: 14, textAlign: 'center', flexShrink: 1 },
+  comment: { maxWidth: '92%', borderRadius: 17, paddingVertical: 9, paddingHorizontal: 13 },
   commentAuthor: { fontSize: 13, fontWeight: '800' },
   commentDate: { marginTop: 2, fontSize: 12 },
   commentBody: { marginTop: 6, fontSize: 14, lineHeight: 20 },

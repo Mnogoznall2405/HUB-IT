@@ -93,7 +93,7 @@ export function useThreadScrollAnchor({
   markRead: (latest?: ChatMessage | null) => void;
   search: ThreadSearch;
 }) {
-  const { setSearching, setSearchOpen, setSearchResults, setSearchCompleted } = search;
+  const { setSearching, closeSearch, setResultIndex, searchRequestRef } = search;
 
   // F-JUMPBACK: id of the message nearest the visible top edge (inverted
   // list → the largest viewable index). Used as the "where I was" anchor when
@@ -131,7 +131,9 @@ export function useThreadScrollAnchor({
     return () => clearTimeout(timer);
   }, [focusAnchorId, loading, messages]);
 
-  const focusSearchResult = useCallback(async (message: ChatMessage) => {
+  const focusSearchResult = useCallback(async (message: ChatMessage, index?: number) => {
+    const request = searchRequestRef.current;
+    const finishFocus = () => index == null ? closeSearch() : setResultIndex(index);
     if (offlineMode && (
       messages.some((item) => item.id === message.id)
       || accumulatedMessagesRef.current.some((item) => item.id === message.id)
@@ -145,9 +147,7 @@ export function useThreadScrollAnchor({
         ));
       }
       setFocusAnchorId(message.id);
-      setSearchOpen(false);
-      setSearchResults([]);
-      setSearchCompleted(false);
+      finishFocus();
       return;
     }
     if (offlineMode) {
@@ -161,7 +161,8 @@ export function useThreadScrollAnchor({
     setLoadingOlder(false);
     const isCurrentHistory = () => mountedRef.current
       && generation === loadGenerationRef.current
-      && navigation === historyNavigationRef.current;
+      && navigation === historyNavigationRef.current
+      && (index == null || request === searchRequestRef.current);
     setSearching(true);
     try {
       const page = await chatApi.getThreadBootstrap(conversationId, {
@@ -198,9 +199,7 @@ export function useThreadScrollAnchor({
       setFocusAnchorId(page.initial_anchor_message_id || message.id);
       nearBottomRef.current = !page.has_newer;
       setShowJumpToBottom(page.has_newer);
-      setSearchOpen(false);
-      setSearchResults([]);
-      setSearchCompleted(false);
+      finishFocus();
     } catch (cause) {
       if (isCurrentHistory()) {
         showNativeToast('Не удалось перейти к сообщению', formatApiError(cause, 'Повторите попытку'));
@@ -208,9 +207,9 @@ export function useThreadScrollAnchor({
     } finally {
       // T14: a racing loadInitial/jump invalidates isCurrentHistory() — the
       // spinner still must be released, only unmount may skip it.
-      if (mountedRef.current) setSearching(false);
+      if (mountedRef.current && request === searchRequestRef.current) setSearching(false);
     }
-  }, [conversationId, messages, offlineMode, userId]);
+  }, [closeSearch, conversationId, messages, offlineMode, searchRequestRef, setResultIndex, userId]);
 
   const focusMessageById = useCallback(async (targetMessageId: string) => {
     const normalizedId = String(targetMessageId || '').trim();

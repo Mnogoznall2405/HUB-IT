@@ -1,15 +1,16 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import type { ChatMessage } from '../../api/types';
 import {
   isUsableChatMenuAnchor,
-  placeMessageActionMenu,
   type ChatMenuAnchor,
 } from '../../chat/chatMessageMenuLayout';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
+import { ChatMessageExcerpt } from './ChatMessageExcerpt';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 
 export const MESSAGE_MENU_REACTIONS = ['❤️', '👍', '🗿', '🔥', '👎', '🥰', '👏', '😁'] as const;
@@ -68,12 +69,12 @@ export function MessageActionsSheet({
 }: Props) {
   const { styles, chatTokens } = useChatStyles(createStyles);
   useUiOpenTiming('message-actions', Boolean(message));
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const { height: windowHeight } = useWindowDimensions();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const reduceMotion = useReducedMotion();
   const opacity = useRef(new Animated.Value(1)).current;
-  const overlayRef = useRef<View>(null);
-  const [viewport, setViewport] = useState({ x: 0, y: 0, width: windowWidth, height: windowHeight });
+  const keyboard = useKeyboardState();
+  const [viewportHeight, setViewportHeight] = useState(windowHeight);
   useEffect(() => {
     if (!message || reduceMotion) { opacity.setValue(1); return; }
     opacity.setValue(0);
@@ -81,7 +82,8 @@ export function MessageActionsSheet({
     animation.start();
     return () => animation.stop();
   }, [message?.id, opacity, reduceMotion]);
-  const [menuSize, setMenuSize] = useState({ width: Math.min(320, windowWidth - 24), height: 360 });
+  const [more, setMore] = useState(false);
+  const scroll = useRef<ScrollView>(null);
   const [reactionsExpanded, setReactionsExpanded] = useState(false);
   const visibleReactions = reactionsExpanded
     ? ALL_MESSAGE_MENU_REACTIONS
@@ -89,6 +91,7 @@ export function MessageActionsSheet({
 
   useEffect(() => {
     setReactionsExpanded(false);
+    setMore(false);
   }, [message?.id]);
 
   const isAvailable = Boolean(message && !message.is_deleted && !message.local_status);
@@ -100,19 +103,19 @@ export function MessageActionsSheet({
   );
   const canDelete = Boolean(isAvailable && isOwn && message?.kind !== 'system');
   const canReply = Boolean(isAvailable && message?.kind !== 'system');
-  const padding = Math.max(12, insets?.top || 0, insets?.bottom || 0);
-  const availableHeight = Math.max(48, viewport.height - padding * 2);
-  const menuWidth = Math.min(320, Math.max(48, viewport.width - padding * 2));
-  const position = placeMessageActionMenu({
-    anchor: anchor ? { ...anchor, x: anchor.x - viewport.x, y: anchor.y - viewport.y } : null,
-    viewport,
-    menu: { width: menuWidth, height: Math.min(menuSize.height, availableHeight) },
-    align: isOwn ? 'end' : 'start',
-    padding,
-  });
+  const padding = 12;
+  const keyboardInset = keyboard.isVisible ? keyboard.height : 0;
+  const bottom = Math.max(padding, insets?.bottom || 0, keyboardInset || 0);
+  const availableHeight = Math.max(48, viewportHeight - padding - bottom);
+  const hasMore = isAvailable && Boolean(onCopyLink || onPin || (isOwn ? onReads : onReport));
+  const toggleMore = () => {
+    setMore((value) => !value);
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  };
 
   const close = () => {
     setReactionsExpanded(false);
+    setMore(false);
     onClose();
   };
 
@@ -125,150 +128,152 @@ export function MessageActionsSheet({
   if (!message) return null;
 
   return (
-    <View testID="chat-message-actions-viewport" ref={overlayRef} style={styles.overlay} accessibilityViewIsModal onLayout={(event) => {
-      const { width, height } = event.nativeEvent.layout;
-      setViewport((current) => ({ ...current, width, height }));
-      overlayRef.current?.measureInWindow((x, y) => setViewport((current) => ({ ...current, x, y })));
-    }}>
-      <Pressable
-        style={StyleSheet.absoluteFill}
-        onPress={close}
-        accessibilityRole="button"
-        accessibilityLabel="Закрыть действия с сообщением"
-      />
-      {renderBubble && anchor && isUsableChatMenuAnchor(anchor) && message ? (
-        <Animated.View
-          testID="chat-message-actions-lifted-bubble"
-          pointerEvents="none"
-          style={[styles.liftedBubble, {
-            top: Math.max(0, anchor.y - viewport.y),
-            left: Math.max(0, anchor.x - viewport.x),
-            width: Math.max(1, anchor.width),
-            opacity,
-            transform: [{ scale: opacity.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1.03] }) }],
-          }]}
-        >
-          {renderBubble(message)}
-        </Animated.View>
-      ) : null}
+    <View
+      testID="chat-message-actions-viewport"
+      style={styles.overlay}
+      accessibilityViewIsModal
+      onAccessibilityEscape={close}
+      onLayout={({ nativeEvent }) => setViewportHeight(nativeEvent.layout.height)}
+    >
       <Animated.View
         testID="chat-message-actions-card"
-        style={[styles.card, { top: position.top, left: position.left, width: menuWidth, maxHeight: availableHeight, opacity, transform: [{ scale: opacity.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) }] }]}
-        onLayout={(event) => {
-          const height = event.nativeEvent.layout.height;
-          if (Math.abs(height - menuSize.height) > 4) {
-            setMenuSize((current) => ({ ...current, height }));
-          }
-        }}
+        style={[styles.stack, { top: padding, maxHeight: availableHeight, opacity }]}
       >
-        <ScrollView keyboardShouldPersistTaps="handled" style={{ flexShrink: 1 }}>
-        <Text style={styles.title}>Действия с сообщением</Text>
-        {isAvailable ? (
-          <View
-            style={[styles.reactionRow, reactionsExpanded && styles.reactionRowExpanded]}
-            accessibilityRole="toolbar"
-            accessibilityLabel="Реакции на сообщение"
-          >
-            {visibleReactions.map((emoji) => {
-              const selected = Boolean(message?.reactions?.some(
-                (reaction) => reaction.emoji === emoji && reaction.reacted_by_me,
-              ));
-              return (
-                <Pressable
-                  key={emoji}
-                  onPress={() => run((target) => onReaction(target, emoji))}
-                  style={({ pressed }) => [
-                    styles.reactionButton,
-                    reactionsExpanded && styles.reactionButtonExpanded,
-                    selected && styles.reactionButtonSelected,
-                    pressed && styles.pressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${selected ? 'Убрать' : 'Добавить'} реакцию ${emoji}`}
-                  accessibilityState={{ selected }}
-                >
-                  <Text style={styles.reactionEmoji}>{emoji}</Text>
-                </Pressable>
-              );
-            })}
-            <Pressable
-              onPress={() => setReactionsExpanded((current) => !current)}
-              style={({ pressed }) => [
-                styles.reactionExpandButton,
-                reactionsExpanded && styles.reactionExpandButtonExpanded,
-                pressed && styles.pressed,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={reactionsExpanded ? 'Свернуть реакции' : 'Ещё реакции'}
-              accessibilityState={{ expanded: reactionsExpanded }}
-            >
-              <MaterialCommunityIcons
-                name={reactionsExpanded ? 'chevron-up' : 'chevron-down'}
-                size={22}
-                color={chatTokens.textPrimary}
-              />
-            </Pressable>
-          </View>
-        ) : null}
-        <View style={styles.cardScroll}>
-          {message.local_status && message.local_status !== 'sending' && onRetry ? (
-            <ActionButton label="Повторить" icon="refresh" onPress={() => run(onRetry)} />
-          ) : null}
-          {message.local_status && message.local_status !== 'sending' && onDiscardPending ? (
-            <ActionButton
-              label={onRetry ? 'Удалить' : 'Убрать из очереди'}
-              icon="delete-outline"
-              danger
-              onPress={() => run(onDiscardPending)}
-            />
-          ) : null}
-          {canReply ? (
-            <ActionButton label="Ответить" icon="reply-outline" onPress={() => run(onReply)} />
-          ) : null}
-          {isAvailable && onSelect ? (
-            <ActionButton label="Выбрать" icon="check-circle-outline" onPress={() => run(onSelect)} />
-          ) : null}
-          {isAvailable && message?.body_text && onCopyText ? (
-            <ActionButton label="Копировать текст" icon="content-copy" onPress={() => run(onCopyText)} />
-          ) : null}
-          {isAvailable && onCopyLink ? (
-            <ActionButton label="Копировать ссылку" icon="link-variant" onPress={() => run(onCopyLink)} />
-          ) : null}
-          {canEdit ? (
-            <ActionButton label="Редактировать" icon="pencil-outline" onPress={() => run(onEdit)} />
-          ) : null}
+        <ScrollView
+          ref={scroll}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={[styles.content, { alignItems: isOwn ? 'flex-end' : 'flex-start' }]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={close}
+            accessibilityRole="button"
+            accessibilityLabel="Закрыть действия с сообщением"
+          />
           {isAvailable ? (
-            <ActionButton label="Переслать" icon="share-outline" onPress={() => run(onForward)} />
+            <View
+              style={styles.reactionRow}
+              accessibilityRole="toolbar"
+              accessibilityLabel="Реакции на сообщение"
+            >
+              {visibleReactions.map((emoji) => {
+                const selected = Boolean(message?.reactions?.some(
+                  (reaction) => reaction.emoji === emoji && reaction.reacted_by_me,
+                ));
+                return (
+                  <Pressable
+                    key={emoji}
+                    onPress={() => run((target) => onReaction(target, emoji))}
+                    style={({ pressed }) => [
+                      styles.reactionButton,
+                      selected && styles.reactionButtonSelected,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${selected ? 'Убрать' : 'Добавить'} реакцию ${emoji}`}
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={styles.reactionEmoji}>{emoji}</Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                onPress={() => setReactionsExpanded((current) => !current)}
+                style={({ pressed }) => [
+                  styles.reactionExpandButton,
+                  pressed && styles.pressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={reactionsExpanded ? 'Свернуть реакции' : 'Ещё реакции'}
+                accessibilityState={{ expanded: reactionsExpanded }}
+              >
+                <MaterialCommunityIcons
+                  name={reactionsExpanded ? 'chevron-up' : 'chevron-down'}
+                  size={22}
+                  color={chatTokens.textPrimary}
+                />
+              </Pressable>
+            </View>
           ) : null}
-          {isAvailable && onPin ? (
-            <ActionButton
-              label={pinnedMessageId === message?.id ? 'Открепить сообщение' : 'Закрепить сообщение'}
-              icon="pin-outline"
-              onPress={() => run(onPin)}
-            />
-          ) : null}
-          {isAvailable && isOwn && onReads ? (
-            <ActionButton label="Кто прочитал" icon="check-all" onPress={() => run(onReads)} />
-          ) : null}
-          {isAvailable && message?.kind === 'task_share' && message.task_preview?.id && onOpenTask ? (
-            <ActionButton label="Открыть задачу" icon="clipboard-check-outline" onPress={() => run(onOpenTask)} />
-          ) : null}
-          {isAvailable && !isOwn && onReport ? (
-            <ActionButton label="Подготовить жалобу" icon="flag-outline" onPress={() => run(onReport)} />
-          ) : null}
-          {canDelete ? (
-            <ActionButton
-              label="Удалить"
-              icon="delete-outline"
-              danger
-              onPress={() => run(onDelete)}
-            />
-          ) : null}
-          {!isAvailable && !message.local_status ? (
-            <Text style={styles.unavailable}>Для этого сообщения действия недоступны</Text>
-          ) : null}
-          <ActionButton label="Отмена" onPress={close} />
-        </View>
+          <View
+            testID="chat-message-actions-lifted-bubble"
+            style={styles.preview}
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
+            {renderBubble && anchor && isUsableChatMenuAnchor(anchor) && anchor.height <= availableHeight * 0.4 ? (
+              renderBubble(message)
+            ) : (
+              <View style={[styles.excerpt, isOwn && styles.excerptOwn]}>
+                <ChatMessageExcerpt message={message} own={isOwn} />
+              </View>
+            )}
+          </View>
+          <View style={styles.card}>
+            {more && hasMore ? (
+              <>
+                {onCopyLink ? <ActionButton label="Копировать ссылку" icon="link-variant" onPress={() => run(onCopyLink)} /> : null}
+                {onPin ? (
+                  <ActionButton
+                    label={pinnedMessageId === message.id ? 'Открепить' : 'Закрепить'}
+                    icon={pinnedMessageId === message.id ? 'pin-off-outline' : 'pin-outline'}
+                    onPress={() => run(onPin)}
+                  />
+                ) : null}
+                {isOwn && onReads ? <ActionButton label="Кто прочитал" icon="check-all" onPress={() => run(onReads)} /> : null}
+                {!isOwn && onReport ? <ActionButton label="Подготовить жалобу" icon="flag-outline" onPress={() => run(onReport)} /> : null}
+                <View style={styles.divider} />
+                <ActionButton label="Назад" icon="chevron-left" onPress={toggleMore} />
+              </>
+            ) : (
+              <>
+                {message.local_status && message.local_status !== 'sending' && onRetry ? (
+                  <ActionButton label="Повторить" icon="refresh" onPress={() => run(onRetry)} />
+                ) : null}
+                {message.local_status && message.local_status !== 'sending' && onDiscardPending ? (
+                  <ActionButton
+                    label={onRetry ? 'Удалить' : 'Убрать из очереди'}
+                    icon="delete-outline"
+                    danger
+                    onPress={() => run(onDiscardPending)}
+                  />
+                ) : null}
+                {canReply ? (
+                  <ActionButton label="Ответить" icon="reply-outline" onPress={() => run(onReply)} />
+                ) : null}
+                {canEdit ? (
+                  <ActionButton label="Изменить" icon="pencil-outline" onPress={() => run(onEdit)} />
+                ) : null}
+                {isAvailable && message.body_text && onCopyText ? (
+                  <ActionButton label="Копировать" icon="content-copy" onPress={() => run(onCopyText)} />
+                ) : null}
+                {isAvailable ? (
+                  <ActionButton label="Переслать" icon="share-outline" onPress={() => run(onForward)} />
+                ) : null}
+                {isAvailable && onSelect ? (
+                  <ActionButton label="Выбрать" icon="check-circle-outline" onPress={() => run(onSelect)} />
+                ) : null}
+                {isAvailable && message?.kind === 'task_share' && message.task_preview?.id && onOpenTask ? (
+                  <ActionButton label="Открыть задачу" icon="clipboard-check-outline" onPress={() => run(onOpenTask)} />
+                ) : null}
+                {hasMore ? <ActionButton label="Ещё" icon="dots-horizontal" onPress={toggleMore} /> : null}
+                {canDelete ? <View style={styles.divider} /> : null}
+                {canDelete ? (
+                  <ActionButton
+                    label="Удалить"
+                    icon="delete-outline"
+                    danger
+                    onPress={() => run(onDelete)}
+                  />
+                ) : null}
+                {!isAvailable && !message.local_status ? (
+                  <Text style={styles.unavailable}>Для этого сообщения действия недоступны</Text>
+                ) : null}
+                {!isAvailable ? <ActionButton label="Отмена" onPress={close} /> : null}
+              </>
+            )}
+          </View>
         </ScrollView>
       </Animated.View>
     </View>
@@ -317,59 +322,32 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     elevation: 40,
     backgroundColor: 'rgba(0,0,0,0.42)',
   },
-  liftedBubble: {
-    position: 'absolute',
-    zIndex: 41,
-    elevation: 41,
-    shadowColor: '#000',
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-  },
+  stack: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 6 },
+  preview: { width: '100%' },
+  excerpt: { alignSelf: 'flex-start', maxWidth: '92%', borderRadius: 16, backgroundColor: chatTokens.bubbleOtherBg },
+  excerptOwn: { alignSelf: 'flex-end', backgroundColor: chatTokens.bubbleOwnBg },
   card: {
-    position: 'absolute',
-    zIndex: 42,
-    elevation: 42,
-    maxHeight: '78%',
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingTop: 14,
-    paddingBottom: 12,
+    width: 248,
+    maxWidth: '100%',
+    borderRadius: 18,
+    paddingVertical: 5,
     backgroundColor: chatTokens.panelBg,
+    elevation: 6,
   },
-  cardScroll: {},
-  title: {
-    marginHorizontal: 8,
-    marginBottom: 10,
-    color: chatTokens.textPrimary,
-    fontSize: 17,
-    fontWeight: '700',
-  },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: chatTokens.borderSoft, marginVertical: 4 },
   reactionRow: {
+    maxWidth: '100%',
+    width: 298,
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 4,
-    marginBottom: 10,
-  },
-  reactionRowExpanded: {
     flexWrap: 'wrap',
-    justifyContent: 'center',
+    justifyContent: 'space-evenly',
+    padding: 5,
+    borderRadius: 28,
+    backgroundColor: chatTokens.panelBg,
+    elevation: 5,
   },
-  reactionButton: {
-    flex: 1,
-    minWidth: 44,
-    minHeight: 48,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: chatTokens.sidebarSearchBg,
-  },
-  reactionButtonExpanded: {
-    flex: 0,
-    width: 44,
-    height: 44,
-    minHeight: 44,
-  },
+  reactionButton: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
   reactionButtonSelected: {
     borderWidth: 2,
     borderColor: chatTokens.composerActionBg,
@@ -377,25 +355,19 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   },
   reactionEmoji: { fontSize: 24 },
   reactionExpandButton: {
-    width: 44,
-    height: 48,
-    minWidth: 44,
-    minHeight: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor: chatTokens.sidebarSearchBg,
+    minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+    borderRadius: 22, backgroundColor: chatTokens.sidebarSearchBg,
   },
-  reactionExpandButtonExpanded: { height: 44 },
   actionButton: {
-    minHeight: 48,
+    minHeight: 46,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 12,
+    gap: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
     borderRadius: 12,
   },
-  actionText: { color: chatTokens.textPrimary, fontSize: 16, fontWeight: '600' },
+  actionText: { flexShrink: 1, color: chatTokens.textPrimary, fontSize: 16, fontWeight: '500' },
   danger: { color: chatTokens.dangerText },
   unavailable: {
     paddingHorizontal: 12,

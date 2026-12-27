@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type { ComponentProps, ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { FluentTokens } from '../theme/fluentTokens';
+import { identityColor, type FluentTokens } from '../theme/workspaceTokens';
 import { AddressBookHighlight } from './AddressBookHighlight';
 import {
   buildEmployeeSubtitle,
@@ -15,7 +15,7 @@ import {
 function absenceTint(kind: string | null | undefined, tokens: FluentTokens) {
   const value = String(kind || '').toLowerCase();
   if (value === 'sick') return { bg: 'rgba(197, 15, 31, 0.12)', color: tokens.error };
-  if (value === 'trip') return { bg: tokens.accentSoft, color: tokens.primary };
+  if (value === 'trip') return { bg: tokens.accentSoft, color: tokens.accentText };
   if (value === 'vacation') return { bg: 'rgba(142, 86, 46, 0.14)', color: tokens.warning };
   return { bg: tokens.panelMuted, color: tokens.textSecondary };
 }
@@ -58,10 +58,10 @@ export function AddressBookEntryRow({
       testID={`address-book-entry-row-${entryKey}`}
       accessibilityRole="button"
       accessibilityLabel={item.full_name || 'Сотрудник'}
-      style={[styles.row, { borderBottomColor: tokens.borderSoft }]}
+      style={({ pressed }) => [styles.row, { backgroundColor: pressed ? tokens.selected : tokens.panelSolid }]}
     >
-      <View style={[styles.avatar, { backgroundColor: tokens.accentSoft }]}>
-        <Text style={[styles.avatarText, { color: tokens.primary }]}>{getInitials(item.full_name)}</Text>
+      <View style={[styles.avatar, { backgroundColor: identityColor(item.full_name || '') }]}>
+        <Text style={[styles.avatarText, { color: tokens.onPrimary }]}>{getInitials(item.full_name)}</Text>
       </View>
       <View style={styles.body}>
         <View style={styles.nameRow}>
@@ -84,13 +84,13 @@ export function AddressBookEntryRow({
           <AddressBookHighlight
             value={subtitle}
             query={query}
-            numberOfLines={1}
+            numberOfLines={2}
             style={[styles.subtitle, { color: tokens.textSecondary }]}
           />
         ) : null}
         {absenceLabel ? (
           <View style={[styles.chip, { backgroundColor: absenceTint(item.absence?.kind, tokens).bg }]}>
-            <Text numberOfLines={1} style={[styles.chipText, { color: absenceTint(item.absence?.kind, tokens).color }]}>
+            <Text numberOfLines={2} style={[styles.chipText, { color: absenceTint(item.absence?.kind, tokens).color }]}>
               {absenceLabel}
             </Text>
           </View>
@@ -159,14 +159,13 @@ function IconAction({
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
-      hitSlop={4}
       style={[styles.iconButton, disabled ? styles.iconDisabled : null]}
     >
       {children || (
         <MaterialCommunityIcons
           name={icon || 'circle-outline'}
           size={20}
-          color={disabled ? tokens.textDisabled : tokens.primary}
+          color={disabled ? tokens.textDisabled : tokens.accentText}
         />
       )}
     </Pressable>
@@ -179,23 +178,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 2,
-    borderBottomWidth: 1,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 13,
+    marginBottom: 3,
   },
   avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: { fontWeight: '800', fontSize: 13 },
   body: { flex: 1, minWidth: 0 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  name: { fontWeight: '800', fontSize: 15 },
-  subtitle: { marginTop: 2, fontSize: 12 },
-  phone: { marginTop: 2, fontSize: 12 },
+  name: { fontFamily: 'Manrope', fontWeight: '800', fontSize: 15, lineHeight: 21 },
+  subtitle: { marginTop: 2, fontSize: 13 },
+  phone: { marginTop: 4, fontSize: 13, fontVariant: ['tabular-nums'] },
   chip: {
     alignSelf: 'flex-start',
     marginTop: 4,
@@ -205,10 +205,10 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
   },
   chipText: { fontSize: 11, fontWeight: '800' },
-  actions: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  actions: { alignItems: 'center', flexShrink: 0 },
   iconButton: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },

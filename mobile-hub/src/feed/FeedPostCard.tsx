@@ -2,7 +2,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import type { ComponentProps } from 'react';
 import { memo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { FluentTokens } from '../theme/fluentTokens';
+import { heading, identityColor, raised, type FluentTokens } from '../theme/workspaceTokens';
 import { buildFeedAttachmentUrl } from '../api/feedApi';
 import { AuthenticatedImage } from './AuthenticatedImage';
 import { FeedMarkdownText } from './FeedMarkdownText';
@@ -84,8 +84,8 @@ export const FeedPostCard = memo(function FeedPostCard({
   const content = (
     <>
       <View style={styles.header}>
-        <View style={[styles.avatar, { backgroundColor: tokens.accentSoft }]}>
-          <Text style={[styles.avatarText, { color: tokens.primary }]}>{getFeedInitials(authorName)}</Text>
+        <View style={[styles.avatar, { backgroundColor: identityColor(authorName) }]}>
+          <Text style={[styles.avatarText, { color: '#fff' }]}>{getFeedInitials(authorName)}</Text>
         </View>
         <View style={styles.headerText}>
           <Text numberOfLines={1} style={[styles.author, { color: tokens.textPrimary }]}>{authorName}</Text>
@@ -132,7 +132,7 @@ export const FeedPostCard = memo(function FeedPostCard({
               onPress={() => setExpanded((value) => !value)}
               style={styles.expandToggle}
             >
-              <Text style={[styles.expandLabel, { color: tokens.primary }]}>{expanded ? 'Свернуть' : 'Ещё'}</Text>
+              <Text style={[styles.expandLabel, { color: tokens.accentText }]}>{expanded ? 'Свернуть' : 'Ещё'}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -327,8 +327,7 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   card: {
-    borderWidth: 1,
-    borderRadius: 16,
+    ...raised,
     padding: 14,
     gap: 8,
   },
@@ -345,7 +344,7 @@ const styles = StyleSheet.create({
   author: { fontWeight: '600', fontSize: 14 },
   meta: { marginTop: 2, fontSize: 12 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  title: { flex: 1, minWidth: 0, fontSize: 17, fontWeight: '700', lineHeight: 22 },
+  title: { ...heading, flex: 1, minWidth: 0, fontSize: 19, lineHeight: 26 },
   unreadDot: { width: 8, height: 8, borderRadius: 4, marginTop: 7 },
   priorityMark: { fontSize: 12, fontWeight: '600', marginTop: -4 },
   body: { fontSize: 14, lineHeight: 20 },
