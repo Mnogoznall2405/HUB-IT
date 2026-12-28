@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { TaskCheck } from '../../../brand/FlowMotion';
 import {
   Accordion,
   AccordionDetails,
@@ -123,6 +124,8 @@ export function TaskMobileChecklistScreen({
               }}
             >
               <Checkbox
+                icon={<TaskCheck checked={false} />}
+                checkedIcon={<TaskCheck />}
                 checked={Boolean(item?.done)}
                 disabled={!canUpdate}
                 onChange={(event) => onToggleItem?.(itemId, event.target.checked)}
@@ -131,7 +134,7 @@ export function TaskMobileChecklistScreen({
                   p: 1,
                   m: -1,
                   color: muted,
-                  '& .MuiSvgIcon-root': { fontSize: 28 },
+                  '& .hub-check': { width: 28, height: 28 },
                 }}
               />
               <Typography

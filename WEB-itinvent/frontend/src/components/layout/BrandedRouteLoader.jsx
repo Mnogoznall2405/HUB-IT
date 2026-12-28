@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Box, Typography } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
-import useMediaQuery from '@mui/material/useMediaQuery';
+import { HubOrbit } from '../brand/HubMotion';
 import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
 
 export default function BrandedRouteLoader({
@@ -11,7 +11,6 @@ export default function BrandedRouteLoader({
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
-  const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
 
   return (
     <Box
@@ -42,45 +41,7 @@ export default function BrandedRouteLoader({
           py: 1.5,
         }}
       >
-        <Box
-          sx={{
-            width: overlay ? 70 : 82,
-            height: overlay ? 70 : 82,
-            display: 'grid',
-            placeItems: 'center',
-            borderRadius: '999px',
-            bgcolor: '#ffffff',
-            animation: prefersReducedMotion ? 'none' : 'hubitRouteLoaderPulse 1.35s ease-in-out infinite',
-            '@keyframes hubitRouteLoaderPulse': {
-              '0%': {
-                transform: 'scale(0.98)',
-                opacity: 0.78,
-              },
-              '50%': {
-                transform: 'scale(1)',
-                opacity: 1,
-              },
-              '100%': {
-                transform: 'scale(0.98)',
-                opacity: 0.78,
-              },
-            },
-            filter: theme.palette.mode === 'dark'
-              ? 'drop-shadow(0 8px 20px rgba(0,0,0,0.24))'
-              : 'drop-shadow(0 6px 16px rgba(0,0,0,0.14))',
-          }}
-        >
-          <Box
-            component="img"
-            src="/pwa-192.png"
-            alt="HUB-IT"
-            sx={{
-              width: overlay ? 52 : 60,
-              height: overlay ? 52 : 60,
-              objectFit: 'contain',
-            }}
-          />
-        </Box>
+        <HubOrbit size={overlay ? 70 : 82} dark={theme.palette.mode === 'dark'} />
 
         <Box sx={{ textAlign: 'center' }}>
           <Typography

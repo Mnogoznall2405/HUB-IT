@@ -6,6 +6,7 @@ import {
   Snackbar,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
+import { TaskCheck } from '../components/brand/FlowMotion';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import TasksMobileNavigationContainer from '../components/hub/tasks/containers/TasksMobileNavigationContainer';
@@ -60,6 +61,8 @@ function TasksPageContent() {
           >
             <Alert
               data-testid="tasks-create-notice"
+              className="hub-task-success"
+              icon={<TaskCheck key={list.notice} />}
               severity="success"
               variant="filled"
               onClose={() => list.setNotice('')}

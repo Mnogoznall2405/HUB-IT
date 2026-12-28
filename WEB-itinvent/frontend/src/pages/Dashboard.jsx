@@ -47,6 +47,7 @@ import FeedbackDialog from '../components/feedback/FeedbackDialog';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
 import AboutHubPromoCard from '../components/about/AboutHubPromoCard';
+import { DashboardWave } from '../components/brand/HubMotion';
 import { hubDashboardAPI } from '../api/hubDashboard';
 import { chatNotificationsAPI } from '../api/chatNotifications';
 import { mailNotificationsAPI } from '../api/mailNotifications';
@@ -1417,6 +1418,7 @@ export default function Dashboard() {
           <Paper
             data-testid="dashboard-today-header"
             sx={{
+              position: 'relative',
               p: { xs: 1.1, sm: 1.3 },
               borderRadius: { xs: '16px', sm: '19px' },
               border: '1px solid',
@@ -1426,7 +1428,8 @@ export default function Dashboard() {
               boxShadow: 'none',
             }}
           >
-            <Stack spacing={0.9}>
+            <DashboardWave dark={theme.palette.mode === 'dark'} loading={loading} />
+            <Stack spacing={0.9} sx={{ position: 'relative' }}>
               <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
                 <Box sx={{ minWidth: 0 }}>
                   <Typography

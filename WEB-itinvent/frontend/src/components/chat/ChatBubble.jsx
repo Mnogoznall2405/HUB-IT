@@ -83,21 +83,12 @@ export {
   shouldSuppressNativeMessageGesture,
 } from './chatBubbleGesturePolicy';
 
+import '../brand/flowMotion.css';
+
 const joinClasses = (...values) => values.filter(Boolean).join(' ');
 const SWIPE_TRIGGER = 38;
 const LIGHT_GROUP_SENDER_COLORS = ['#d45246', '#c97a00', '#2f8b44', '#387adf', '#8b4ccf', '#0f9d8a', '#c95d9c', '#468fba'];
 const DARK_GROUP_SENDER_COLORS = ['#ff7b73', '#f6c15c', '#7de26f', '#6bb6ff', '#c59bff', '#64e1cf', '#ff99dc', '#7bd7ff'];
-
-const messageAppear = keyframes`
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-`;
 
 const messageSendFlight = keyframes`
   0% {
@@ -2330,12 +2321,13 @@ export function ChatBubble({
           ? { bgcolor: alpha(ui.accentText || theme.palette.primary.main, 0.08) }
           : undefined,
         cursor: selectionMode ? 'pointer' : 'default',
+        transformOrigin: message?.is_own ? 'right bottom' : 'left bottom',
         animation: highlighted && !prefersReducedMotion
           ? `${messageJumpArrive} 420ms cubic-bezier(0.22, 0.9, 0.3, 1)`
           : shouldAnimateBubble
             ? message?.is_own && message?.sendFlight
               ? `${messageSendFlight} 280ms cubic-bezier(0.25, 0.1, 0.25, 1)`
-              : `${messageAppear} 150ms ease-out`
+              : 'hub-message-arrival 280ms cubic-bezier(.16,.85,.25,1)'
             : 'none',
         overflowAnchor: 'none',
         transition: 'background-color 120ms ease',
