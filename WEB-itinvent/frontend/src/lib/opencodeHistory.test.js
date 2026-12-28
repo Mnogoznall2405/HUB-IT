@@ -208,6 +208,20 @@ describe('prepareSubmission', () => {
     expect(write.reply_id).toBeUndefined();
   });
 
+  it('keeps the newest context and the entire question within the re-encoded broker limit', async () => {
+    const { sync, hostJson } = createFixture({
+      turns: [turn({ prompt: 'Я'.repeat(1024), reply: 'Итог ' + 'Б'.repeat(3067) })],
+    });
+    hostJson.mockResolvedValue({ data: [] });
+    const text = 'В'.repeat(2500);
+    const result = await sync.prepareSubmission(SES_A, body({ text }));
+    expect(result.body.text).toContain('Итог');
+    expect(stripOwnContext(result.body.text)).toBe(text);
+    expect(result.body.metadata.displayText).toBe(text);
+    const encoded = JSON.stringify(result.body).replace(/[^\x20-\x7e]|\\"/g, '______');
+    expect(encoded.length).toBeLessThan(48 * 1024);
+  });
+
   it('leaves the text untouched when nothing is missing locally', async () => {
     const { sync, hostJson } = createFixture({
       turns: [turn({ input_id: 'msg_known', reply_id: 'msg_kout' })],

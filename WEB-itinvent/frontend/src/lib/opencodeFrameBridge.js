@@ -2,7 +2,9 @@
 import {
   DOCUMENT_HISTORY_LIMIT, decodePromptBody, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
 } from './opencodeMailPrompt';
-import { createOpencodeHistorySync, HistoryConflictError } from './opencodeHistory';
+import {
+  createOpencodeHistorySync, HistoryConflictError, HUB_DEFAULT_AGENT, projectSessionDefaults, PromptSizeError,
+} from './opencodeHistory';
 import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
 import { isLocalHistoryDocument } from '../api/assistantDocumentTransfer';
@@ -1065,11 +1067,13 @@ export const createOpencodeFrameBridgeController = ({
     const admissionEntry = activeRequests.get(hostMessage.requestId);
     const admissionPending = () => hostReady && !disposed && historyApi.current()
       && activeRequests.get(hostMessage.requestId) === admissionEntry;
-    const failAdmission = (kind) => {
+    const failAdmission = (kind, detail) => {
       if (!admissionPending()) return;
       activeRequests.delete(hostMessage.requestId);
       if (!disposed) {
-        if (kind === 'conflict') {
+        if (kind === 'size') {
+          sendSyntheticErrorResponse(hostMessage.requestId, 413, 'hub.bridge.prompt-too-large', detail);
+        } else if (kind === 'conflict') {
           sendSyntheticErrorResponse(
             hostMessage.requestId,
             409,
@@ -1097,7 +1101,9 @@ export const createOpencodeFrameBridgeController = ({
       try {
         prepared = await historySync.prepareSubmission(sessionId, body, admissionPending);
       } catch (error) {
-        if (error instanceof HistoryConflictError) {
+        if (error instanceof PromptSizeError) {
+          failAdmission('size', error.message);
+        } else if (error instanceof HistoryConflictError) {
           failAdmission('conflict');
         } else if (!(error instanceof Error && error.message === 'stale')) {
           failAdmission('unavailable');
@@ -1228,7 +1234,7 @@ export const createOpencodeFrameBridgeController = ({
   // a JSON projection over exact template paths: no arbitrary method, path construction
   // is the caller's bounded template literal over already validated ids, never frame
   // input. The single writable verb is the shared-transcript session adoption: exact
-  // POST /api/session with a validated {id, title} body, nothing else.
+  // POST /api/session with validated {id, title} and the fixed runtime default.
   const requestJson = async (path, project, createBody = null, byteLimit = 512 * 1024) => {
     if (disposed || !hostReady || activeRequests.size >= maxActiveRequests) return null;
     let request;
@@ -1244,7 +1250,7 @@ export const createOpencodeFrameBridgeController = ({
         version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
         method: 'POST', path,
         headers: { 'content-type': 'application/json' },
-        bodyBase64: encodeUtf8Base64(JSON.stringify({ id: createBody.id, title: createBody.title })),
+        bodyBase64: encodeUtf8Base64(JSON.stringify({ id: createBody.id, title: createBody.title, agent: HUB_DEFAULT_AGENT })),
       };
     } else {
       request = {
@@ -1640,6 +1646,10 @@ export const createOpencodeFrameBridgeController = ({
     // rewritten to the exact host access before anything reaches the wire.
     let historyPathRewrite = null;
     if (historySync && message.method === 'GET') {
+      // Existing roots created before adoption specified an agent are immutable
+      // on re-create. Show the effective default on both list and detail reads.
+      const root = /^\/api\/session(?:\/(ses_[A-Za-z0-9]{26}))?(?:\?.*)?$/.exec(message.path);
+      if (root) activeRequests.get(message.requestId).sessionRoot = root[1] ?? null;
       const page = /^\/api\/session\/(ses_[A-Za-z0-9]{26})\/message(?:\?(.*))?$/.exec(message.path);
       if (page) {
         const q = new URLSearchParams(page[2] || '');
@@ -1888,7 +1898,7 @@ export const createOpencodeFrameBridgeController = ({
     if (active.mailChunk) active.mailChunk.status = message.status;
     // Only a successful JSON page is a projection candidate; every other status
     // or content type stays the byte-exact native relay.
-    if (active.historySessionId && message.status === 200
+    if ((active.historySessionId || active.sessionRoot !== undefined) && message.status === 200
       && String(message.headers['content-type'] || '').toLowerCase().includes('json')) {
       active.historyChunks = [];
     }
@@ -1991,7 +2001,9 @@ export const createOpencodeFrameBridgeController = ({
             // none of them and never loops on the host cursor.
             native = { ...native, data: [], cursor: {} };
           }
-          projectedPage = await historySync.project(sessionId, native, active.historyBefore, active.historySeenIds ?? []);
+          projectedPage = active.sessionRoot !== undefined
+            ? projectSessionDefaults(native, active.sessionRoot)
+            : await historySync.project(sessionId, native, active.historyBefore, active.historySeenIds ?? []);
           if (!projectedPage && active.historyBefore !== undefined) {
             // A continuation that cannot be produced must end in a visible
             // error: replaying the ownership-check rows would duplicate the
@@ -2157,7 +2169,7 @@ export const createOpencodeFrameBridgeController = ({
     // A definite host rejection of an admitted prompt is a terminal pre-posting
     // failure: the reservation settles empty exactly once, never a replay.
     if (active?.admittedPrompt && active.phase === 'requested' && [
-      'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied',
+      'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied', 'body-too-large',
       'prompt-attachments-denied', 'prompt-files-denied', 'metadata-denied',
       'metadata-field-denied', 'invalid-message-id', 'delivery-denied',
       'resume-denied', 'agent-not-approved', 'model-not-approved',

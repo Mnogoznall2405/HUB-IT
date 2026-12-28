@@ -3144,6 +3144,9 @@ const createMockBroker = () => {
       const path = request.path.split('?')[0];
       if (request.method === 'GET' && path === '/api/session') {
         respondJson(controller, request, 200, { data: state.sessions.slice().reverse() });
+      } else if (request.method === 'GET' && /^\/api\/session\/ses_[A-Za-z0-9]{26}$/.test(path)) {
+        const session = state.sessions.find((item) => item.id === path.split('/')[3]);
+        respondJson(controller, request, session ? 200 : 404, { data: session });
       } else if (request.method === 'POST' && path === '/api/session') {
         const body = JSON.parse(base64ToUtf8(request.bodyBase64));
         if (!state.sessions.some((session) => session.id === body.id)) {
@@ -3345,6 +3348,30 @@ describe('hybrid shared transcript integration', () => {
     vi.useRealTimers();
   });
 
+  it('restores the effective agent of imported roots on list and reopen without changing explicit selections', async () => {
+    const server = createServerHistory();
+    server.completeTurn(HISTORY_SES, 'msg_pc', 1, 'вопрос', 'ответ');
+    const broker = createMockBroker();
+    const root = { id: HISTORY_SES, title: 'вопрос' };
+    const plan = { id: 'ses_' + 'z'.repeat(26), agent: 'plan' };
+    const child = { id: 'ses_' + 'y'.repeat(26), parentID: root.id };
+    broker.state.sessions.push(root, plan, child);
+    const web = historyHarness({ server, broker, shared: true });
+    startReadyBridge(web);
+    await stepBridge(web);
+    const read = async (path) => {
+      sendFrame(web, frameRequest(TOKEN, { path, url: `https://hub-opencode.local${path}` }));
+      await stepBridge(web);
+      return framePayload(web.frameWindow).data;
+    };
+    const effective = { ...root, agent: 'build' };
+    expect(await read('/api/session?limit=100')).toEqual([child, plan, effective]);
+    expect(await read(`/api/session/${root.id}`)).toEqual(effective);
+    expect(broker.state.creates).toHaveLength(0);
+    expect(broker.state.prompts).toHaveLength(0);
+    web.controller.dispose();
+  });
+
   it('hydrates server sessions without replaying prompts and projects merged history exactly once', async () => {
     const server = createServerHistory();
     server.completeTurn(HISTORY_SES, 'msg_pcin', 1, 'вопрос с ПК', 'ответ с ПК', 'msg_pcout');
@@ -3354,7 +3381,7 @@ describe('hybrid shared transcript integration', () => {
     await stepBridge(harness);
 
     // The server root is adopted into this runtime with its exact id; never a prompt.
-    expect(broker.state.creates).toEqual([{ id: HISTORY_SES, title: 'вопрос с ПК' }]);
+    expect(broker.state.creates).toEqual([{ id: HISTORY_SES, title: 'вопрос с ПК', agent: 'build' }]);
     expect(broker.state.prompts).toHaveLength(0);
 
     // The initial message page projects the missing remote turn into the GUI once.
@@ -3516,6 +3543,27 @@ describe('hybrid shared transcript integration', () => {
     expect(body.type).toBe('hub.bridge.history-unavailable');
     expect(body.message).toBe('Не удалось синхронизировать историю. Повторите попытку.');
     harness.controller.dispose();
+  });
+
+  it('rejects oversized escaped text before reserving a position, then permits a shorter retry', async () => {
+    const server = createServerHistory();
+    server.completeTurn(HISTORY_SES, 'msg_remote', 1, 'вопрос', 'ответ');
+    const broker = createMockBroker();
+    const web = historyHarness({ server, broker, shared: true });
+    startReadyBridge(web);
+    await stepBridge(web);
+    const text = 'я'.repeat(4200);
+    sendFrame(web, promptMessage(TOKEN, HISTORY_SES, 'msg_long', text, { metadata: { displayText: text } }));
+    await stepBridge(web);
+    expect(framePosts(web.frameWindow, 'opencode.responseStart').at(-1).status).toBe(413);
+    expect(framePayload(web.frameWindow).message).toContain('Сократите');
+    expect(server.state.writes).toBe(0);
+    expect(broker.state.prompts).toHaveLength(0);
+    sendFrame(web, promptMessage(TOKEN, HISTORY_SES, 'msg_retry', 'продолжай'));
+    await stepBridge(web);
+    expect(broker.state.prompts).toHaveLength(1);
+    expect(server.state.turns.at(-1)).toMatchObject({ position: 2, prompt: 'продолжай' });
+    web.controller.dispose();
   });
 
   it('disposal during admission never posts the prompt', async () => {

@@ -18,7 +18,11 @@ const PROMPT_CHARS = 16_384;
 const REPLY_CHARS = 65_536;
 const TITLE_CHARS = 100;
 const CONTEXT_TEXT_BYTES = 16 * 1024;
-const BODY_BYTES = 64 * 1024;
+// The broker checks the request twice. Utf8JsonWriter escapes non-ASCII UTF-16
+// units and HTML-sensitive characters on the second pass. Allow for normalized
+// fields (e.g. empty files/agents/skills) added to the wire body by the relay.
+const RELAY_BODY_BUDGET = 48 * 1024 - 256;
+const relayBytes = (body) => JSON.stringify(body).replace(/[^\x20-\x7e]|[&'<>+`]|\\"/g, '______').length;
 const BOOTSTRAP_BUDGET_MS = 20_000;
 const SETTLE_POLL_MS = [1000, 2000, 4000, 8000];
 const SETTLE_DEADLINE_MS = 15 * 60_000;
@@ -32,12 +36,36 @@ const utf8Bytes = (value) => textEncoder.encode(value).length;
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export const isHistorySessionId = (value) => typeof value === 'string' && SESSION_ID.test(value);
+// OpenCode persists omitted agent fields as-is. The HUB runtime defaults to
+// build, but the stock composer compares the raw field before sending and would
+// otherwise request an unavailable agent switch. Never infer it from a message.
+export const HUB_DEFAULT_AGENT = 'build';
+
+export function projectSessionDefaults(body, requestedId) {
+  let changed = false;
+  const resolve = (row) => {
+    if (!isRecord(row) || !isHistorySessionId(row.id) || row.parentID != null || row.agent != null
+      || (requestedId && row.id !== requestedId)) return row;
+    changed = true;
+    return { ...row, agent: HUB_DEFAULT_AGENT };
+  };
+  if (!isRecord(body) || (!requestedId && !Array.isArray(body.data))) return null;
+  const data = requestedId ? resolve(body.data) : body.data.map(resolve);
+  return changed ? { ...body, data } : null;
+}
+
 export const isHistoryInputId = (value) => typeof value === 'string' && INPUT_ID.test(value);
 
 export class HistoryConflictError extends Error {
   constructor() {
     super('conflict');
     this.code = 'conflict';
+  }
+}
+
+export class PromptSizeError extends Error {
+  constructor() {
+    super('Сообщение слишком большое для продолжения диалога. Сократите текст или разделите его на части.');
   }
 }
 
@@ -170,7 +198,7 @@ const syntheticAssistant = (turn) => ({
   type: 'assistant',
   id: turn.reply_id,
   content: [{ type: 'text', text: turn.reply }],
-  agent: 'build',
+  agent: HUB_DEFAULT_AGENT,
   model: { providerID: 'hub', id: 'auto' },
   time: { created: turn.created_ms, completed: turn.completed_ms },
   finish: 'stop',
@@ -451,7 +479,7 @@ export const createOpencodeHistorySync = ({
   };
 
   /** Bounded greedy untrusted context: newest pairs first, no full-rescan loop. */
-  const buildContext = (turns, localIds, available) => {
+  const buildContext = (turns, localIds, fits) => {
     const missing = turns.filter((turn) => turn.reply && !localIds.has(turn.input_id));
     if (!missing.length) return null;
     const pairs = [];
@@ -461,11 +489,11 @@ export const createOpencodeHistorySync = ({
         user: Array.from(turn.prompt).slice(0, 1024).join(''),
         assistant: Array.from(turn.reply).slice(0, 3072).join(''),
       };
-      if (utf8Bytes(wrapContext([pair, ...pairs])) > available) {
+      if (!fits(wrapContext([pair, ...pairs]))) {
         if (!pairs.length) {
           pair.user = Array.from(pair.user).slice(0, 256).join('');
           pair.assistant = Array.from(pair.assistant).slice(0, 512).join('');
-          if (utf8Bytes(wrapContext([pair])) <= available) pairs.push(pair);
+          if (fits(wrapContext([pair]))) pairs.push(pair);
         }
         break;
       }
@@ -612,16 +640,19 @@ export const createOpencodeHistorySync = ({
     }
 
     let next = body;
-    const block = buildContext(turns, ids, CONTEXT_TEXT_BYTES - utf8Bytes(body.text));
-    if (block) {
-      const candidate = {
-        ...body,
-        text: block + body.text,
-        metadata: { ...body.metadata, displayText: explicitDisplay ?? body.text },
-      };
-      if (utf8Bytes(candidate.text) <= CONTEXT_TEXT_BYTES && utf8Bytes(JSON.stringify(candidate)) <= BODY_BYTES) {
-        next = candidate;
-      }
+    const candidate = { ...body, metadata: { ...body.metadata, displayText: explicitDisplay ?? body.text } };
+    const available = CONTEXT_TEXT_BYTES - utf8Bytes(body.text);
+    const block = buildContext(turns, ids, (prefix) => utf8Bytes(prefix) <= available
+      && relayBytes({ ...candidate, text: prefix + body.text }) <= RELAY_BODY_BUDGET);
+    if (block) next = { ...candidate, text: block + body.text };
+
+    // Do not reserve a pending turn the broker cannot accept. If even the
+    // smallest previous pair cannot fit, do not send a contextless follow-up.
+    if (available < 0 || relayBytes(next) > RELAY_BODY_BUDGET
+      || (!block && turns.some((turn) => turn.reply && !ids.has(turn.input_id)))) {
+      const error = new PromptSizeError();
+      if (!isPending || isPending()) warn(error.message);
+      throw error;
     }
 
     if (isPending && !isPending()) throw staleError();
