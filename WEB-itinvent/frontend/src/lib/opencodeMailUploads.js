@@ -65,7 +65,7 @@ export const MAIL_MATCH_PENDING = 'pending';
  * yields the verified-receipt document candidates of exactly that turn (possibly
  * empty), useful for the employee's explicit multi-attachment bundle choice.
  */
-export const generatedMailDocuments = (data, sessionId, actionId, actionType = 'office.mail.send') => {
+export const generatedMailDocuments = (data, sessionId, actionId, actionType = 'office.mail.send', includeEarlier = false) => {
   if (!Array.isArray(data) || !data.length || data.length > DOCUMENT_HISTORY_LIMIT) return null;
   const index = data.findIndex((row) => row?.type === 'assistant' && !row.error
     && Array.isArray(row.content) && row.content.some((part) => mailSendToolProof(part, actionId, actionType)));
@@ -89,7 +89,30 @@ export const generatedMailDocuments = (data, sessionId, actionId, actionType = '
   if (!metadata || typeof metadata !== 'object') return null;
   if (Object.hasOwn(metadata, 'automation')) return null;
   if (Array.isArray(metadata.comments) && metadata.comments.length) return null;
-  return documentCandidates([data[close], ...turn], sessionId);
+  const exact = documentCandidates([data[close], ...turn], sessionId);
+  if (!includeEarlier || open < 0) return exact;
+
+  // Earlier receipts are manual choices only. Never let a different turn's file
+  // participate in automatic matching, or infer identity from its name.
+  const seen = new Set(exact.map((doc) => doc.fileName + ':' + doc.sha256));
+  const options = [...exact];
+  for (let start = open; start < data.length;) {
+    let end = start + 1;
+    while (end < data.length && data[end]?.type !== 'idle') end++;
+    if (end === data.length && data.length === DOCUMENT_HISTORY_LIMIT) break;
+    const previous = data.slice(start, end);
+    const inputs = previous.filter((row) => row?.type === 'user');
+    if (inputs.length === 1 && inputs[0].metadata && !Object.hasOwn(inputs[0].metadata, 'automation')
+      && !previous.some((row) => row?.error)) {
+      for (const doc of documentCandidates(previous, sessionId)) {
+        const identity = doc.fileName + ':' + doc.sha256;
+        if (!seen.has(identity)) options.push({ ...doc, earlier: true });
+        seen.add(identity);
+      }
+    }
+    start = end;
+  }
+  return options;
 };
 
 /**
@@ -145,7 +168,11 @@ export const matchMailUploadTurn = (data, actionId, candidates) => {
     && metadata.displayText.trim() !== ''
     && metadata.displayText === bound.text
     && users[0].id === bound.inputId);
-  return matches.length === 1 ? matches[0] : null;
+  if (matches.length !== 1) return null;
+  // A new upload can be supporting material for an older generated document.
+  // Leave both choices to the employee instead of auto-attaching the upload.
+  if (open >= 0 && documentCandidates(data.slice(open), matches[0].sessionId).length) return null;
+  return matches[0];
 };
 
 export const createMailUploads = (now = () => Date.now()) => {

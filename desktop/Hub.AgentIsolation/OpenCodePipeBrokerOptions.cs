@@ -58,11 +58,13 @@ public sealed record OpenCodePipeBrokerOptions
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;
     public int MaxQueuedWriteBytes { get; init; } = 4 * 1024 * 1024;
-    public int MaxQueuedWriteBytesPerStream { get; init; } = 1024 * 1024;
+    internal const int DefaultWriteBytesPerStream = 1024 * 1024;
+    public int MaxQueuedWriteBytesPerStream { get; init; } = DefaultWriteBytesPerStream;
 
     public int MaxActiveApiStreams { get; init; } = 16;
     public int MaxApiRequestBodyBytes { get; init; } = 512 * 1024;
-    public int MaxApiRequestFrameBytes { get; init; } = 768 * 1024;
+    internal const int DefaultApiRequestFrameBytes = 768 * 1024;
+    public int MaxApiRequestFrameBytes { get; init; } = DefaultApiRequestFrameBytes;
     public int MaxApiPathBytes { get; init; } = 2048;
     public int MaxApiResponseBodyBytes { get; init; } = 8 * 1024 * 1024;
     public int MaxApiResponseMetadataBytes { get; init; } = 16 * 1024;

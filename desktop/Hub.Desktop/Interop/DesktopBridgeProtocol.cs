@@ -190,6 +190,7 @@ public static class DesktopBridgeProtocol
     public const int CurrentVersion = 1;
     public const int MaximumInboundMessageLength = 4096;
     public const int MaximumOpenCodeInboundMessageLength = 96 * 1024;
+    public const int MaximumOpenCodePromptMessageLength = 3 * 1024 * 1024;
     /// <summary>Upper bound for the best-effort identity scan of a rejected message.</summary>
     public const int MaximumLenientIdentityScanLength = 256 * 1024;
     public const int MaximumOpenCodeApiBodyBytes = 64 * 1024;
@@ -292,7 +293,7 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
-        if (json.Length > MaximumOpenCodeInboundMessageLength)
+        if (json.Length > MaximumOpenCodePromptMessageLength)
         {
             rejectionReason = "message exceeds the inbound size limit";
             return false;
@@ -303,7 +304,7 @@ public static class DesktopBridgeProtocol
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object || root.GetRawText().Length > MaximumOpenCodeInboundMessageLength)
+            if (root.ValueKind != JsonValueKind.Object)
             {
                 rejectionReason = "root is not a JSON object";
                 return false;
@@ -317,6 +318,16 @@ public static class DesktopBridgeProtocol
                 || version != CurrentVersion)
             {
                 rejectionReason = "type/version missing or protocol version unsupported";
+                return false;
+            }
+
+            if (json.Length > MaximumOpenCodeInboundMessageLength
+                && (typeElement.GetString() != OpenCodeApiRequestMessageType
+                    || !TryGetBoundedString(root, "method", 8, out var requestMethod)
+                    || !TryGetBoundedString(root, "path", 2048, out var requestPath)
+                    || !OpenCodeApiPolicy.IsPromptPost(requestMethod, requestPath)))
+            {
+                rejectionReason = "message exceeds the inbound size limit";
                 return false;
             }
 
@@ -2056,7 +2067,9 @@ public static class DesktopBridgeProtocol
                 return false;
             }
 
-            if (body.Length > MaximumOpenCodeApiBodyBytes)
+            var bodyLimit = OpenCodeApiPolicy.IsPromptPost(method, path)
+                ? OpenCodeApiPolicy.MaxPromptBodyBytes : MaximumOpenCodeApiBodyBytes;
+            if (body.Length > bodyLimit)
             {
                 rejectionReason = "bodyBase64 exceeds the body size limit";
                 return false;

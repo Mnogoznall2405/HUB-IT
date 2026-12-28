@@ -119,7 +119,7 @@ function AiAgentShell({ presentation, children, permission, onRetry }) {
       </Box>
       {permission && (
         <Box sx={{
-          position: 'absolute', zIndex: 2, insetInline: 0, mx: 'auto', width: 'min(724px, calc(100% - 20px))',
+          position: 'absolute', zIndex: 2, insetInline: 0, mx: 'auto', width: 'min(626px, calc(100% - 16px))',
           bottom: 'min(122px, 32%)', maxHeight: 'min(54%, 480px)', overflowY: 'auto',
           overscrollBehavior: 'contain', borderRadius: '14px', pointerEvents: 'none',
           '& > *': { pointerEvents: 'auto' },

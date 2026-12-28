@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSharedOpenCodeChannel } from './sharedOpenCodeChannel';
 
@@ -80,6 +81,23 @@ describe('sharedOpenCodeChannel', () => {
     sockets.list.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     localStorage.setItem('user', JSON.stringify({ id: 7 }));
+  });
+
+  it('permits a large base64 envelope only for an exact prompt and limits buffered writes', () => {
+    const { channel } = makeChannel();
+    expect(channel.postMessage(openMessage())).toBe(true);
+    const socket = sockets.list[0];
+    socket.open();
+    const text = 'Я'.repeat(65536);
+    const bodyBase64 = Buffer.from(JSON.stringify({ text, metadata: { displayText: text } })).toString('base64');
+    const path = '/api/session/ses_' + 'b'.repeat(26) + '/prompt';
+    expect(channel.postMessage(followup({ method: 'POST', path: path + '?skip=1', bodyBase64 }))).toBe(false);
+    expect(channel.postMessage(followup({ method: 'GET', path, bodyBase64 }))).toBe(false);
+    expect(channel.postMessage(followup({ method: 'POST', path, bodyBase64 }))).toBe(true);
+    expect(JSON.parse(socket.sent.at(-1)).bodyBase64).toBe(bodyBase64);
+    socket.bufferedAmount = 3 * 1024 * 1024;
+    expect(channel.postMessage(followup({ requestId: 'req2', method: 'POST', path, bodyBase64 }))).toBe(false);
+    channel.dispose();
   });
 
   it('creates the socket lazily on opencode.open only, same-origin, no credentials in the URL', () => {

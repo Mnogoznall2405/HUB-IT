@@ -1,0 +1,12 @@
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -912,6 +912,8 @@
+     "x-opencode-session-id",
+     "x-session-affinity",
+     "x-session-id",
++    "x-opencode-parent-session-id",
++    "x-parent-session-id",
+     "x-opencode-project",
+     "x-opencode-session",
+     "x-opencode-client",

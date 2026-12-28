@@ -91,7 +91,10 @@ public sealed partial class OpenCodePipeBroker
         }
 
         var payload = OpenCodePipeBrokerProtocol.SerializeApiRequest(normalizedRequest);
-        if (payload.Length > _options.MaxApiRequestFrameBytes)
+        var isPrompt = _options.MaxApiRequestFrameBytes == OpenCodePipeBrokerOptions.DefaultApiRequestFrameBytes
+            && OpenCodeApiPolicy.IsPromptPost(normalizedRequest.Method, normalizedRequest.Path);
+        // Include the complete frame header in the prompt queue budget.
+        if (payload.Length > (isPrompt ? PipeFrameCodec.MaxPromptFrameBytes - 9 : _options.MaxApiRequestFrameBytes))
         {
             throw new ArgumentOutOfRangeException(nameof(normalizedRequest), "The serialized API request exceeds the broker frame limit.");
         }
@@ -130,7 +133,8 @@ public sealed partial class OpenCodePipeBroker
         try
         {
             using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionCancellation.Token);
-            await _writePump.EnqueueAsync(new PipeFrame(PipeFrameType.Request, streamState.StreamId, payload), linkedCancellation.Token).ConfigureAwait(false);
+            var frame = new PipeFrame(PipeFrameType.Request, streamState.StreamId, payload) { IsPrompt = isPrompt };
+            await _writePump.EnqueueAsync(frame, linkedCancellation.Token).ConfigureAwait(false);
         }
         catch
         {

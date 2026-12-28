@@ -756,7 +756,7 @@ describe('SavedDocumentTransfer mail draft', () => {
     expect(review).toHaveTextContent('boss@example.com');
     expect(review).toHaveTextContent('Текст письма');
     expect(review).toHaveTextContent(contentSha.slice(0, 12));
-    fireEvent.click(within(review).getByRole('button', { name: 'Подтвердить и отправить' }));
+    fireEvent.click(within(review).getByRole('button', { name: 'Отправить письмо' }));
     expect(screen.queryByRole('button', { name: 'Подготовить письмо' })).toBeNull();
 
     // Creation and synthetic clicks must never confirm.

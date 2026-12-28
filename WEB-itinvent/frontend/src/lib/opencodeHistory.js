@@ -14,20 +14,26 @@
 
 const SESSION_ID = /^ses_[A-Za-z0-9]{26}$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
-const PROMPT_CHARS = 16_384;
+// Only a single, canonical prompt may use the wider JSON/base64 transport.
+// The composer can echo the text in metadata.displayText. JSON escaping can
+// expand each byte sixfold, independent of the actual UTF-8 input budget.
+export const PROMPT_TEXT_BYTES = 128 * 1024;
+export const PROMPT_BODY_BYTES = 2 * 1024 * 1024;
+export const isPromptPost = ({ method, path }) => method === 'POST'
+  && typeof path === 'string' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path);
 const REPLY_CHARS = 65_536;
 const TITLE_CHARS = 100;
 const CONTEXT_TEXT_BYTES = 16 * 1024;
 // The broker checks the request twice. Utf8JsonWriter escapes non-ASCII UTF-16
 // units and HTML-sensitive characters on the second pass. Allow for normalized
 // fields (e.g. empty files/agents/skills) added to the wire body by the relay.
-const RELAY_BODY_BUDGET = 48 * 1024 - 256;
+const RELAY_BODY_BUDGET = PROMPT_BODY_BYTES - 256;
 const relayBytes = (body) => JSON.stringify(body).replace(/[^\x20-\x7e]|[&'<>+`]|\\"/g, '______').length;
 const BOOTSTRAP_BUDGET_MS = 20_000;
 const SETTLE_POLL_MS = [1000, 2000, 4000, 8000];
 const SETTLE_DEADLINE_MS = 15 * 60_000;
 const REMOTE_POLL_MS = 15_000;
-const ROW_PAGE_LIMITS = [64, 16, 4];
+const ROW_PAGE_LIMITS = [64, 16, 4, 1];
 const ATTACHMENT_PLACEHOLDER = '[Вложение]';
 
 const textEncoder = new TextEncoder();
@@ -65,7 +71,7 @@ export class HistoryConflictError extends Error {
 
 export class PromptSizeError extends Error {
   constructor() {
-    super('Сообщение слишком большое для продолжения диалога. Сократите текст или разделите его на части.');
+    super('Лимит сообщения вместе с контекстом диалога — 128 КиБ UTF-8. Сократите текст или разделите его на части.');
   }
 }
 
@@ -131,7 +137,7 @@ const validTurn = (row, sessionId) => {
   if (!isHistoryInputId(row.input_id)) return null;
   if (!Number.isSafeInteger(row.position) || row.position < 1) return null;
   if (!Number.isSafeInteger(row.created_ms) || row.created_ms < 0) return null;
-  if (typeof row.prompt !== 'string' || row.prompt.length > PROMPT_CHARS || row.prompt.includes('\x00')) return null;
+  if (typeof row.prompt !== 'string' || utf8Bytes(row.prompt) > PROMPT_TEXT_BYTES || row.prompt.includes('\x00')) return null;
   if (row.reply_id !== null && !isHistoryInputId(row.reply_id)) return null;
   if (row.reply !== null && (typeof row.reply !== 'string' || row.reply.length > REPLY_CHARS || row.reply.includes('\x00'))) return null;
   if (row.completed_ms !== null && !Number.isSafeInteger(row.completed_ms)) return null;
@@ -282,8 +288,10 @@ export const createOpencodeHistorySync = ({
         } catch { body = null; }
       }
       if (!Array.isArray(body?.data)) return null;
-      rows.push(...body.data);
-      if (!inputId || !body.data.length || body.data.some((row) => row?.id === inputId)) break;
+      // If a large transcript needed smaller pages, keep the same recent-ID
+      // window. Without a pending turn only IDs are needed for deduplication.
+      rows.push(...(inputId ? body.data : body.data.map((row) => ({ id: row?.id, type: row?.type }))));
+      if (!body.data.length || (inputId ? body.data.some((row) => row?.id === inputId) : rows.length >= ROW_PAGE_LIMITS[0])) break;
       cursor = body.cursor?.next;
       if (typeof cursor !== 'string' || !cursor || cursor.length > 1024 || seen.has(cursor)) break;
       seen.add(cursor);
@@ -611,7 +619,7 @@ export const createOpencodeHistorySync = ({
     let visible = explicitDisplay;
     if (visible === null && !files && !attachments) visible = body.text;
     if ((files || attachments) && visible === null) throw new HistoryUnavailableError();
-    visible = normalizeDisplay(visible ?? '').slice(0, PROMPT_CHARS);
+    visible = normalizeDisplay(visible ?? '');
 
     const pendingLast = turns.length && turns[turns.length - 1].completed_ms === null
       ? turns[turns.length - 1].input_id
@@ -641,14 +649,13 @@ export const createOpencodeHistorySync = ({
 
     let next = body;
     const candidate = { ...body, metadata: { ...body.metadata, displayText: explicitDisplay ?? body.text } };
-    const available = CONTEXT_TEXT_BYTES - utf8Bytes(body.text);
-    const block = buildContext(turns, ids, (prefix) => utf8Bytes(prefix) <= available
-      && relayBytes({ ...candidate, text: prefix + body.text }) <= RELAY_BODY_BUDGET);
+    const available = Math.min(CONTEXT_TEXT_BYTES, PROMPT_TEXT_BYTES - utf8Bytes(body.text));
+    const block = buildContext(turns, ids, (prefix) => utf8Bytes(prefix) <= available);
     if (block) next = { ...candidate, text: block + body.text };
 
     // Do not reserve a pending turn the broker cannot accept. If even the
     // smallest previous pair cannot fit, do not send a contextless follow-up.
-    if (available < 0 || relayBytes(next) > RELAY_BODY_BUDGET
+    if (available < 0 || utf8Bytes(explicitDisplay ?? visible) > PROMPT_TEXT_BYTES || relayBytes(next) > RELAY_BODY_BUDGET
       || (!block && turns.some((turn) => turn.reply && !ids.has(turn.input_id)))) {
       const error = new PromptSizeError();
       if (!isPending || isPending()) warn(error.message);

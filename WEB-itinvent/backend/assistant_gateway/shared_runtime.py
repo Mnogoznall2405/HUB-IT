@@ -69,6 +69,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_INBOUND_BYTES = 96 * 1024
+MAX_PROMPT_LINE_BYTES = 3 * 1024 * 1024
 MAX_GRANT_LENGTH = 2048
 STDOUT_LINE_LIMIT = 96 * 1024 + 512
 OPEN_TIMEOUT_SEC = 10
@@ -165,6 +166,18 @@ def load_shared_config(environ: dict[str, str] | None = None) -> dict[str, Any] 
     if not layout["exe"].is_file() or not layout["runtime"].is_dir() or not layout["manifest"].is_file() or not layout["history"].is_dir():
         raise SharedConfigError("shared OpenCode layout is not provisioned")
     return layout
+
+
+def _inbound_limit(message: Any) -> int:
+    if (
+        isinstance(message, dict)
+        and message.get("type") == "opencode.apiRequest"
+        and message.get("method") == "POST"
+        and isinstance(message.get("path"), str)
+        and re.fullmatch(r"/api/session/ses_[A-Za-z0-9]{26}/prompt", message["path"])
+    ):
+        return MAX_PROMPT_LINE_BYTES
+    return MAX_INBOUND_BYTES
 
 
 def _json_line(obj: Any) -> bytes:
@@ -671,7 +684,7 @@ class _Worker:
         if channel in self.overflowed and message.get("type") not in ("opencode.revoke", "opencode.close"):
             raise WorkerGone()
         data = _json_line({"channel": channel, "message": message})
-        if len(data) > MAX_INBOUND_BYTES + 128:
+        if len(data) > _inbound_limit(message) + 128:
             raise WebSocketDisconnect()
         assert self.proc.stdin is not None
         async with self.write_lock:
@@ -927,11 +940,14 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
             await worker.send(channel, open_message)
             while True:
                 text = await websocket.receive_text()
-                if len(text.encode("utf-8")) > MAX_INBOUND_BYTES:
+                wire_bytes = len(text.encode("utf-8"))
+                if wire_bytes > MAX_PROMPT_LINE_BYTES:
                     raise WebSocketDisconnect()
                 try:
                     obj = json.loads(text)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    raise WebSocketDisconnect()
+                if wire_bytes > _inbound_limit(obj):
                     raise WebSocketDisconnect()
                 validated_followup = await run_in_threadpool(
                     validate_followup_message, obj, instance_id=instance_id, current=current, session_id=session_id

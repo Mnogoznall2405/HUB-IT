@@ -20,6 +20,13 @@ export const chatAiActionsAPI = {
     return response.data;
   },
 
+  readMailAttachment: async (actionId, index, signal) => {
+    const response = await apiClient.get('/chat/ai/actions/' + encodeURIComponent(actionId) + '/mail-attachments/' + index, {
+      responseType: 'arraybuffer', signal,
+    });
+    return response.data;
+  },
+
   attachDesktopMailDocument: async (actionId, payload, signal) => (await apiClient.post(`/chat/ai/actions/desktop/${encodeURIComponent(actionId)}/attach-document`, payload, { signal })).data,
 
   listDesktopActions: async (bindingId, signal, preferredId, activeSessionId) => {

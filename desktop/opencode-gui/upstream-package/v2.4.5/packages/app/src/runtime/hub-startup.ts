@@ -32,7 +32,7 @@ export function installHubStartup(token: string) {
     if (!m || typeof m !== "object" || Array.isArray(m) || Object.keys(m).length !== 6 ||
         m.version !== 1 || m.token !== token || m.type !== "opencode.startupHandoff" ||
         typeof m.handoffId !== "string" || !/^hnd_[a-f0-9]{32}$/.test(m.handoffId) ||
-        typeof m.text !== "string" || m.text.length > 32768 || typeof m.focus !== "boolean") return
+        typeof m.text !== "string" || m.text.length > 128 * 1024 + 1 || typeof m.focus !== "boolean") return
     if (accepted === undefined) {
       if (inserting || !announced) return
       // An empty startup field has no content to lose or redirect. A renderer

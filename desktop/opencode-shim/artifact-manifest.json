@@ -135,6 +135,18 @@
       "appliesTo": "packages/core/src/hub/turn-work.ts;packages/core/src/session/runner/llm.ts",
       "sha256": "8348ED018E58D2EE424C09B1F311E1155481036CC29655027C9907654EA2B8C2",
       "sizeBytes": 13445
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0019-strip-subagent-session-headers.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "1119121FBD0CAE03A635A8AD5B535C8D68066E1AD4BB8177A624208DCCEAF749",
+      "sizeBytes": 402
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0020-hub-prompt-budget.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "DBF9194F7C2AF28E711F37D83A6C4518D308B9F0554AB2E5F9E503AB8B1B318F",
+      "sizeBytes": 2420
     }
   ],
   "pty": {

@@ -4,6 +4,7 @@ import {
 } from './opencodeMailPrompt';
 import {
   createOpencodeHistorySync, HistoryConflictError, HUB_DEFAULT_AGENT, projectSessionDefaults, PromptSizeError,
+  isPromptPost, PROMPT_BODY_BYTES, PROMPT_TEXT_BYTES,
 } from './opencodeHistory';
 import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
@@ -104,7 +105,9 @@ export const isValidOpencodeRequestId = (value) => typeof value === 'string' && 
 // (sending is possible). They drive only host presentation, never authorization.
 const OPENCODE_STARTUP_PHASES = new Set(['booting', 'shell', 'composer']);
 const STARTUP_HANDOFF_ID_PATTERN = /^hnd_[0-9a-f]{32}$/;
-export const OPENCODE_STARTUP_DRAFT_CHARS = 32 * 1024;
+// Keep one extra code unit so oversized pasted text cannot become a valid
+// 128 KiB submission by being silently shortened to the limit at startup.
+export const OPENCODE_STARTUP_DRAFT_CHARS = PROMPT_TEXT_BYTES + 1;
 
 export const isValidStartupHandoffId = (value) => typeof value === 'string' && STARTUP_HANDOFF_ID_PATTERN.test(value);
 
@@ -468,7 +471,7 @@ export const validateOpencodeFrameMessage = (value, expectedToken) => {
     && isValidRequestHeaders(value.headers)
     && (
       value.bodyBase64 === null
-      || isValidBase64(value.bodyBase64, OPENCODE_FRAME_LIMITS.requestBodyBytes, true)
+      || isValidBase64(value.bodyBase64, isPromptPost(value) ? PROMPT_BODY_BYTES : OPENCODE_FRAME_LIMITS.requestBodyBytes, true)
     )
   ) {
     return value;
@@ -1295,7 +1298,11 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
-  const readLocalJson = (path, project) => requestJson(path, project);
+  // Document readers need the same finite page budget as the transcript itself:
+  // two full submissions with echoed display text already exceed the small-JSON cap.
+  const readLocalJson = (path, project) => requestJson(path, project, null,
+    /^\/api\/session\/ses_[A-Za-z0-9]{26}\/message\?limit=32&order=desc$/.test(path)
+      ? OPENCODE_FRAME_LIMITS.nonEventResponseBytes : undefined);
 
   // Shared-transcript host access for the history coordinator: reads bounded to
   // 2 MiB (the 64-row transcript page), writes only the exact session adoption.
@@ -1613,14 +1620,28 @@ export const createOpencodeFrameBridgeController = ({
     }
 
     const bodyBytes = message.bodyBase64 === null ? 0 : base64ByteLength(message.bodyBase64) ?? 0;
-    if (bodyBytes > OPENCODE_HOST_LIMITS.requestBodyBytes) {
+    const promptPost = isPromptPost(message);
+    const bodyLimit = promptPost ? PROMPT_BODY_BYTES : OPENCODE_HOST_LIMITS.requestBodyBytes;
+    if (bodyBytes > bodyLimit) {
       sendSyntheticErrorResponse(
         message.requestId,
         413,
         'hub.bridge.request-too-large',
-        `The request body exceeds the ${OPENCODE_HOST_LIMITS.requestBodyBytes}-byte desktop bridge limit.`,
+        `The request body exceeds the ${bodyLimit}-byte desktop bridge limit.`,
       );
       return;
+    }
+
+    // Local-only Desktop has no transcript coordinator. Enforce the same UTF-8
+    // budget here before admission, including on direct or private prompts.
+    if (!historySync && promptPost && bodyBytes > PROMPT_TEXT_BYTES) {
+      const body = decodePromptBody(message);
+      if ([body?.text, body?.metadata?.displayText].some(
+        (text) => typeof text === 'string' && utf8Length(text) > PROMPT_TEXT_BYTES,
+      )) {
+        sendSyntheticErrorResponse(message.requestId, 413, 'hub.bridge.prompt-too-large', new PromptSizeError().message);
+        return;
+      }
     }
 
     if (activeRequests.has(message.requestId) || activeRequests.size >= maxActiveRequests) {

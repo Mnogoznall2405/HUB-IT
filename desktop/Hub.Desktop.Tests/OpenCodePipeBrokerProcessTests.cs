@@ -184,8 +184,10 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     }
 
 
-    [Fact]
-    public async Task RealOpenCodeCanUsePermittedMockLlmThroughBrokerInsideStandardAppContainer()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RealOpenCodeCanUsePermittedMockLlmThroughBrokerInsideStandardAppContainer(bool largePrompt)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
         {
@@ -269,7 +271,9 @@ public sealed partial class OpenCodePipeBrokerProcessTests
 
             Assert.True(sawMock, "The configured mock provider/model did not activate. providers=" + providerText + " models=" + modelText);
 
-            var promptBody = Encoding.UTF8.GetBytes("{\"text\":\"ping\"}");
+            // Escaping '<' in text and displayText forces the real transport above the old 1 MiB frame.
+            var promptText = largePrompt ? new string('<', 128 * 1024) : "ping";
+            var promptBody = JsonSerializer.SerializeToUtf8Bytes(new { text = promptText, metadata = new { displayText = promptText } });
             await using var promptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
                 "POST",
                 $"/api/session/{sessionId}/prompt",
@@ -293,9 +297,10 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             var messagesBody = await ReadResponseBody(messagesStream);
             Assert.Equal(200, (await messagesStream.ResponseStart).Status);
             Assert.Contains("mock-ok", Encoding.UTF8.GetString(messagesBody), StringComparison.Ordinal);
-            Assert.Contains(llm.ChatRequests, body => body.Contains("\"ping\"", StringComparison.Ordinal) && body.Contains("\"stream\":true", StringComparison.Ordinal));
+            Assert.Contains(llm.ChatRequests, body => body.Contains(promptText, StringComparison.Ordinal) && body.Contains("\"stream\":true", StringComparison.Ordinal));
             Assert.True(llm.CompletedResponseChunkWrites >= 4, "The mock LLM did not write the completed SSE response as incremental delayed chunks. writes=" + llm.CompletedResponseChunkWrites);
 
+            promptBody = Encoding.UTF8.GetBytes("{\"text\":\"ping\"}");
             llm.ArmHangForNextRequest();
             await using var cancelPromptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
                 "POST",

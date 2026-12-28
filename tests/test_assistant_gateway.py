@@ -618,6 +618,44 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
     assert calls["max_tokens"] == 8000
 
 
+@pytest.mark.parametrize("count", [257, 4096, 4097])
+def test_opencode_long_session_preserves_tool_history_or_signals_overflow(
+    assistant_runtime, monkeypatch, count,
+) -> None:
+    forwarded = []
+
+    def stream_chat_completion(**kwargs):
+        forwarded.append(kwargs["messages"])
+        yield {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    history = [{"role": "system", "content": "initial"}] if count % 2 == 0 else []
+    for i in range((count - 3) // 2):
+        history.extend([{"role": "user", "content": str(i)}, {"role": "assistant", "content": "ok"}])
+    history.extend([
+        {"role": "assistant", "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "found"},
+        {"role": "user", "content": [{"type": "text", "text": "a" * 131072}] if count == 257 else "continue"},
+    ])
+    assert len(history) == count
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", messages=history),
+        headers=_grant_headers(assistant_runtime),
+    )
+    if count > 4096:
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "context_length_exceeded"
+        assert not forwarded
+    else:
+        assert response.status_code == 200
+        assert response.text.endswith("data: [DONE]\n\n")
+        assert forwarded == [history]
+
+
 def test_streaming_completion_accepts_replayed_assistant_reasoning_fields(
     assistant_runtime,
     monkeypatch,
@@ -1406,6 +1444,20 @@ def test_history_requires_current_binding(assistant_runtime, assistant_history_d
     assert assistant_runtime.client.get("/api/v1/assistant/history", headers=_history_headers(assistant_runtime)).status_code == 401
 
 
+@pytest.mark.parametrize("unit", ["x", "Я", "😀", "\u0001"])
+def test_history_prompt_byte_boundary_and_reply_limit(unit, assistant_runtime, assistant_history_db) -> None:
+    session = _ses("k")
+    headers = _history_headers(assistant_runtime)
+    text = unit * (131072 // len(unit.encode("utf-8")))
+    assert _post_history(assistant_runtime, _reserve(session, "msg_in1", text + "x", 0), headers).status_code == 422
+    assert _post_history(assistant_runtime, _reserve(session, "msg_in1", text, 0), headers).status_code == 200
+    oversized_reply = _complete(session, "msg_in1", "msg_ans", "a" * 65537)
+    assert _post_history(assistant_runtime, oversized_reply, headers).status_code == 422
+    response = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["turns"][0]["prompt"] == text
+
+
 def test_history_reserve_complete_read_across_logins(assistant_runtime, assistant_history_db) -> None:
     session = _ses("a")
     headers = _history_headers(assistant_runtime)
@@ -1556,7 +1608,7 @@ def test_history_malformed_payloads_rejected_without_echo(assistant_runtime, ass
         _complete(session, "msg_m1", "msg_m1", secret_text),  # same input+reply
         {**_complete(session, "msg_m1", "msg_r1", secret_text), "expected_position": 1},
         # Oversized prompt.
-        _reserve(session, "msg_m1", "x" * 16385, 0),
+        _reserve(session, "msg_m1", "x" * (128 * 1024 + 1), 0),
         # Bad session shape.
         _reserve("not-a-session", "msg_m1", secret_text, 0),
     ]

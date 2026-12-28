@@ -269,7 +269,7 @@ internal static class Program
     {
         channel = string.Empty;
         innerRaw = string.Empty;
-        if (line.Length > DesktopBridgeProtocol.MaximumOpenCodeInboundMessageLength + WrapperOverheadBytes)
+        if (line.Length > DesktopBridgeProtocol.MaximumOpenCodePromptMessageLength + WrapperOverheadBytes)
         {
             return false;
         }
@@ -295,7 +295,7 @@ internal static class Program
 
             channel = candidate;
             innerRaw = messageElement.GetRawText();
-            return innerRaw.Length <= DesktopBridgeProtocol.MaximumOpenCodeInboundMessageLength;
+            return innerRaw.Length <= DesktopBridgeProtocol.MaximumOpenCodePromptMessageLength;
         }
         catch (JsonException)
         {

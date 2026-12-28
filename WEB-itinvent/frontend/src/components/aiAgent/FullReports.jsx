@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Box, Button, Stack, Typography } from '@mui/material';
+import AttachmentOpen from './AttachmentOpen';
 import { loadPinnedReport } from '../../api/assistantReports';
 import { captureBrowserAccountSession } from '../../lib/browserAccountSession';
 
@@ -83,15 +84,19 @@ export default function PinnedReports({ mail, actionId, pending = false }) {
       ) : null}
       <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.75} sx={{ gap: 0.75 }}>
         {pins.map((pin) => (pending ? (
-          <Button key={pin.file_name} size="small" variant="outlined"
-            disabled={Boolean(busy)}
-            aria-label={`Скачать ${pin.file_name}`}
-            onClick={(event) => download(event, pin)}
-            sx={{ textTransform: 'none', minHeight: { xs: 44, md: 36 }, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>
-            {busy === pin.file_name
-              ? `Получение ${pin.file_name}…`
-              : `${pin.file_name} (${formatSize(pin.size)})`}
-          </Button>
+          <Stack key={pin.file_name + pin.sha256} direction="row" useFlexGap flexWrap="wrap" alignItems="center">
+            <Button size="small" variant="outlined"
+              disabled={Boolean(busy)}
+              aria-label={`Скачать ${pin.file_name}`}
+              onClick={(event) => download(event, pin)}
+              sx={{ textTransform: 'none', minHeight: { xs: 44, md: 36 }, overflowWrap: 'anywhere', whiteSpace: 'normal', textAlign: 'left' }}>
+              {busy === pin.file_name
+                ? `Получение ${pin.file_name}…`
+                : `${pin.file_name} (${formatSize(pin.size)})`}
+            </Button>
+            <AttachmentOpen name={pin.file_name} size={pin.size} digest={pin.sha256}
+              read={(signal) => loadPinnedReport(actionId, pin, signal)} />
+          </Stack>
         ) : (
           <Typography key={pin.file_name} variant="caption"
             sx={{ fontSize: 12.5, color: 'text.secondary', overflowWrap: 'anywhere', alignSelf: 'center' }}>

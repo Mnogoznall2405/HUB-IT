@@ -21,6 +21,7 @@ MAX_GATEWAY_TEXT_INPUT_BYTES = 32 * 1024 * 1024
 MAX_GATEWAY_INPUT_BYTES = 32 * 1024 * 1024
 MAX_GATEWAY_MULTIMODAL_INPUT_BYTES = 32 * 1024 * 1024
 MAX_GATEWAY_OUTPUT_TOKENS = 16_000
+MAX_OPENCODE_MESSAGES = 4096
 MAX_GATEWAY_IMAGE_COUNT = 6
 MAX_GATEWAY_IMAGE_BYTES = 1_250_000
 MAX_GATEWAY_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024
@@ -209,6 +210,21 @@ class OpenAiChatCompletionRequest(BaseModel):
     reasoning_effort: str | None = Field(default=None, max_length=32)
 
 
+# Only the assistant route selects this schema. OpenCode replays individual
+# tool calls and results, so short turns can outgrow the sandbox's row limit
+# well before token-based compaction. The overall byte budget still applies.
+class _OpenCodeTextPart(GatewayTextPart):
+    text: str = Field(max_length=128 * 1024)
+
+
+class _OpenCodeChatMessage(GatewayChatMessage):
+    content: str | list[_OpenCodeTextPart | GatewayImagePart] | None = None
+
+
+class _OpenCodeChatCompletionRequest(OpenAiChatCompletionRequest):
+    messages: list[_OpenCodeChatMessage] = Field(min_length=1, max_length=MAX_OPENCODE_MESSAGES)
+
+
 def _invalid_image() -> OpenAiGatewayValidationError:
     return OpenAiGatewayValidationError("Invalid image attachment")
 
@@ -374,11 +390,13 @@ def normalize_gateway_request(
     forced_model: str,
     maximum_output_tokens: int = MAX_GATEWAY_OUTPUT_TOKENS,
     allow_non_streaming: bool = False,
+    opencode_session: bool = False,
     vision_policy: GatewayVisionPolicy | None = None,
 ) -> dict[str, Any]:
     """Validate a sandbox request and map it to ``OpenRouterClient`` arguments."""
     try:
-        request = OpenAiChatCompletionRequest.model_validate(payload)
+        schema = _OpenCodeChatCompletionRequest if opencode_session else OpenAiChatCompletionRequest
+        request = schema.model_validate(payload)
     except ValidationError as exc:
         # Report schema locations only: never include input values or prompts.
         known = {'seed', 'user', 'metadata', 'reasoning_effort', 'verbosity', 'parallel_tool_calls', 'response_format', 'store'}.union(*(model.model_fields for model in (

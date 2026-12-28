@@ -225,10 +225,10 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
   return (
     <AssistantPanel component="section" aria-label="Действия в чате" elevation={0}
       sx={{
-        p: 1,
-        '& button': { minHeight: { xs: 44, sm: 36 } },
+        p: 0.875,
+        '& button': { minHeight: { xs: 44, sm: 34 } },
         '& [data-review-item] + [data-review-item]': { borderTop: '1px solid', borderColor: 'divider', pt: 1 },
-        '&& button.MuiButton-root': { minHeight: { xs: 44, sm: 40 } },
+        '&& button.MuiButton-root': { minHeight: { xs: 44, sm: 34 } },
         '& button:focus-visible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: 2 },
       }}
       onClickCapture={(event) => { if (!foreground || !event.nativeEvent.isTrusted) event.stopPropagation(); }}>
@@ -269,7 +269,7 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
               && !(card.preview?.mail?.saved_document && card.preview.mail.saved_document.file_name);
             return (
               <Stack key={card.id} spacing={0.5} data-review-item sx={{ display: resuming ? 'none' : undefined }}>
-                <ActionCard embedded message={message} actionCard={card}
+                <ActionCard embedded message={message} actionCard={card} previewActive={foreground && !resuming}
                   attachmentPicker={waitingAttachment && activeSessionId != null ? (onBusyChange) => (
                     <DesktopMailAttachment foreground={foreground && !resuming} onBusyChange={onBusyChange} actionType={card.action_type} actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
                       userId={userId} documents={availableDocuments} getSharedController={getSharedController}

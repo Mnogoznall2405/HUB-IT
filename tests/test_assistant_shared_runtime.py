@@ -8,6 +8,8 @@ because the fixture cannot sign real grants.
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 from contextlib import ExitStack
 import os
@@ -530,6 +532,33 @@ def test_shared_cross_session_write_revalidates(shared_env, monkeypatch):
             assert written["channel"] == second["channel"]
             assert written["message"]["method"] == "POST"
             assert len(revalidate_calls) > baseline, "cross-session write must revalidate first"
+
+
+def test_shared_large_prompt_passes_intact_but_session_create_keeps_old_limit(shared_env):
+    with _connect(shared_env) as ws:
+        ws.send_text(_open_message(instance="7" * 32, request="o1"))
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(io.BufferedReader(proc.test_read, buffer_size=65536))
+        opened = reader.read_json()
+        _write_helper_frame(proc, opened["channel"], {
+            "type": "opencode.openResult", "version": 1, "requestId": "o1", "status": "bound", "workingDirectory": None,
+        })
+        assert json.loads(ws.receive_text())["status"] == "bound"
+        text = "Я" * 65536
+        body = json.dumps({"text": text, "metadata": {"displayText": text}}, ensure_ascii=False).encode("utf-8")
+        request = {
+            "type": "opencode.apiRequest", "version": 1, "requestId": "w1", "instanceId": "7" * 32,
+            "method": "POST", "path": "/api/session/ses_" + "x" * 26 + "/prompt",
+            "bodyBase64": base64.b64encode(body).decode("ascii"),
+        }
+        ws.send_text(json.dumps(request))
+        envelope = reader.read_json()
+        assert envelope["channel"] == opened["channel"]
+        assert base64.b64decode(envelope["message"]["bodyBase64"]) == body
+        ws.send_text(json.dumps({**request, "requestId": "w2", "path": "/api/session"}))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
 
 
 def test_shared_host_actions_never_forwarded(shared_env):

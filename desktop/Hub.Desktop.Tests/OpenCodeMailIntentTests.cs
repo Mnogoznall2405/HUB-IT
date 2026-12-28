@@ -374,8 +374,10 @@ public sealed class OpenCodeMailIntentTests
         Assert.Equal(1, handler.Calls);
     }
 
-    [Fact]
-    public async Task OrdinaryChangedTextResubmitDropsTheApproval()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OrdinaryChangedTextResubmitDropsTheApproval(bool large)
     {
         var headers = Headers();
         var handler = new FakeIssuerHandler();
@@ -384,7 +386,8 @@ public sealed class OpenCodeMailIntentTests
 
         // The ordinary relay path stays unrestricted (returns true) but the mismatched
         // fingerprint kills the stale authority; nothing new is minted either way.
-        Assert.True(intents.ObservePrompt(Prompt(SessionA, "msg_alpha1", "подменённый текст"), approved: false));
+        var changed = large ? new string('Я', 65536) : "подменённый текст";
+        Assert.True(intents.ObservePrompt(Prompt(SessionA, "msg_alpha1", changed), approved: false));
 
         var bound = await intents.BindAsync(McpMetadata(), Permit(), McpCallBody(SessionA, "msg_alpha1"), CancellationToken.None);
         Assert.False(bound.InjectedHeaders.ContainsKey("x-hub-mail-intent"));

@@ -14,7 +14,7 @@ public sealed record OpenCodeApiPolicyOptions
     public bool EnableQuestionReplies { get; init; }
     public IReadOnlySet<string> ApprovedAgents { get; init; } = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" };
     public IReadOnlySet<string> ApprovedModels { get; init; } = new HashSet<string>(StringComparer.Ordinal);
-    public int MaxPromptTextBytes { get; init; } = 16 * 1024;
+    public int MaxPromptTextBytes { get; init; } = 128 * 1024;
     public int MaxTitleLength { get; init; } = 200;
 }
 
@@ -38,6 +38,9 @@ public sealed record OpenCodeApiPolicyRejection(string Code, string Message);
 
 public static class OpenCodeApiPolicy
 {
+    // The UTF-8 prompt and its displayText echo can each expand up to sixfold
+    // when Utf8JsonWriter normalizes the request for the second validation.
+    public const int MaxPromptBodyBytes = 2 * 1024 * 1024;
     private const int MaxRequestTargetLength = 2048;
     private const int MaxQueryLength = 2048;
     private const int MaxQueryParameterCount = 12;
@@ -300,6 +303,10 @@ public static class OpenCodeApiPolicy
         return pathOnly + "?" + canonicalQuery;
     }
 
+    public static bool IsPromptPost(string? method, string? path) =>
+        method == "POST" && path is not null &&
+        TryMatchOwnedSessionAction(path, "/api/session/", out _, out var action) && action == "prompt";
+
     public static bool IsValidSessionId(string? value)
     {
         return value is not null
@@ -369,7 +376,8 @@ public static class OpenCodeApiPolicy
             return false;
         }
 
-        var bodyLimit = pathOnly == "/api/hub-documents/upload" ? 64 * 1024 : 48 * 1024;
+        var bodyLimit = IsPromptPost(method, path) ? MaxPromptBodyBytes
+            : pathOnly == "/api/hub-documents/upload" ? 64 * 1024 : 48 * 1024;
         if (body is not null && body.Length > bodyLimit)
         {
             rejection = new OpenCodeApiPolicyRejection("body-too-large", "The API request body exceeds the broker limit.");

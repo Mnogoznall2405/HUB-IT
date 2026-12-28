@@ -1,3 +1,5 @@
+import AttachmentOpen from '../aiAgent/AttachmentOpen';
+import { chatAttachmentsAPI } from '../../api/chatAttachments';
 import { ReviewHeading, ReviewMail, ReviewTask, reviewButtons, reviewStyle } from '../aiAgent/AssistantReview';
 import { keyframes } from '@emotion/react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
@@ -582,7 +584,7 @@ export const ForwardedMailSource = memo(function ForwardedMailSource({ source })
   );
 });
 
-export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false, historyScope, onCheckStatus, attachmentPicker }) {
+export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false, historyScope, onCheckStatus, attachmentPicker, previewActive = true }) {
   const [busy, setBusy] = useState('');
   const [attaching, setAttaching] = useState(false);
   const [historyBusyId, setHistoryBusyId] = useState('');
@@ -732,7 +734,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
     .map((format) => String(format || '').trim().toLowerCase())
     .filter((format) => supportedDocumentFormats.includes(format));
   const statusLabel = needsCheck && rawStatus === 'pending' ? 'Нужна проверка' : mailOutcomeUnknown ? 'Результат отправки неизвестен' : {
-    pending: mailWaitingAttachment ? (Number(mail?.required_attachment_count) > 1 ? 'Добавьте файлы' : 'Нужно вложение') : 'Ожидает подтверждения',
+    pending: mailWaitingAttachment ? (Number(mail?.required_attachment_count) > 1 ? 'Добавьте файлы' : 'Нужно вложение') : review && isOfficeMail ? 'Не отправлено' : 'Ожидает подтверждения',
     executing: 'Выполняется',
     confirmed: isOfficeMail ? 'Письмо отправлено' : 'Выполнено',
     cancelled: 'Отменено',
@@ -807,7 +809,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
         ...(review && reviewStyle),
       }}
     >
-      <Stack spacing={review ? 1.25 : 0.7}>
+      <Stack spacing={review ? 0.75 : 0.7}>
         {review ? (
           <ReviewHeading actionType={actionType} summary={showSummary ? summary : ''}
             title={actionType === 'office.task.create' && status === 'confirmed' ? 'Задача создана' : title}
@@ -852,7 +854,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
               : historyWaiting && !historyDesktopUnbound ? 'Выберите документ из общего чата. Без вложения письмо не отправится.'
               : mailWaitingAttachment && !historyCard ? (attachmentPicker ? '' : 'Прикрепите документ в ассистенте перед отправкой.')
               : historyDesktopUnbound ? 'Без вложения отправка недоступна.'
-              : isPending && review ? 'Письмо не отправлено. Проверьте получателей и текст.'
+              : isPending && review ? ''
               : isPending ? 'Черновик готов. Письмо не отправлено — проверьте его и подтвердите отправку.'
               : status === 'executing' ? 'Отправляю письмо. Повторное подтверждение не требуется.'
                 : status === 'expired' ? 'Срок подтверждения истёк. Для отправки нужен новый черновик.'
@@ -1023,7 +1025,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
         {mail ? (
           <Stack spacing={review ? 1 : 0.35} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             {review ? (
-              <ReviewMail pending={isPending} mail={mail} isForward={isForward} body={mailBody} anchor={recipientAnchor} />
+              <ReviewMail actionId={previewActive ? card.id : null} pending={isPending} mail={mail} isForward={isForward} body={mailBody} anchor={recipientAnchor} />
             ) : (
               <>
                 {isForward && (
@@ -1097,13 +1099,22 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 )) : null}
               </>
             )}
-            <PinnedReports mail={mail} actionId={card.id} pending={isPending} />
+            <PinnedReports mail={mail} actionId={card.id} pending={isPending && previewActive} />
             {historyPins && historyPins.length > 0 ? (
               <Stack spacing={0.25} aria-label="Документы из общего чата">
                 {historyPins.map((pin) => (
-                  <Typography key={pin.attachment_id} sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
-                    {`Вложение из общего чата: ${formatPinnedSavedDocument(pin)} · Сообщение №${pin.sequence}`}
-                  </Typography>
+                  <Box key={pin.attachment_id} sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <Typography sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                      {`Вложение из общего чата: ${formatPinnedSavedDocument(pin)} · Сообщение №${pin.sequence}`}
+                    </Typography>
+                    {review && isPending && previewActive && pin.message_id && pin.attachment_id && pin.sha256 && (
+                      <AttachmentOpen name={pin.file_name} size={Number(pin.size)} digest={pin.sha256}
+                        read={async (signal) => {
+                          const { data } = await chatAttachmentsAPI.downloadAttachment(pin.message_id, pin.attachment_id, { signal });
+                          return new File([data], pin.file_name, { type: 'application/octet-stream' });
+                        }} />
+                    )}
+                  </Box>
                 ))}
               </Stack>
             ) : null}
@@ -1225,17 +1236,19 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
               </>
             ) : (
               <>
-                <Button
-                  size="small"
-                  variant="contained"
-                  data-check-address={review && isOfficeMail && recipientAnchor === 'unanchored' ? 'true' : undefined}
-                  onClick={() => runAction('confirm')}
-                  disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
-                  sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}
-                >
-                  {busy === 'confirm' ? 'Выполняю...' : confirmLabel}
-                </Button>
-                {isOfficeMail && typeof onEditAction === 'function' ? (
+                {!(review && mailWaitingAttachment && attachmentPicker) && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    data-check-address={review && isOfficeMail && recipientAnchor === 'unanchored' ? 'true' : undefined}
+                    onClick={() => runAction('confirm')}
+                    disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
+                    sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}
+                  >
+                    {busy === 'confirm' ? 'Выполняю...' : confirmLabel}
+                  </Button>
+                )}
+                {isOfficeMail && !(review && mailWaitingAttachment && attachmentPicker) && typeof onEditAction === 'function' ? (
                   <Button size="small" variant="outlined" disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
                     onClick={() => onEditAction(card, message)}
                     sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}>

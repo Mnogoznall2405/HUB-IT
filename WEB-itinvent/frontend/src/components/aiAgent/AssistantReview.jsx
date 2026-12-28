@@ -14,6 +14,7 @@ import WarningAmberRounded from '@mui/icons-material/WarningAmberRounded';
 import InfoOutlined from '@mui/icons-material/InfoOutlined';
 import LockOutlined from '@mui/icons-material/LockOutlined';
 import BlockOutlined from '@mui/icons-material/BlockOutlined';
+import AttachmentOpen from './AttachmentOpen';
 import { formatFileSize } from '../../lib/myFilesPreview';
 
 const symbols = {
@@ -23,10 +24,10 @@ const symbols = {
   'chat.message.send': ChatBubbleOutlineRounded,
 };
 
-const small = { fontSize: 'max(13px, 0.8125rem)', lineHeight: 1.45, color: 'text.secondary' };
-const normal = { fontSize: 'max(14px, 0.9375rem)', lineHeight: 1.45, overflowWrap: 'anywhere' };
+const small = { fontSize: 'max(13px, 0.8125rem)', lineHeight: 1.32, color: 'text.secondary' };
+const normal = { fontSize: 'max(14px, 0.875rem)', lineHeight: 1.35, overflowWrap: 'anywhere' };
 const scrollText = {
-  ...normal, whiteSpace: 'pre-wrap', maxHeight: 210, overflowY: 'auto', userSelect: 'text',
+  ...normal, whiteSpace: 'pre-wrap', maxHeight: 'min(16dvh, 108px)', overflowY: 'auto', userSelect: 'text',
   scrollbarGutter: 'stable', px: 0.25, mx: -0.25,
 };
 export const reviewStyle = {
@@ -34,7 +35,7 @@ export const reviewStyle = {
   containerName: 'hub-review',
   minWidth: 0,
   overflowWrap: 'anywhere',
-  p: { xs: '6px', sm: '10px' },
+  px: 0.5, py: 0.25,
   color: 'text.primary',
   '& :is([tabindex="0"], summary):focus-visible': {
     outline: '2px solid currentColor', outlineOffset: 2, borderRadius: '4px',
@@ -46,11 +47,11 @@ export const reviewStyle = {
 };
 
 export const reviewButtons = (theme, sticky = true) => ({
-  display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap',
-  borderTop: '1px solid', borderColor: 'divider', pt: 1.25,
+  display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap',
+  borderTop: '1px solid', borderColor: 'divider', pt: 0.75,
   '&& .MuiButton-root': {
     fontWeight: 600, fontSize: 'max(14px, 0.875rem)', letterSpacing: 0,
-    minHeight: 40, px: 1.75, py: 0.75, lineHeight: 1.4, borderRadius: '9px', boxShadow: 'none',
+    minHeight: 34, px: 1.25, py: 0.5, lineHeight: 1.4, borderRadius: '9px', boxShadow: 'none',
     '&.Mui-disabled': {
       bgcolor: 'action.disabledBackground', borderColor: 'transparent', color: 'text.secondary', opacity: 0.72,
     },
@@ -63,7 +64,7 @@ export const reviewButtons = (theme, sticky = true) => ({
     '&.MuiButton-outlined:not(.Mui-disabled)': { color: 'text.primary', borderColor: 'divider' },
   },
   '@container hub-review (min-width: 430px)': {
-    position: sticky ? 'sticky' : 'static', bottom: 0, zIndex: 1, pb: 0.5,
+    position: sticky ? 'sticky' : 'static', bottom: 0, zIndex: 1, pb: 0.25,
     bgcolor: theme.palette.mode === 'dark' ? '#1d1d1d' : '#fff',
   },
   '@container hub-review (max-width: 429px)': {
@@ -79,23 +80,23 @@ export function ReviewHeading({ actionType, title, summary, label, status, uncer
   const State = completed ? CheckCircleOutlineRounded : warning ? ErrorOutlineRounded : status === 'cancelled' ? BlockOutlined : ScheduleRounded;
   const tone = completed ? 'success.main' : warning ? 'warning.main' : 'text.secondary';
   return (
-    <Stack spacing={1.5}>
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, flexWrap: 'wrap' }}>
-        <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minWidth: 0 }}>
+    <Stack spacing={0.75}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.75, flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <Box sx={(theme) => ({
-            display: 'grid', placeItems: 'center', width: 34, height: 34, flexShrink: 0, borderRadius: '10px',
+            display: 'grid', placeItems: 'center', width: 28, height: 28, flexShrink: 0, borderRadius: '10px',
             color: theme.palette.mode === 'dark' ? 'primary.light' : 'primary.dark',
             bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.22 : 0.09),
           })}>
-            <Mark sx={{ fontSize: 21 }} />
+            <Mark sx={{ fontSize: 18 }} />
           </Box>
-          <Typography component="h3" sx={{ fontWeight: 650, fontSize: 'max(17px, 1.0625rem)', lineHeight: 1.25, letterSpacing: '-0.01em' }}>
+          <Typography component="h3" sx={{ fontWeight: 650, fontSize: 'max(15px, 0.9375rem)', lineHeight: 1.25, letterSpacing: '-0.01em' }}>
             {title}
           </Typography>
         </Stack>
         <Box component="span" role="status" sx={(theme) => ({
           ...small, color: tone, display: 'inline-flex', alignItems: 'center', gap: 0.65, fontWeight: 500,
-          borderRadius: '8px', py: 0.5, px: 1, maxWidth: '100%',
+          borderRadius: '8px', py: 0.375, px: 0.75, maxWidth: '100%',
           bgcolor: completed ? alpha(theme.palette.success.main, 0.1)
             : warning ? alpha(theme.palette.warning.main, 0.1) : 'action.hover',
         })}>
@@ -103,22 +104,22 @@ export function ReviewHeading({ actionType, title, summary, label, status, uncer
           {label}
         </Box>
       </Box>
-      {summary && <Typography sx={{ ...normal, fontSize: 'max(17px, 1.0625rem)', fontWeight: 600 }}>{summary}</Typography>}
+      {summary && <Typography sx={{ ...normal, fontSize: 'max(15px, 0.9375rem)', fontWeight: 600 }}>{summary}</Typography>}
     </Stack>
   );
 }
 
 export function ReviewTask({ fields, text, label }) {
   return (
-    <Stack spacing={1.75}>
+    <Stack spacing={0.75}>
       {text && (
         <Box role="region" aria-label={label} tabIndex={0} sx={scrollText}>{String(text)}</Box>
       )}
       <Box component="dl" sx={{
-        m: 0, display: 'grid', gap: '12px 20px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(204px, 100%), 1fr))',
-        borderRadius: '10px', bgcolor: 'action.hover', px: 1.75, py: 1.5,
+        m: 0, display: 'grid', gap: '6px 12px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(165px, 100%), 1fr))',
+        borderRadius: '10px', bgcolor: 'action.hover', px: 1.25, py: 0.75,
         '@container hub-review (max-width: 445px)': {
-          gap: '9px', px: 1.25, py: 1.25,
+          gridTemplateColumns: '1fr', gap: '5px', px: 1, py: 0.75,
           '& > div': { display: 'grid', gridTemplateColumns: 'minmax(0, 35%) minmax(0, 1fr)', gap: 1 },
         },
       }}>
@@ -143,15 +144,23 @@ export function ReviewTask({ fields, text, label }) {
   );
 }
 
-export function ReviewFile({ file, saved = false }) {
+export function ReviewFile({ file, saved = false, actionId, index }) {
   const bytes = Number(saved ? file.size : file.size_bytes);
   return (
     <Stack direction="row" alignItems="flex-start" spacing={1} aria-label={saved ? 'Закреплённый документ' : undefined}
-      sx={{ bgcolor: 'action.hover', borderRadius: '9px', px: 1.25, py: 0.75 }}>
+      sx={{ bgcolor: 'action.hover', borderRadius: '9px', px: 1, py: 0.25, alignItems: 'center' }}>
       <AttachFileRounded sx={{ fontSize: 19, mt: 0.25, color: 'text.secondary' }} />
       <Box sx={{
         minWidth: 0, flex: 1,
-        '@container hub-review (min-width: 500px)': {
+        '@container hub-review (max-width: 389px)': {
+          display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.25,
+          '& > div': { flex: 1, minWidth: 0 },
+          '& > details[open]': { width: '100%' },
+          '& summary': { display: 'grid', placeItems: 'center', minWidth: 38, minHeight: 40 },
+          '& summary > span': { display: 'none' },
+          '& summary > svg': { display: 'block' },
+        },
+        '@container hub-review (min-width: 390px)': {
           display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '2px 12px',
           '& > details': { marginInlineStart: 'auto' }, '& > details[open]': { width: '100%' },
         },
@@ -159,14 +168,19 @@ export function ReviewFile({ file, saved = false }) {
         <Box sx={{ display: 'flex', alignItems: 'baseline', gap: '2px 10px', flexWrap: 'wrap' }}>
           <Box component="bdi" sx={{ ...normal, fontWeight: 600 }}>{file.file_name}</Box>
           {Number.isFinite(bytes) && <Box sx={small}>{formatFileSize(bytes)}</Box>}
-          {saved && <Box sx={small}>Из Моих файлов</Box>}
+          {saved && actionId && file.sha256 && (
+            <AttachmentOpen name={file.file_name} size={bytes} digest={file.sha256} actionId={actionId} index={index} />
+          )}
         </Box>
         {file.sha256 && (
           <Box component="details" sx={{ ...small, '&[open] summary': { mb: 0.75 } }}>
             <Box component="summary" sx={{
               width: 'fit-content', minHeight: { xs: 32, sm: 26 }, lineHeight: { xs: '32px', sm: '26px' }, cursor: 'pointer',
               textDecoration: 'underline', textUnderlineOffset: '3px', textDecorationColor: 'divider',
-            }}>Сведения о файле</Box>
+            }} aria-label="Сведения о файле">
+              <span>Сведения о файле</span>
+              <InfoOutlined sx={{ fontSize: 19, display: 'none' }} />
+            </Box>
             {Number.isFinite(bytes) && <Box>{bytes} байт</Box>}
             <Box component="code" sx={{ display: 'block', overflowWrap: 'anywhere' }}>SHA-256 {file.sha256}</Box>
           </Box>
@@ -195,7 +209,7 @@ export function DeliveryNotice({ mail, isForward, anchor, pending }) {
     <>
       {(differentReply || multipleReply) && (
         <Stack direction="row" spacing={1} alignItems="flex-start" sx={(theme) => ({
-          ...normal, borderRadius: '9px', p: 1.25, bgcolor: alpha(theme.palette.primary.main, 0.09),
+          ...normal, borderRadius: '9px', p: 0.75, bgcolor: alpha(theme.palette.primary.main, 0.09),
         })}>
           <InfoOutlined sx={{ fontSize: 19, color: 'primary.main' }} />
           <Box sx={{ minWidth: 0 }}>
@@ -206,7 +220,7 @@ export function DeliveryNotice({ mail, isForward, anchor, pending }) {
       )}
       {checkAddress && (
         <Stack role="alert" direction="row" alignItems="flex-start" spacing={1} sx={(theme) => ({
-          p: 1.25, borderRadius: '9px', bgcolor: alpha(theme.palette.warning.main, 0.1), color: 'text.primary',
+          p: 0.75, borderRadius: '9px', bgcolor: alpha(theme.palette.warning.main, 0.1), color: 'text.primary',
           borderInlineStart: '3px solid', borderColor: 'warning.main',
         })}>
           <WarningAmberRounded sx={{ color: 'warning.main', fontSize: 19 }} />
@@ -215,9 +229,6 @@ export function DeliveryNotice({ mail, isForward, anchor, pending }) {
             {anchor === 'unanchored'
               ? 'Сверьте всех получателей с вашим запросом.'
               : 'Не удалось сверить получателей с вашим запросом.'}
-            <Box sx={{ mt: 0.5 }}>
-              Если адрес неверный, отмените черновик и укажите нужный адрес в чате.
-            </Box>
           </Box>
         </Stack>
       )}
@@ -225,13 +236,13 @@ export function DeliveryNotice({ mail, isForward, anchor, pending }) {
   );
 }
 
-export function ReviewMail({ mail, isForward, body, anchor, pending }) {
+export function ReviewMail({ mail, isForward, body, anchor, pending, actionId }) {
   const source = isForward ? mail.forward_source : mail.reply_source;
   const pinned = isForward || mail.delivery_pinned === true;
   const to = Array.isArray(mail.to) ? mail.to : [];
   const files = Array.isArray(source?.attachments) && isForward ? source.attachments : [];
   const saved = [mail.saved_document, ...(Array.isArray(mail.additional_documents) ? mail.additional_documents : [])]
-    .filter((pin) => pin && typeof pin === 'object' && pin.file_name);
+    .map((file, index) => ({ file, index })).filter(({ file }) => file && typeof file === 'object' && file.file_name);
   const fields = [
     ['Кому', to.join(', ') || 'не указано'],
     ['Копия', Array.isArray(mail.cc) && mail.cc.join(', ')],
@@ -240,9 +251,9 @@ export function ReviewMail({ mail, isForward, body, anchor, pending }) {
     ['Тема', mail.subject || 'без темы'],
   ];
   return (
-    <Stack spacing={1.125} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+    <Stack spacing={0.625} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
       <Box component="dl" sx={{
-        m: 0, display: 'grid', gap: '4px 16px', gridTemplateColumns: 'fit-content(32%) minmax(0, 1fr)',
+        m: 0, display: 'grid', gap: '2px 12px', gridTemplateColumns: 'fit-content(32%) minmax(0, 1fr)',
         '@container hub-review (max-width: 286px)': { gap: '2px', gridTemplateColumns: 'minmax(0, 1fr)', '& dd': { mb: 0.75 } },
       }}>
         {fields.filter(([, value]) => value).map(([field, value]) => (
@@ -267,7 +278,7 @@ export function ReviewMail({ mail, isForward, body, anchor, pending }) {
       <DeliveryNotice mail={mail} isForward={isForward} pending={pending} anchor={anchor} />
       {isForward && !body && <Box sx={small}>Без комментария</Box>}
       {body && (
-        <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 1.25 }}>
+        <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 0.75 }}>
           {isForward && <Box sx={{ ...small, mb: 0.4 }}>Комментарий</Box>}
           <Box role="region" tabIndex={0} aria-label={isForward ? 'Комментарий' : 'Текст письма'} sx={scrollText}>{body}</Box>
         </Box>
@@ -278,7 +289,7 @@ export function ReviewMail({ mail, isForward, body, anchor, pending }) {
           <Box sx={{ fontSize: 'max(14px, 0.875rem)', fontWeight: 600, lineHeight: 1.45 }}>{source?.subject || 'без темы'}</Box>
           {isForward && (
             <Box component="blockquote" role="region" tabIndex={0} aria-label="Цитата исходного письма"
-              sx={{ ...scrollText, m: 0, mt: 0.5, maxHeight: 156, fontSize: 'max(14px, 0.875rem)' }}>
+              sx={{ ...scrollText, m: 0, mt: 0.5, maxHeight: 90, fontSize: 'max(14px, 0.875rem)' }}>
               {source?.quote || 'Нет текста'}
             </Box>
           )}
@@ -289,7 +300,10 @@ export function ReviewMail({ mail, isForward, body, anchor, pending }) {
         <Box sx={small}>Вложения · {isForward ? files.length : Number(mail.attachment_count)}</Box>
       )}
       {files.map((file, i) => <ReviewFile key={i} file={file} />)}
-      {saved.map((file, i) => <ReviewFile key={i} saved file={file} />)}
+      {saved.map(({ file, index }) => (
+        <ReviewFile key={[actionId, index, file.sha256, pending].join(':')} saved file={file}
+          actionId={pending ? actionId : null} index={index} />
+      ))}
     </Stack>
   );
 }

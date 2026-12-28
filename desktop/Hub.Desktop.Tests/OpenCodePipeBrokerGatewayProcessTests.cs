@@ -170,6 +170,83 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         }
     }
 
+    [Theory]
+    [InlineData("general")]
+    [InlineData("explore")]
+    public async Task RealSubagentReturnsResultThroughHubGatewayEgress(string agent)
+    {
+        if (Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS") != "1") return;
+
+        const string childPrompt = "offline-delegation-child";
+        const string childResult = "result-only-from-child-174";
+        using var gateway = new MockOpenAiServer();
+        var delegated = 0;
+        var received = 0;
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.Responder = request =>
+        {
+            if (!request.Path.EndsWith("/llm/v1/chat/completions", StringComparison.Ordinal))
+                return new MockOpenAiServer.MockHttpResponse("application/json", "{}");
+
+            using var body = JsonDocument.Parse(request.Body);
+            var user = LastUserText(request.Body);
+            object delta = new { content = "done" };
+            var finish = "stop";
+            if (user.Contains("<background-result", StringComparison.Ordinal) && user.Contains(childResult, StringComparison.Ordinal))
+            {
+                returned.TrySetResult();
+            }
+            else if (user.Contains(childPrompt, StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref received);
+                delta = new { content = childResult };
+            }
+            else if (body.RootElement.TryGetProperty("tools", out _) && Interlocked.CompareExchange(ref delegated, 1, 0) == 0)
+            {
+                var arguments = JsonSerializer.Serialize(new { agent, description = "Check delegation", prompt = childPrompt });
+                var call = new { index = 0, id = "call_child", type = "function", function = new { name = "subagent", arguments } };
+                delta = new { tool_calls = new[] { call } };
+                finish = "tool_calls";
+            }
+
+            static string Chunk(object delta, string? finish_reason) => "data: " + JsonSerializer.Serialize(new
+            {
+                id = "chatcmpl-delegation", choices = new[] { new { index = 0, delta, finish_reason } },
+            }) + "\n\n";
+            return new MockOpenAiServer.MockHttpResponse("text/event-stream",
+                Chunk(delta, null) + Chunk(new { }, finish) + "data: [DONE]\n\n");
+        };
+
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(new Uri($"http://127.0.0.1:{gateway.Port}"),
+            new OpenCodeAssistantGrantEvidence("hubag1.test-only-claims.test-only-sig", "2099-01-01T00:00:00Z", "auto", ["auto"]));
+        using var harness = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve(), useProjectDirectory: true);
+        using var handler = new OpenCodeEgressHttpMessageHandler();
+        await using var broker = harness.CreateBroker(runtime.EgressPolicy, handler, runtime.ConfigJson);
+        await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+        async Task<byte[]> Post(string path, object? payload, int status)
+        {
+            var request = payload == null
+                ? new OpenCodeApiRequestMetadata("POST", path, [])
+                : new OpenCodeApiRequestMetadata("POST", path, [new("content-type", "application/json")], JsonSerializer.SerializeToUtf8Bytes(payload));
+            await using var stream = await broker.StartApiRequestAsync(request).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var response = await ReadResponseBody(stream, TimeSpan.FromSeconds(30));
+            Assert.Equal(status, (await stream.ResponseStart).Status);
+            return response;
+        }
+
+        using var session = JsonDocument.Parse(await Post("/api/session", new { title = "Offline delegation" }, 200));
+        var id = session.RootElement.GetProperty("data").GetProperty("id").GetString();
+        await Post($"/api/session/{id}/prompt", new { text = "Delegate this check" }, 200);
+        // Subagent calls return a running handle. The result arrives as a later user-role
+        // background event, possibly after the parent has already gone idle once.
+        await returned.Task.WaitAsync(TimeSpan.FromSeconds(25));
+        await Post($"/api/experimental/session/{id}/wait", null, 204);
+        Assert.Equal(1, Volatile.Read(ref delegated));
+        Assert.Equal(1, Volatile.Read(ref received));
+        await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private static string LastUserText(string body)
     {
         try

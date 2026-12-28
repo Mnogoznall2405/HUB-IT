@@ -6,7 +6,7 @@ import asyncio
 from backend.api.v1.chat._shim import chat_api
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import JSONResponse
 
 from backend.api.deps import ensure_user_permission, get_current_session_id, require_permission
@@ -409,6 +409,33 @@ async def share_ai_document(
         raise HTTPException(status_code=403, detail="Действие недоступно.") from exc
     except Exception as exc:
         chat_api()._raise_chat_http_error(exc)
+
+
+@router.get("/ai/actions/{action_id}/mail-attachments/{index}", response_class=Response)
+async def read_ai_mail_attachment(
+    action_id: str = Path(..., min_length=1, max_length=64),
+    index: int = Path(..., ge=0, le=4),
+    current_user: User = Depends(require_permission(PERM_CHAT_AI_USE)),
+):
+    """Owner-only read of a pending mail card's primary file (0) or additional file (1–4)."""
+    from backend.ai_chat.action_cards import SavedDocumentUnavailableError
+    from backend.ai_chat.action_inbox import read_pending_mail_attachment
+
+    ensure_user_permission(current_user, PERM_CHAT_READ)
+    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
+    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    try:
+        data = await chat_api()._run_chat_read_call(
+            read_pending_mail_attachment, current_user=current_user, action_id=action_id, index=index,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Вложение недоступно.", headers=headers) from exc
+    except SavedDocumentUnavailableError as exc:
+        raise HTTPException(status_code=409, detail="Файл изменён или недоступен.", headers=headers) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Действие недоступно.", headers=headers) from exc
+    return Response(data, media_type="application/octet-stream", headers={**headers, "Content-Disposition": "attachment"})
 
 
 @router.post("/ai/actions/{action_id}/documents")

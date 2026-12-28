@@ -15,6 +15,7 @@ import {
 } from '@mui/material';
 
 import { mailAPI } from '../../api/client';
+import AttachmentOpen from '../../components/aiAgent/AttachmentOpen';
 import { DeliveryNotice, ReviewFile } from '../../components/aiAgent/AssistantReview';
 import { ForwardedMailSource, mailActionSubmitLabel } from '../../components/chat/ChatBubble';
 import { sanitizeMailHtmlFragment } from '../../components/mail/mailHtmlContent';
@@ -209,10 +210,14 @@ export default function AiMailActionEditDialog({
           {isForward ? <ForwardedMailSource source={mail.forward_source} /> : pinnedFiles.length > 1 ? (
             <Stack spacing={0.75} sx={{ minWidth: 0 }}>
               <Typography variant="body2" fontWeight={600}>Закреплённые вложения · {pinnedFiles.length}</Typography>
-              {pinnedFiles.map((file, i) => <ReviewFile key={i} saved file={file} />)}
+              {pinnedFiles.map((file, i) => <ReviewFile key={i} saved file={file} actionId={actionCard.id} index={i} />)}
             </Stack>
           ) : pinnedDocument ? (
-            <Alert severity="info" sx={{ overflowWrap: 'anywhere' }}>
+            <Alert severity="info" sx={{ overflowWrap: 'anywhere' }}
+              action={pinnedDocument.sha256 && actionCard.id ? (
+                <AttachmentOpen name={pinnedDocument.file_name} size={Number(pinnedDocument.size)}
+                  digest={pinnedDocument.sha256} actionId={actionCard.id} index={0} />
+              ) : null}>
               {`Вложение закреплено и не может быть изменено: ${formatPinnedSavedDocument(pinnedDocument)}`}
             </Alert>
           ) : pinnedDelivery ? null : (

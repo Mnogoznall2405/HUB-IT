@@ -1,11 +1,13 @@
 /* global WebSocket, URL, window */
 import { API_V1_BASE } from '../api/http';
 import { BROWSER_ACCOUNT_EVENT } from './browserAccountSession';
+import { isPromptPost } from './opencodeHistory';
 
 // One browser websocket line is one bounded protocol envelope. The budgets mirror the
 // server relay: nothing larger can ever be legitimate, and a stuck peer must not grow
 // the browser-side send buffer without bound.
 const MAX_OUTBOUND_LINE_BYTES = 96 * 1024;
+const MAX_PROMPT_LINE_BYTES = 3 * 1024 * 1024;
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 const MAX_INBOUND_MESSAGE_CHARS = 1024 * 1024;
 
@@ -246,8 +248,10 @@ export function createSharedOpenCodeChannel({ instanceId, onMessage, onDisconnec
     } catch {
       return false;
     }
-    if (textEncoder.encode(line).length > MAX_OUTBOUND_LINE_BYTES) return false;
-    if (socket.bufferedAmount + textEncoder.encode(line).length > MAX_BUFFERED_BYTES) return false;
+    const prompt = message.type === 'opencode.apiRequest' && isPromptPost(message);
+    const bytes = textEncoder.encode(line).length;
+    if (bytes > (prompt ? MAX_PROMPT_LINE_BYTES : MAX_OUTBOUND_LINE_BYTES)) return false;
+    if (socket.bufferedAmount + bytes > (prompt ? MAX_PROMPT_LINE_BYTES : MAX_BUFFERED_BYTES)) return false;
     try {
       socket.send(line);
       return true;

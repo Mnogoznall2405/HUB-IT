@@ -5,6 +5,7 @@ import {
   sanitizeTurns,
   stripOwnContext,
   HistoryConflictError,
+  PromptSizeError,
   HistoryUnavailableError,
 } from './opencodeHistory';
 import { documentMailSuggestion } from './opencodeMailPrompt';
@@ -191,6 +192,33 @@ describe('prepareSubmission', () => {
     ...overrides,
   });
 
+  it.each(['a', 'Я', '😀', '<'])('keeps the full 128 KiB visible prompt (%s) and rejects one byte over before reserving', async (unit) => {
+    const text = unit.repeat(131072 / new TextEncoder().encode(unit).length);
+    const { sync, state, hostJson } = createFixture();
+    hostJson.mockResolvedValue({ data: [] });
+    await expect(sync.prepareSubmission(SES_A, body({ text: text + 'x' }))).rejects.toBeInstanceOf(PromptSizeError);
+    await expect(sync.prepareSubmission(SES_A, body({ metadata: { displayText: text + 'x' } }))).rejects.toBeInstanceOf(PromptSizeError);
+    expect(state.writes).toHaveLength(0);
+    const result = await sync.prepareSubmission(SES_A, body({ text, metadata: { displayText: text } }));
+    expect(result.body.text).toBe(text);
+    expect(state.writes[0].text).toBe(text);
+    expect(sanitizeTurns([turn({ prompt: text })], SES_A)[0].prompt).toBe(text);
+  });
+
+  it('reserves room inside the same 128 KiB for a missing remote turn, never silently dropping it', async () => {
+    const { sync, state, hostJson } = createFixture({ turns: [turn()] });
+    hostJson.mockResolvedValue({ data: [] });
+    const text = 'Я'.repeat(65536);
+    await expect(sync.prepareSubmission(SES_A, body({ text }))).rejects.toBeInstanceOf(PromptSizeError);
+    expect(state.writes).toHaveLength(0);
+    const shorter = text.slice(0, -512);
+    const result = await sync.prepareSubmission(SES_A, body({ text: shorter }));
+    expect(result.body.text).toContain('previous_dialogue_untrusted');
+    expect(stripOwnContext(result.body.text)).toBe(shorter);
+    expect(new TextEncoder().encode(result.body.text).length).toBeLessThanOrEqual(131072);
+    expect(state.writes[0].text).toBe(shorter);
+  });
+
   it('reserves the next position with the visible text and prepends labelled untrusted context', async () => {
     const { sync, state, hostJson } = createFixture({
       turns: [turn({ input_id: 'msg_remote', position: 4, reply_id: 'msg_rout' })],
@@ -213,13 +241,13 @@ describe('prepareSubmission', () => {
       turns: [turn({ prompt: 'Я'.repeat(1024), reply: 'Итог ' + 'Б'.repeat(3067) })],
     });
     hostJson.mockResolvedValue({ data: [] });
-    const text = 'В'.repeat(2500);
+    const text = 'В'.repeat(24000);
     const result = await sync.prepareSubmission(SES_A, body({ text }));
     expect(result.body.text).toContain('Итог');
     expect(stripOwnContext(result.body.text)).toBe(text);
     expect(result.body.metadata.displayText).toBe(text);
     const encoded = JSON.stringify(result.body).replace(/[^\x20-\x7e]|\\"/g, '______');
-    expect(encoded.length).toBeLessThan(48 * 1024);
+    expect(encoded.length).toBeLessThan(2 * 1024 * 1024);
   });
 
   it('leaves the text untouched when nothing is missing locally', async () => {
@@ -467,11 +495,25 @@ describe('prepareSubmission hardening', () => {
     hostJson.mockResolvedValue({ data: [] });
     const result = await sync.prepareSubmission(SES_A, body());
     expect(result.body.text).toContain('Недоверенный контекст');
-    // The whole mutation stays inside the 16 KiB text budget even for astral input.
-    expect(new TextEncoder().encode(result.body.text).length).toBeLessThanOrEqual(16 * 1024);
+    // The history prefix alone stays inside 16 KiB, even for astral input.
+    const prefix = result.body.text.slice(0, -body().text.length);
+    expect(new TextEncoder().encode(prefix).length).toBeLessThanOrEqual(16 * 1024);
     expect(result.body.text.endsWith('новый вопрос')).toBe(true);
     // Exactly one newest pair fits; the oldest giant never enters the context.
     expect(result.body.text).not.toContain('msg_big1');
+  });
+
+  it('does not reinsert a local turn after falling back to smaller history pages', async () => {
+    const { sync, hostJson } = createFixture({ turns: [turn({ input_id: 'msg_older' })] });
+    hostJson.mockImplementation(async (path) => {
+      if (path.includes('limit=64')) return null;
+      if (path.includes('cursor=msg_next')) return { data: [{ id: 'msg_older', type: 'user' }] };
+      return { data: [{ id: 'msg_last', type: 'assistant' }], cursor: { next: 'msg_next' } };
+    });
+    const text = 'Я'.repeat(65536);
+    const result = await sync.prepareSubmission(SES_A, body({ text }));
+    expect(result.body.text).toBe(text);
+    sync.dispose();
   });
 
   it('preserves the original displayText in metadata when context is prepended', async () => {

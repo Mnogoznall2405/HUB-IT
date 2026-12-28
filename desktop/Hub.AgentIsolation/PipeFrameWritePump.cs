@@ -10,6 +10,7 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
     private readonly AsyncByteQuota _frameSlots;
     private readonly AsyncByteQuota _totalBytes;
     private readonly int _perStreamBytes;
+    private readonly int _promptBytes;
     private readonly TimeSpan? _writeTimeout;
     private readonly Action? _writeStalled;
     private readonly object _sync = new();
@@ -42,6 +43,8 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
         _frameSlots = new AsyncByteQuota(maxQueuedFrames);
         _totalBytes = new AsyncByteQuota(maxQueuedBytes);
         _perStreamBytes = maxQueuedBytesPerStream;
+        _promptBytes = maxQueuedBytesPerStream == OpenCodePipeBrokerOptions.DefaultWriteBytesPerStream
+            ? Math.Min(maxQueuedBytes, PipeFrameCodec.MaxPromptFrameBytes) : maxQueuedBytesPerStream;
         if (writeTimeout <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(writeTimeout));
@@ -61,20 +64,20 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
             throw new InvalidOperationException("The pipe frame write pump is closing to new stream frames.");
         }
 
-        var payloadCopy = frame.Payload.ToArray();
-        var immutableFrame = new PipeFrame(frame.Type, frame.StreamId, payloadCopy);
-        var frameBytes = checked(9 + payloadCopy.Length);
-        if (frameBytes > PipeFrameCodec.MaxFrameBytes)
+        var frameBytes = checked(9 + frame.Payload.Length);
+        if (frameBytes > frame.WriteLimit)
         {
-            throw new InvalidDataException($"Pipe frame is {frameBytes} bytes; the maximum is {PipeFrameCodec.MaxFrameBytes}.");
+            throw new InvalidDataException($"Pipe frame is {frameBytes} bytes; the maximum is {frame.WriteLimit}.");
         }
 
-        if (frameBytes > _perStreamBytes)
+        var streamLimit = frame.IsPrompt && frame.Type == PipeFrameType.Request ? _promptBytes : _perStreamBytes;
+        if (frameBytes > streamLimit)
         {
             throw new InvalidDataException("Pipe frame exceeds the per-stream write queue allowance by itself.");
         }
 
-        var streamQuota = GetStreamQuota(immutableFrame);
+        var immutableFrame = frame with { Payload = frame.Payload.ToArray() };
+        var streamQuota = GetStreamQuota(immutableFrame, streamLimit);
         var frameSlotAcquired = false;
         var streamAcquired = false;
         var totalAcquired = false;
@@ -179,14 +182,14 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
         }
     }
 
-    private AsyncByteQuota GetStreamQuota(PipeFrame frame)
+    private AsyncByteQuota GetStreamQuota(PipeFrame frame, int streamLimit)
     {
         var key = ((byte)GetStreamNamespace(frame.Type), frame.StreamId);
         lock (_sync)
         {
             if (!_streamQuotas.TryGetValue(key, out var quota))
             {
-                quota = new AsyncByteQuota(_perStreamBytes);
+                quota = new AsyncByteQuota(streamLimit);
                 _streamQuotas[key] = quota;
             }
 

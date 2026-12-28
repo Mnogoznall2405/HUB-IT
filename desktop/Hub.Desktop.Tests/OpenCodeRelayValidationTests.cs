@@ -129,6 +129,40 @@ public sealed class OpenCodeRelayValidationTests
         }
     }
 
+    [Theory]
+    [InlineData("x")]
+    [InlineData("Я")]
+    [InlineData("😀")]
+    [InlineData("<")]
+    public void LargePromptSurvivesWebViewAndRepeatedBrokerValidationOnlyAtItsExactEndpoint(string unit)
+    {
+        var text = string.Concat(Enumerable.Repeat(unit, 131072 / Encoding.UTF8.GetByteCount(unit)));
+        var body = JsonSerializer.SerializeToUtf8Bytes(new { text, metadata = new { displayText = text } });
+        string Envelope(string path) => JsonSerializer.Serialize(new
+        {
+            type = "opencode.apiRequest", version = 1, requestId = "r1", instanceId = InstanceId, method = "POST",
+            path, headers = new Dictionary<string, string> { ["content-type"] = "application/json" },
+            bodyBase64 = Convert.ToBase64String(body),
+        });
+
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(Envelope(SessionPath + "/model"), out _));
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(Envelope(SessionPath + "/prompt?x=1"), out _));
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(Envelope(SessionPath + "/prompt"), out var message, out var reason), reason);
+        var api = message.OpenCodeApi!;
+        Assert.True(OpenCodeApiPolicy.TryValidate(api.Method, api.Path, api.Headers, api.Body, WorkingDirectory,
+            new OpenCodeApiPolicyOptions(), out var accepted, out var rejection), rejection?.Message);
+        Assert.True(TryValidatePrompt(Encoding.UTF8.GetString(accepted!.Request.Body!), out var second, out var denied), denied?.Message);
+        using var normalized = JsonDocument.Parse(second!.Request.Body!);
+        Assert.Equal(text, normalized.RootElement.GetProperty("text").GetString());
+        Assert.Equal(text, normalized.RootElement.GetProperty("metadata").GetProperty("displayText").GetString());
+
+        Assert.False(TryValidatePrompt(JsonSerializer.Serialize(new { text = text + "x" }), out _, out var tooLong));
+        Assert.Equal("invalid-prompt-text", tooLong!.Code);
+        var oversizedEcho = JsonSerializer.Serialize(new { text = "ok", metadata = new { displayText = text + "x" } });
+        Assert.False(TryValidatePrompt(oversizedEcho, out _, out var invalidMetadata));
+        Assert.Equal("metadata-denied", invalidMetadata!.Code);
+    }
+
     [Fact]
     public void PromptValidationAcceptsPinnedWireShapeWithEmptyArraysAndNarrowedMetadata()
     {

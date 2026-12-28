@@ -75,6 +75,15 @@ def test_gateway_rejects_non_streaming_extra_fields_and_remote_content(payload):
         normalize_gateway_request(payload, forced_model="openai/gpt-approved")
 
 
+def test_gateway_legacy_session_limits_cannot_be_enabled_by_payload():
+    for messages in (
+        [{"role": "user", "content": "ok"}] * 257,
+        [{"role": "user", "content": [{"type": "text", "text": "a" * 131072}]}],
+    ):
+        with pytest.raises(OpenAiGatewayValidationError):
+            normalize_gateway_request({"messages": messages, "opencode_session": True}, forced_model="hub")
+
+
 def test_gateway_rejects_oversized_input():
     with pytest.raises(OpenAiGatewayValidationError, match="input budget"):
         normalize_gateway_request(

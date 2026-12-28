@@ -389,11 +389,15 @@ const normalizeRequest = async (input: RequestInfo | URL, init?: RequestInit): P
       )
     }
 
-    if (bytes.byteLength > HUB_BRIDGE_LIMITS.requestBodyBytes) {
+    // The prompt and its displayText echo can independently require JSON escaping.
+    const bodyLimit = method === "POST" && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path)
+      ? 2 * 1024 * 1024
+      : HUB_BRIDGE_LIMITS.requestBodyBytes
+    if (bytes.byteLength > bodyLimit) {
       throw new HubBridgeRequestError(
         413,
         "hub.bridge.request-too-large",
-        `The request body exceeds the ${HUB_BRIDGE_LIMITS.requestBodyBytes}-byte bridge limit.`,
+        `The request body exceeds the ${bodyLimit}-byte bridge limit.`,
       )
     }
 

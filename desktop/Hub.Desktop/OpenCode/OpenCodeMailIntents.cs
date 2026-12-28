@@ -104,7 +104,9 @@ internal sealed class OpenCodeMailIntents
     private static bool TryReadPrompt(byte[]? body, out JsonDocument? document)
     {
         document = null;
-        if (body is null || body.Length == 0 || body.Length > MaxBodyBytes)
+        // Inspect every admitted retry so an expanded JSON body cannot retain a stale approval.
+        // The separate limits for arming an intent and for MCP are unchanged.
+        if (body is null || body.Length == 0 || body.Length > OpenCodeApiPolicy.MaxPromptBodyBytes)
         {
             return false;
         }

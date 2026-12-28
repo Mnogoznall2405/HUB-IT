@@ -25,7 +25,8 @@ from backend.appdb.models import AppAssistantTurn
 
 from .input_observations import INPUT_ID_PATTERN
 
-MAX_PROMPT_CHARS = 16_384
+MAX_PROMPT_BYTES = 128 * 1024
+MAX_REPLY_CHARS = 65_536
 PENDING_REUSE_MS = 900_000
 T = AppAssistantTurn
 
@@ -34,7 +35,7 @@ class HistoryWrite(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     session_id: str = Field(pattern=OPENCODE_SESSION)
     input_id: str = Field(pattern=INPUT_ID_PATTERN)
-    text: str = Field(max_length=65536)
+    text: str = Field(max_length=MAX_PROMPT_BYTES)
     reply_id: str | None = Field(default=None, pattern=INPUT_ID_PATTERN)
     # reply_id absent -> reserve, require expected_position. reply_id present -> complete; forbid expected_position
     expected_position: int | None = Field(default=None, ge=0, le=2147483646)
@@ -48,9 +49,11 @@ class HistoryWrite(BaseModel):
                 raise ValueError('invalid text')
             if self.expected_position is None:
                 raise ValueError('reservation requires expected_position')
-            if len(self.text) > MAX_PROMPT_CHARS:
+            if len(self.text.encode('utf-8')) > MAX_PROMPT_BYTES:
                 raise ValueError('prompt too long')
             return self
+        if len(self.text) > MAX_REPLY_CHARS:
+            raise ValueError('reply too long')
         if self.expected_position is not None:
             raise ValueError('completion forbids expected_position')
         if self.reply_id == self.input_id:

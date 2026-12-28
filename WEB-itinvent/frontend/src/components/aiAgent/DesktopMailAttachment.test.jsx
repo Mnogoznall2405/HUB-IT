@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 
 import DesktopMailAttachment from './DesktopMailAttachment';
+import { ReviewMail } from './AssistantReview';
 
 // jsdom lacks WebCrypto and Blob.arrayBuffer; the portal only ever runs where both
 // exist natively, so the tests pin the Node implementations to exercise real digests.
@@ -719,6 +720,51 @@ describe('DesktopMailAttachment', () => {
       { type: 'user', id: 'msg_user1', metadata: { displayText: 'подготовь отчёты' } },
     ];
   };
+
+  it('offers an earlier Excel result only by explicit selection and binds its verified bytes', async () => {
+    const doc = { fileName: 'svodka.xlsx', size: CONTENT.length, sha256: contentSha };
+    const earlier = [
+      { type: 'idle', outcome: 'succeeded' },
+      { type: 'assistant', id: 'msg_earlier', content: [reportDocPart(doc, 0)] },
+      { type: 'user', id: 'msg_first', metadata: { displayText: 'Создай таблицу' } },
+    ];
+    const controller = {
+      listReportDocuments: vi.fn(async () => [...reportRows([]), ...earlier]),
+      readSharedDocument: vi.fn(async () => CONTENT),
+    };
+    renderBundlePanel({ requiredCount: 1, getReportController: () => controller });
+    await flush();
+    const choose = screen.getByRole('checkbox', { name: /svodka.xlsx/ });
+    expect(choose.checked).toBe(false);
+    expect(screen.getByRole('button', { name: 'Прикрепить выбранные' }).disabled).toBe(true);
+    fireEvent.click(choose);
+    expect(controller.readSharedDocument).not.toHaveBeenCalled();
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
+    await flush();
+    expect(controller.readSharedDocument.mock.calls[0][0].messageId).toBe('msg_earlier');
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].sha256).toBe(contentSha);
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('opens the exact second pinned attachment and refuses changed content without sending', async () => {
+    const bytes = new TextEncoder().encode('Проверка содержимого');
+    const file = { file_name: 'сводка.txt', size: bytes.length, sha256: await hexDigest(bytes) };
+    const mail = { to: ['a@example.test'], saved_document: { ...file, file_name: 'первый.txt' }, additional_documents: [file] };
+    assistantApi.get.mockResolvedValueOnce({ data: CONTENT.buffer }).mockResolvedValueOnce({ data: bytes.buffer });
+    render(<ReviewMail mail={mail} actionId={ACTION_ID} pending />);
+    const button = screen.getByRole('button', { name: 'Открыть сводка.txt' });
+    fireEvent.click(button);
+    expect(assistantApi.get).not.toHaveBeenCalled();
+    trustedClick(button);
+    await flush();
+    expect(assistantApi.get.mock.calls[0][0]).toBe('/chat/ai/actions/' + ACTION_ID + '/mail-attachments/1');
+    expect(screen.getByRole('alert').textContent).toMatch(/не совпадает/i);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    trustedClick(button);
+    expect(await screen.findByRole('dialog', {}, { timeout: 5000 })).toBeTruthy();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
 
   it('bundle: multi-file selection writes nothing until a trusted click, then one attach with primary and extras in order', async () => {
     const { onAttached } = renderBundlePanel({ requiredCount: 3 });

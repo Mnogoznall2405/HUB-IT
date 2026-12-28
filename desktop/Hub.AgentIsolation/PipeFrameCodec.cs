@@ -24,7 +24,14 @@ public enum PipeFrameType : byte
     EgressCancel = 0x11,
 }
 
-public readonly record struct PipeFrame(PipeFrameType Type, uint StreamId, ReadOnlyMemory<byte> Payload);
+public readonly record struct PipeFrame(PipeFrameType Type, uint StreamId, ReadOnlyMemory<byte> Payload)
+{
+    // Host-only marker. The validated request path authorizes a larger write.
+    // No new wire flag, and the inbound reader retains its original bound.
+    internal bool IsPrompt { get; init; }
+    internal int WriteLimit => IsPrompt && Type == PipeFrameType.Request
+        ? PipeFrameCodec.MaxPromptFrameBytes : PipeFrameCodec.MaxFrameBytes;
+}
 
 /// <summary>
 /// Length-prefixed binary framing for broker-to-shim anonymous pipes.
@@ -33,6 +40,7 @@ public readonly record struct PipeFrame(PipeFrameType Type, uint StreamId, ReadO
 internal static class PipeFrameCodec
 {
     public const int MaxFrameBytes = 1024 * 1024;
+    public const int MaxPromptFrameBytes = 3 * 1024 * 1024;
     private const int HeaderBytes = 5;
 
     public static async ValueTask WriteAsync(Stream stream, PipeFrame frame, CancellationToken cancellationToken = default)
@@ -44,9 +52,9 @@ internal static class PipeFrameCodec
         }
 
         var frameBytes = checked(HeaderBytes + frame.Payload.Length);
-        if (frameBytes > MaxFrameBytes)
+        if (frameBytes > frame.WriteLimit)
         {
-            throw new InvalidDataException($"Pipe frame is {frameBytes} bytes; the maximum is {MaxFrameBytes}.");
+            throw new InvalidDataException($"Pipe frame is {frameBytes} bytes; the maximum is {frame.WriteLimit}.");
         }
 
         var header = new byte[9];

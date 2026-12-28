@@ -18,3 +18,5 @@
 0016-hub-mail-receipts.patch
 0017-hub-turn-work.patch
 0018-hub-document-hints.patch
+0019-strip-subagent-session-headers.patch
+0020-hub-prompt-budget.patch

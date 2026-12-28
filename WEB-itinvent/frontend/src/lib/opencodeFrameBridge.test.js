@@ -474,6 +474,27 @@ describe('opencode frame bridge controller', () => {
     expect(controller.activeRequestCount()).toBe(0);
   });
 
+  it('relays a full UTF-8 session prompt with its display echo, rejects excess text and leaves other routes narrow', () => {
+    const { controller, frameWindow, postToHost } = createHarness();
+    startReadyBridge({ controller, frameWindow });
+    const path = '/api/session/ses_' + 'a'.repeat(26) + '/prompt';
+    const prompt = (text, requestId) => requestMessage({
+      path, url: 'https://hub-opencode.local' + path, requestId,
+      bodyBase64: Buffer.from(JSON.stringify({ id: 'msg_14', text, metadata: { displayText: text } })).toString('base64'),
+    });
+    const text = '😀'.repeat(32768);
+    const payload = prompt(text, REQUEST_ID);
+    expect(validateOpencodeFrameMessage(requestMessage({ bodyBase64: payload.bodyBase64 }), TOKEN)).toBeNull();
+    controller.handleFrameMessage({ source: frameWindow, data: payload });
+    controller.handleFrameMessage({ source: frameWindow, data: prompt(text + 'x', SECOND_REQUEST_ID) });
+    const requests = hostMessages(postToHost, 'opencode.apiRequest');
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(Buffer.from(requests[0].bodyBase64, 'base64').toString('utf8')).text).toBe(text);
+    expect(framePosts(frameWindow, 'opencode.responseStart').at(-1)).toMatchObject({
+      requestId: SECOND_REQUEST_ID, status: 413,
+    });
+  });
+
   it('enforces the native apiRequest body limit with an explicit 413 and no host relay', () => {
     const { controller, frameWindow, postToHost } = createHarness();
     startReadyBridge({ controller, frameWindow });
@@ -2377,6 +2398,26 @@ describe('shared document export mediation', () => {
     harness.controller.dispose();
   });
 
+  it('can list an earlier file after two full messages with mirrored display text', async () => {
+    const harness = createSharedExportHarness();
+    const pending = harness.controller.listSharedDocuments(sesId);
+    const { requestId } = apiRequests(harness.postToHost).at(-1);
+    const text = 'x'.repeat(128 * 1024);
+    const row = { type: 'user', text, metadata: { displayText: text } };
+    const earlier = { type: 'assistant', id: 'msg_earlier', content: [{ type: 'tool', name: 'docs_create_docx' }] };
+    const json = JSON.stringify({ data: [row, row, earlier] });
+    harness.controller.handleHostMessage(hostResponseStart(requestId));
+    for (let start = 0; start < json.length; start += 16384) {
+      harness.controller.handleHostMessage({
+        version: 1, type: 'opencode.responseData', requestId,
+        dataBase64: utf8b64x(json.slice(start, start + 16384)),
+      });
+    }
+    harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId });
+    expect((await pending)?.at(-1)).toEqual(earlier);
+    harness.controller.dispose();
+  });
+
   it('listSharedDocuments reads the exact bounded newest-first GET shape', async () => {
     const harness = createSharedExportHarness();
     const pending = harness.controller.listSharedDocuments(sesId);
@@ -2636,6 +2677,29 @@ ${payload}
     });
     harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
   };
+
+  it('keeps the upload available for manual selection when a prior generated file competes', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    const receipt = {
+      valid: true, reopenedOk: true, download: { type: 'file', name: 'Report.xlsx' },
+      path: 'output/Report.xlsx', sizeBytes: 123, sha256: 'af'.repeat(32),
+    };
+    answerFirstRead(harness, [
+      ...historyRows(),
+      { type: 'idle', outcome: 'succeeded' },
+      { type: 'assistant', id: 'msg_earlier', content: [{
+        type: 'tool', id: 'toolu-doc', name: 'docs_create_xlsx', executed: false,
+        state: { status: 'completed', content: [{ type: 'text', text: JSON.stringify(receipt) }] },
+      }] },
+      { type: 'user', id: 'msg_first', metadata: { displayText: 'Создай таблицу' } },
+    ]);
+    expect(await claim).toBeNull();
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+    harness.controller.dispose();
+  });
 
   it('claims the exact-turn upload once with byte-identical content and never twice', async () => {
     const harness = mailHarness();
@@ -3552,7 +3616,7 @@ describe('hybrid shared transcript integration', () => {
     const web = historyHarness({ server, broker, shared: true });
     startReadyBridge(web);
     await stepBridge(web);
-    const text = 'я'.repeat(4200);
+    const text = 'я'.repeat(65536) + 'x';
     sendFrame(web, promptMessage(TOKEN, HISTORY_SES, 'msg_long', text, { metadata: { displayText: text } }));
     await stepBridge(web);
     expect(framePosts(web.frameWindow, 'opencode.responseStart').at(-1).status).toBe(413);

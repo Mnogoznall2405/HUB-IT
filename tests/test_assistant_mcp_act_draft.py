@@ -2937,6 +2937,84 @@ def test_mail_intent_disabled_either_flag_blocks_issue_list_call(mail_intent_run
         _mi_assert_denied(_mi_call(client, runtime, MI_ARGS, handle=handle, meta=_mi_meta(input_id="msg_flag2")))
     assert _mi_rows(runtime) == []
 
+def test_mcp_task_discussion_and_long_chat_reads(saved_chat_runtime, mail_intent_runtime, monkeypatch):
+    from backend.chat import task_discussion
+
+    rt = saved_chat_runtime
+    monkeypatch.setattr("backend.ai_chat.tools.chat.chat_service", rt.chat)
+    monkeypatch.setattr(task_discussion, "is_task_discussion_chat_enabled", lambda: True)
+    monkeypatch.setattr(task_discussion, "user_service", rt.act.users)
+    monkeypatch.setattr(
+        task_discussion.hub_service, "get_task",
+        lambda task_id, user_id, is_admin: {"id": task_id} if user_id == 99 and task_id != "hidden" else None,
+    )
+
+    def permissions(*extra):
+        with app_session(rt.act.url) as db:
+            db.get(AppUser, 99).custom_permissions_json = json.dumps(MI_PERMS + ["permissions.exact", *extra])
+        # Direct fixture writes bypass the normal UserService cache invalidation.
+        rt.act.users._invalidate_users_cache()
+
+    permissions("chat.read", "tasks.read")
+    text = "proposal " + ("x" * 1150) + " agreed Friday"
+    first = rt.chat.send_message(current_user_id=5, conversation_id=rt.group_a_id, body=text)
+    last = rt.chat.send_message(current_user_id=5, conversation_id=rt.group_a_id, body="confirmed")
+    other = rt.chat.send_message(current_user_id=5, conversation_id=rt.group_b_id, body="unrelated")
+    rt.chat.send_message(current_user_id=5, conversation_id=rt.outsider_id, body="private detail")
+    with chat_session() as db:
+        db.get(ChatConversation, rt.group_a_id).task_id = "ticket-a"
+        db.get(ChatConversation, rt.group_b_id).task_id = "hidden"
+        db.get(ChatConversation, rt.outsider_id).task_id = "ticket-private"
+    rt.chat.apply_delivery_state_for_message(message_id=str(last["id"]))
+
+    with _mi_client() as client:
+        def call(**args):
+            return _mi_call(client, mail_intent_runtime, args, tool="hub_chat_messages_list").json()
+
+        def read(**args):
+            result = call(**args)["result"]
+            assert not result.get("isError")
+            assert result["content"][0]["text"].startswith("<<UNTRUSTED_tool_result")
+            return _payload(result)["data"]
+
+        def unread():
+            return _payload(_mi_call(client, mail_intent_runtime, {}, tool="hub_chat_unread_summary").json()["result"])["data"]
+
+        before = unread()
+        latest = read(task_id="ticket-a", limit=1)
+        assert [row["body"] for row in latest["items"]] == ["confirmed"]
+        previous = read(task_id="ticket-a", before_message_id=latest["older_cursor_message_id"], limit=1)
+        item = previous["items"][0]
+        assert item["id"] == first["id"] and item["body_truncated"] and item["sender_name"]
+        continuation = {
+            "chat_message_id": item["id"], "text_offset": item["next_text_offset"],
+            "text_revision": item["text_revision"],
+        }
+        rest = read(task_id="ticket-a", **continuation)
+        assert item["body"] + rest["items"][0]["body"] == text
+        assert not rest["items"][0]["body_truncated"]
+        assert unread() == before
+        assert read(task_id="no-chat")["discussion_state"] == "not_created"
+        assert call(task_id="ticket-a", conversation_id=rt.group_b_id)["error"]["code"] == -32602
+        assert call(conversation_id=rt.group_a_id, text_offset=1)["error"]["code"] == -32602
+        for args in (
+            {"task_id": "ticket-private"}, {"task_id": "hidden"},
+            {"task_id": "ticket-a", "chat_message_id": other["id"]},
+        ):
+            denied = call(**args)["result"]
+            assert denied["isError"] and "private detail" not in str(denied) and "unrelated" not in str(denied)
+        permissions("chat.read")
+        assert call(task_id="ticket-a")["result"]["isError"]
+        assert read(conversation_id=rt.group_a_id, **continuation)["items"][0]["body"] == text[1000:]
+        with chat_session() as db:
+            db.get(ChatMessage, first["id"]).body = "new" + text
+        assert call(conversation_id=rt.group_a_id, **continuation)["result"]["isError"]
+        permissions("tasks.read")
+        denied = call(task_id="ticket-a")
+        assert "error" in denied or denied["result"].get("isError")
+        assert "confirmed" not in str(denied)
+
+
 def test_mcp_chat_reads_respect_membership_and_do_not_ack(saved_chat_runtime, mail_intent_runtime, monkeypatch):
     rt = saved_chat_runtime
     monkeypatch.setattr("backend.ai_chat.tools.chat.chat_service", rt.chat)
@@ -3351,6 +3429,82 @@ def test_report_bundle_verified_send(mail_intent_runtime, monkeypatch):
     replay = portal.post(f"/api/v1/chat/ai/actions/{bound_id}/confirm")
     assert replay.status_code == 200, replay.text
     assert len(runtime.saved.sends) == 1
+
+
+def test_mail_attachment_preview_reads_only_the_requested_verified_copy(mail_intent_runtime, monkeypatch):
+    runtime = mail_intent_runtime
+    _mi_assert_success(_mi_call(
+        _mi_client(), runtime, {**MI_ARGS, "requires_attachment": True, "required_attachment_count": 2},
+        meta=_mi_meta(),
+    ))
+    [waiting] = _mi_rows(runtime)
+    pins = _bundle_pins(runtime, [("first.xlsx", b"first-report"), ("second.docx", b"second-draft")])
+    permissions = [*MI_PERMS, "chat.read"]
+    portal = _attach_client(_portal_user(perms=permissions))
+    base = "/api/v1/chat/ai/actions"
+    attached = portal.post(f"{base}/desktop/{waiting.id}/attach-document", json=_bundle_body(pins))
+    assert attached.status_code == 200, attached.text
+    card_id = attached.json()["id"]
+    url = f"{base}/{card_id}/mail-attachments"
+
+    assert portal.get(f"{base}/{waiting.id}/mail-attachments/0").status_code == 404
+    for index in (1, 0):
+        response = portal.get(f"{url}/{index}")
+        assert response.status_code == 200
+        assert response.content == pins[index]["content"]
+        assert response.headers["content-type"] == "application/octet-stream"
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["x-content-type-options"] == "nosniff"
+    assert _saved_doc_client(None).get(f"{url}/0").status_code in {401, 403}
+    assert portal.get(f"{url}/2").status_code == 404
+    assert portal.get(f"{url}/-1").status_code == 422
+    assert portal.get(f"{url}/5").status_code == 422
+    other = _attach_client(_portal_user(user_id=101, perms=permissions))
+    assert other.get(f"{url}/0").status_code == 404
+    _strip_viewer_baseline(monkeypatch, "my_files.read")
+    revoked = _attach_client(_portal_user(perms=[p for p in permissions if p != "my_files.read"]))
+    assert revoked.get(f"{url}/0").status_code == 403
+
+    # A same-size edit must not expose the new bytes under the old card.
+    stored = runtime.saved.files.get_download(file_id=pins[1]["file_id"], user_id=99, owner_only=True)
+    stored.path.write_bytes(b"second-wrong")
+    rejected = portal.get(f"{url}/1")
+    assert rejected.status_code == 409 and b"second-wrong" not in rejected.content
+    assert "no-store" in rejected.headers["cache-control"]
+    assert runtime.saved.sends == []
+    with app_session(runtime.saved.act.url) as db:
+        row = db.get(AppAiPendingAction, card_id)
+        assert row.status == "pending"
+        row.expires_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    assert portal.get(f"{url}/0").status_code == 404
+    with app_session(runtime.saved.act.url) as db:
+        assert db.get(AppAiPendingAction, card_id).status == "pending"
+
+
+def test_mail_attachment_preview_stops_if_cancelled_during_read(saved_doc_runtime, monkeypatch):
+    from backend.ai_chat import action_cards as cards
+
+    owner = _portal_user(perms=[*SAVED_DOC_PERMS, "chat.read"])
+    portal = _saved_doc_client(owner)
+    content = b"private-attachment"
+    file_id = _stage_saved_file(saved_doc_runtime.files, "draft.docx", content)
+    created = portal.post(SAVED_DOC_URL, json=_draft_body(file_id, hashlib.sha256(content).hexdigest()))
+    assert created.status_code == 200, created.text
+    card_id = created.json()["id"]
+    url = f"/api/v1/chat/ai/actions/{card_id}/mail-attachments/0"
+    assert portal.get(url).content == content
+    load = cards._load_checked_saved_document
+
+    def cancel_after_read(**kwargs):
+        checked = load(**kwargs)
+        cards.cancel_action(action_id=card_id, current_user=owner)
+        return checked
+
+    monkeypatch.setattr(cards, "_load_checked_saved_document", cancel_after_read)
+    rejected = portal.get(url)
+    assert rejected.status_code == 404 and content not in rejected.content
+    assert saved_doc_runtime.sends == []
+    assert _pending_rows(saved_doc_runtime.act.url)[0].status == cards.ACTION_STATUS_CANCELLED
 
 
 def test_report_bundle_stale_extra(mail_intent_runtime):

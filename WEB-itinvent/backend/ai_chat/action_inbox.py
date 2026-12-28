@@ -81,6 +81,71 @@ def _visible_messages(user_id: int, message_ids: list[str]) -> set[tuple[str, st
         ).tuples())
 
 
+def read_pending_mail_attachment(*, current_user, action_id: str, index: int) -> bytes:
+    """Return one verified saved copy. Never claim, expire or follow a replaced card."""
+    from backend.ai_chat.access import require_conversation_access
+
+    user_id = int(current_user.id)
+    action = AppAiPendingAction
+    sibling = aliased(action)
+    # Match the card displayed by get_action_cards_for_messages, even on a reused message.
+    displayed = (select(sibling.id).where(sibling.message_id == action.message_id)
+                 .order_by(sibling.created_at.desc(), sibling.id.desc()).limit(1).scalar_subquery())
+
+    def snapshot():
+        with app_session() as db:
+            row = db.execute(
+                select(action.conversation_id, action.message_id, action.run_id, action.action_type,
+                       action.payload_json, action.preview_json)
+                .where(action.id == action_id, action.requester_user_id == user_id,
+                       action.action_type.in_((cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY)),
+                       action.status == cards.ACTION_STATUS_PENDING, action.expires_at > cards._utc_now(),
+                       action.message_id.is_not(None), action.id == displayed)
+            ).one_or_none()
+            if row is None:
+                raise LookupError("Attachment unavailable")
+            require_conversation_access(row.conversation_id, user_id, db=db, require_mapping=True)
+        if (row.conversation_id, row.message_id) not in _visible_messages(user_id, [row.message_id]):
+            raise LookupError("Attachment unavailable")
+        run_id = row.run_id or ""
+        if run_id.startswith((cards.DESKTOP_MAIL_RUN_PREFIX, "mcpact-")):
+            from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+
+            cards._require_permission(current_user, cards.PERM_CHAT_AI_SANDBOX)
+            if not _act_mail_send_draft_enabled():
+                raise PermissionError("Assistant mail unavailable")
+            if run_id.startswith(("desktopmail-0-t", "mcpact-0-t")) and not shared_actions_enabled(current_user.permissions):
+                raise PermissionError("Shared actions unavailable")
+        return row
+
+    row = snapshot()
+    payload = cards._json_loads(row.payload_json, {})
+    preview = cards._json_loads(row.preview_json, {})
+    mail = preview.get("mail") if isinstance(preview, dict) else None
+    if not isinstance(payload, dict) or not isinstance(mail, dict) or not payload.get("saved_document"):
+        raise LookupError("Attachment unavailable")
+    extras = payload.get("additional_documents", [])
+    shown = mail.get("additional_documents", [])
+    if (not isinstance(extras, list) or not isinstance(shown, list)
+            or len(extras) != len(shown) or not 0 <= index <= len(extras) <= 4):
+        raise LookupError("Attachment unavailable")
+    stored = payload["saved_document"] if index == 0 else extras[index - 1]
+    visible = mail.get("saved_document") if index == 0 else shown[index - 1]
+    try:
+        pin = cards._normalize_saved_document_pin(stored)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise cards.SavedDocumentUnavailableError("Invalid attachment") from exc
+    if not pin["file_name"] or visible != {key: pin[key] for key in ("file_name", "size", "sha256")}:
+        raise cards.SavedDocumentUnavailableError("Attachment preview changed")
+
+    # Storage I/O and hashing stay outside both DB sessions. A concurrent cancellation,
+    # replacement, expiration or loss of access during this read invalidates the response.
+    _, data, _ = cards._load_checked_saved_document(current_user=current_user, ref=pin)
+    if snapshot() != row:
+        raise cards.SavedDocumentUnavailableError("Attachment changed")
+    return data
+
+
 _CARD_DRAFTS = {
     cards.ACTION_OFFICE_MAIL_SEND: 'office.action.mail_send_draft',
     cards.ACTION_OFFICE_MAIL_REPLY: 'office.action.mail_reply_draft',
