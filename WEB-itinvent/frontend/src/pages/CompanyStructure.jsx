@@ -10,6 +10,7 @@ import {
   InputAdornment,
   ListItemText,
   Paper,
+  Select,
   Stack,
   Tab,
   Tabs,
@@ -326,6 +327,7 @@ const CompanyStructure = () => {
       value={mode}
       onChange={(_, nextMode) => nextMode && setMode(nextMode)}
       aria-label="Режим страницы"
+      sx={{ '& .MuiToggleButton-root': { textTransform: { xs: 'none', sm: 'uppercase' }, px: { xs: 0.75, sm: 1 } } }}
     >
       <ToggleButton value="explore" sx={viewToggleSx}>
         <VisibilityOutlinedIcon fontSize="small" sx={{ mr: 0.75 }} />
@@ -499,8 +501,20 @@ const CompanyStructure = () => {
                     alignItems={{ xs: 'stretch', lg: 'center' }}
                   >
                     {searchNode}
-                    {blockTabsNode}
-                    {explorerViewToggleNode}
+                    {blocks.length > 0 && (
+                      <Select
+                        native
+                        size="small"
+                        value={activeBlockId}
+                        inputProps={{ 'aria-label': 'Блок компании' }}
+                        onChange={(event) => changeBlock(event, event.target.value)}
+                        sx={{ minWidth: 0, '& select': { textOverflow: 'ellipsis' } }}
+                      >
+                        {blocks.map((block) => (
+                          <option key={block.id} value={String(block.id)}>{nodeCardTitle(block)}</option>
+                        ))}
+                      </Select>
+                    )}
                   </Stack>
                 </Paper>
               ) : null}

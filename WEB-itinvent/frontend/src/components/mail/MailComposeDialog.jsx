@@ -259,7 +259,7 @@ function ComposerContent({
   if (composeCcValues.length > 0) metaSummaryParts.push(`Копия ${composeCcValues.length}`);
   if (composeBccValues.length > 0) metaSummaryParts.push(`Скрытая копия ${composeBccValues.length}`);
   if (composeMode !== 'new') metaSummaryParts.push(dialogTitle);
-  const metaSummary = metaSummaryParts.join(' • ') || 'Тема и детали';
+  const metaSummary = metaSummaryParts.join(' • ');
   const subjectHelperText = composeFieldErrors?.subject || '';
   const draftStatusLabel = getDraftStatusLabel(draftSyncState);
   const showMetaPanel = desktopInline || showMeta;
@@ -879,6 +879,7 @@ function ComposerContent({
 
           <Button
             data-testid="mail-compose-meta-toggle"
+            aria-expanded={showMetaPanel}
             onClick={() => setShowMeta((prev) => !prev)}
             sx={{
               minHeight: 42,
@@ -892,9 +893,11 @@ function ComposerContent({
               <Typography sx={{ fontWeight: 700, fontSize: '0.86rem' }}>
                 Тема и детали
               </Typography>
-              <Typography className="mail-line-clamp-2" sx={getMailMetaTextSx(tokens, { textAlign: 'left' })}>
-                {metaSummary}
-              </Typography>
+              {metaSummary && !showMetaPanel ? (
+                <Typography className="mail-line-clamp-2" sx={getMailMetaTextSx(tokens, { textAlign: 'left' })}>
+                  {metaSummary}
+                </Typography>
+              ) : null}
             </Stack>
             <ExpandMoreRoundedIcon
               sx={{
@@ -1414,7 +1417,7 @@ export default function MailComposeDialog(props) {
         PaperProps={{
           'data-testid': 'mail-compose-mobile-paper',
           sx: {
-            '--dialog-safe-top': '0px',
+            '--dialog-safe-top': '0px', '--dialog-safe-bottom': '0px',
             ...tokens.typographyVars,
             bgcolor: tokens.panelBg,
             color: tokens.textPrimary,
@@ -1454,7 +1457,6 @@ export default function MailComposeDialog(props) {
         PaperProps={{
           'data-testid': 'mail-compose-desktop-fullscreen-paper',
           sx: {
-            '--dialog-safe-top': '0px',
             ...tokens.typographyVars,
             bgcolor: tokens.panelBg,
             color: tokens.textPrimary,

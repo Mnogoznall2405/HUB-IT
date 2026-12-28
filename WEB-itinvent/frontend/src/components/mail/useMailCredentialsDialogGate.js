@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 const PRIMARY_MAILBOX_PASSWORD_ERROR = (
   'Для общего ящика нужно заново войти через AD, чтобы обновить пароль основной учетной записи.'
@@ -39,8 +39,13 @@ export default function useMailCredentialsDialogGate({
   setSelectedItems,
   setSelectedByMode,
 } = {}) {
+  // Prompt once per mailbox until access changes. Cancelling leaves the manual sign-in action available.
+  const promptedMailbox = useRef(null);
   useEffect(() => {
     if (!mailboxInfo) return;
+    if (!mailRequiresPassword || mailRequiresRelogin || mailboxUsesPrimaryCredentials) {
+      promptedMailbox.current = null;
+    }
     if (mailRequiresRelogin) {
       if (!canSaveMailForAllDevices) {
         closeMailCredentialsDialog();
@@ -61,6 +66,9 @@ export default function useMailCredentialsDialogGate({
         });
         return;
       }
+      const mailbox = mailboxInfo.mailbox_id || mailboxInfo.mailbox_email || mailboxInfo.mailbox_login || 'default';
+      if (promptedMailbox.current === mailbox) return;
+      promptedMailbox.current = mailbox;
       openMailCredentialsDialog(mailboxInfo, {
         reason: mailCredentialsReason || 'missing',
         errorText: mailCredentialsError,

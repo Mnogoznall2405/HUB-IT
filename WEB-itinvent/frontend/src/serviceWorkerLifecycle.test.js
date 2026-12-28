@@ -21,10 +21,28 @@ describe('PWA update and navigation recovery', () => {
   });
 
   it.each([502, 503, 504])('uses the cached shell on HTTP %s', async (status) => {
-    const cached = new Response('cached shell');
+    const html = '<script src="/assets/app-abc.js"></script><link href="/assets/app-abc.css">';
+    const cached = new Response(html);
     const w = worker(async () => new Response('unavailable', { status }), cached);
+    const cache = await w.caches.open();
+    cache.match.mockImplementation(async (key) => String(key).startsWith('/assets/') ? new Response('asset') : cached);
     const response = await w.handleNavigationRequest(new Request('https://hub.test/tasks'), {});
-    expect(await response.text()).toBe('cached shell');
+    expect(await response.text()).toBe(html);
+  });
+
+  it.each([502, 503, 504])('offers recovery on HTTP %s when there is no cached shell', async (status) => {
+    const w = worker(async () => new Response('unavailable', { status }));
+    const response = await w.handleNavigationRequest(new Request('https://hub.test/tasks'), {});
+    expect(await response.text()).toContain('Повторить');
+  });
+
+  it('offers recovery instead of booting incomplete HTML when a JS chunk has been evicted', async () => {
+    const shell = new Response('<script src="/assets/app-abc.js"></script><link href="/assets/app-abc.css">');
+    const w = worker(async () => { throw new Error('offline'); });
+    const cache = await w.caches.open();
+    cache.match.mockImplementation(async (key) => key === '/assets/app-abc.js' ? undefined : shell);
+    const response = await w.handleNavigationRequest(new Request('https://hub.test/mail'), {});
+    expect(await response.text()).toContain('Повторить');
   });
 
   it('preserves access errors instead of masking them with a cached shell', async () => {

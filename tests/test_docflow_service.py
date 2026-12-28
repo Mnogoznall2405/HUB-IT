@@ -40,6 +40,9 @@ from backend.services.docflow_service import (  # noqa: E402
     Docflow1CAdapter,
     Docflow1CBridgePool,
     DocflowCredentialsInvalid,
+    DocflowAccessDenied,
+    DocflowCredentialStore,
+    DocflowUnavailable,
     DocflowFileStorageUnavailable,
     DocflowService,
     DocflowStateConflict,
@@ -190,7 +193,7 @@ class FakeStore:
         )
         return self.row
 
-    def set_status(self, *, user_id: int, status: str, error_code: str | None):
+    def set_status(self, *, user_id: int, status: str, error_code: str | None, expected):
         if self.row and self.row.user_id == user_id:
             self.row.status = status
             self.row.last_error_code = error_code
@@ -863,6 +866,84 @@ def test_docflow_secret_uses_windows_dpapi_when_dedicated_key_is_absent(monkeypa
     assert encrypted.startswith("dpapi-user:v1:")
     assert "temporary-test-password" not in encrypted
     assert decrypt_docflow_secret(encrypted) == "temporary-test-password"
+
+
+@pytest.mark.asyncio
+async def test_docflow_poll_recovers_burst_once_and_skips_isolated_rejections(monkeypatch, prebuilt_app_db):
+    from backend.services import docflow_service as module
+
+    monkeypatch.setenv("APP_DATABASE_URL", f"sqlite:///{prebuilt_app_db.as_posix()}")
+    _, adapter, _ = _service(monkeypatch)
+    store = DocflowCredentialStore()
+    service = DocflowService(adapter=adapter, store=store)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(module, "_utcnow", lambda: now)
+    for uid in range(1, 7):
+        store.upsert_valid(user_id=uid, login=str(uid), password_enc=encrypt_docflow_secret("test"), verified_at=now)
+    adapter.error = DocflowCredentialsInvalid("invalid")
+    assert not await service.warmup_user(user_id=1)
+    now += timedelta(minutes=1)
+    for uid in range(2, 6):
+        assert not await service.warmup_user(user_id=uid)
+    adapter.error = DocflowUnavailable("offline")
+    assert not await service.warmup_user(user_id=6)
+    adapter.calls.clear()
+    assert not await service.warmup_user_ids()
+    assert (await service.get_profile(user_id=2))["status"] == "unavailable"
+    assert (await service.get_profile(user_id=1))["status"] == "invalid"
+    for uid in (1, 2, 6):
+        assert (await service.inbox_summary(user_id=uid, correlation_id="poll"))["status"] == "unavailable"
+    assert not adapter.calls
+    with pytest.raises(DocflowUnavailable):
+        await service.list_tasks(user_id=1, scope="inbox", search="", limit=1, correlation_id="manual")
+    assert (await service.get_profile(user_id=1))["status"] == "invalid"
+    adapter.calls.clear()
+
+    now += timedelta(minutes=6)
+    assert set(await service.warmup_user_ids()) == {2, 3, 4, 5, 6}
+    adapter.error = DocflowCredentialsInvalid("invalid")
+    await asyncio.gather(service.warmup_user(user_id=2), service.warmup_user(user_id=2))
+    assert len(adapter.calls) == 1
+    for uid in (3, 4):
+        assert not await service.warmup_user(user_id=uid)
+    adapter.error = None
+    assert await service.warmup_user(user_id=5)
+    assert await service.warmup_user(user_id=6)
+    now += timedelta(hours=1)
+    assert set(await service.warmup_user_ids()) == {5, 6}
+    assert (await service.get_profile(user_id=5))["status"] == "valid"
+    assert (await service.get_profile(user_id=6))["status"] == "valid"
+    assert (await service.get_profile(user_id=2))["status"] == "invalid"
+    with pytest.raises(DocflowCredentialsInvalid):
+        await service.get_task_detail(user_id=2, task_ref="cached", correlation_id="read")
+    assert (await service.get_profile(user_id=2))["status"] == "invalid"
+    adapter.error = DocflowAccessDenied("restricted")
+    with pytest.raises(DocflowAccessDenied):
+        await service.get_task_detail(user_id=5, task_ref="private", correlation_id="read")
+    assert (await service.get_profile(user_id=5))["status"] == "valid"
+    assert not await service.warmup_user(user_id=6)
+    assert (await service.get_profile(user_id=6))["last_error_code"] == DocflowAccessDenied.code
+    assert await service.warmup_user_ids() == [5]
+
+
+@pytest.mark.asyncio
+async def test_docflow_late_failure_cannot_invalidate_replaced_credentials(monkeypatch, prebuilt_app_db):
+    monkeypatch.setenv("APP_DATABASE_URL", f"sqlite:///{prebuilt_app_db.as_posix()}")
+    _, adapter, _ = _service(monkeypatch)
+    store = DocflowCredentialStore()
+    service = DocflowService(adapter=adapter, store=store)
+    now = datetime.now(timezone.utc)
+    store.upsert_valid(user_id=1, login="old", password_enc=encrypt_docflow_secret("test"), verified_at=now)
+
+    async def replace_before_reply(operation, payload):
+        store.upsert_valid(user_id=1, login="new", password_enc=encrypt_docflow_secret("test"), verified_at=now)
+        raise DocflowCredentialsInvalid("invalid")
+
+    adapter.call = replace_before_reply
+    assert not await service.warmup_user(user_id=1)
+    profile = await service.get_profile(user_id=1)
+    assert profile["login"] == "new"
+    assert profile["status"] == "valid"
 
 
 def test_task_read_uses_the_same_users_credentials_and_marks_invalid(monkeypatch):

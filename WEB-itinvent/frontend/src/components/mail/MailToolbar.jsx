@@ -349,10 +349,9 @@ export default function MailToolbar({
       <>
         <Box
           data-testid="mail-toolbar-mobile-header"
-          className="mail-safe-top"
           sx={{
             px: 1,
-            pt: 'calc(8px + env(safe-area-inset-top, 0px))',
+            pt: 1,
             pb: 0.75,
             minHeight: 52,
             bgcolor: tokens.shellBg || tokens.panelBg,

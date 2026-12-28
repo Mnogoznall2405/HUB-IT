@@ -34,7 +34,13 @@ export default function TaskDetailShell({
   }, [section, task?.id]);
 
   return (
-    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+    <Box sx={{
+      flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column',
+      ...(isMobile && {
+        pt: 'env(safe-area-inset-top, 0px)',
+        pb: 'env(safe-area-inset-bottom, 0px)',
+      }),
+    }}>
       <TaskDetailHeader
         task={task}
         statusMeta={statusMeta}

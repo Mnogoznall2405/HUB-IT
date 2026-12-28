@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useState } from 'react';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
+import usePhoneLayout from '../../hooks/usePhoneLayout';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useReducedMotion } from 'framer-motion';
 
@@ -77,7 +78,7 @@ export default function useChatPageInitialState({
 } = {}) {
   const theme = useTheme();
   // Д2-5 (п. 5): граница «телефон ↔ две колонки» — 700 px вместо стандартных md≈900.
-  const isMobile = useMediaQuery(CHAT_MOBILE_MEDIA);
+  const isMobile = usePhoneLayout(CHAT_MOBILE_MEDIA);
   const isPhone = useMediaQuery(theme.breakpoints.down('sm'));
   const matchesWideDesktopEnter = useMediaQuery(CHAT_WIDE_DESKTOP_MEDIA);
   const matchesWideDesktopExit = useMediaQuery(CHAT_WIDE_DESKTOP_EXIT_MEDIA);

@@ -303,7 +303,7 @@ export default function ChatMediaPreviewDialog({
       }}
       PaperProps={{
         sx: {
-          '--dialog-safe-top': '0px',
+          '--dialog-safe-top': '0px', '--dialog-safe-bottom': '0px',
           m: 0,
           width: '100%',
           maxWidth: '100%',

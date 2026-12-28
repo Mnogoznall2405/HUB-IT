@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, InputBase, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import AddAPhotoRoundedIcon from '@mui/icons-material/AddAPhotoRounded';
@@ -16,7 +16,7 @@ import {
 } from './ChatDialogsPrimitives';
 
 // Д2-9: двухшаговый поток создания группы внутри колонки списка чатов —
-// «Добавить участников» (чипы в поиске) → «Новая группа» (фото + название).
+// «Добавить участников» → «Новая группа» (фото + название).
 export default function ChatGroupCreateFlow({
   ui = {},
   compactMobile = false,
@@ -58,6 +58,12 @@ export default function ChatGroupCreateFlow({
     : `Выбрано: ${selected.length}`;
 
   const searchInputRef = useRef(null);
+  const memberStripRef = useRef(null);
+  const lastSelectedId = selected.at(-1)?.id;
+  useLayoutEffect(() => {
+    const strip = memberStripRef.current;
+    if (strip) strip.scrollLeft = strip.scrollWidth;
+  }, [lastSelectedId, isDetailsStep, compactMobile]);
   const avatarInputRef = useRef(null);
   const [avatarFile, setAvatarFile] = useState(null);
   const [avatarPreview, setAvatarPreview] = useState('');
@@ -104,9 +110,32 @@ export default function ChatGroupCreateFlow({
     event.target.value = '';
   };
 
+  const nextAction = !isDetailsStep && (
+    <ComposeActionFab
+      ui={ui}
+      label="Далее"
+      disabled={!canProceed}
+      icon={<ArrowForwardRoundedIcon />}
+      onClick={() => onStepChange?.('details')}
+      sx={compactMobile ? { position: 'static', width: 44, height: 44, flexShrink: 0, boxShadow: 'none' } : {}}
+    />
+  );
+  const selectedChips = !isDetailsStep && selected.map((item) => (
+    <SelectedMemberChip
+      key={item.id}
+      item={item}
+      ui={ui}
+      compactMobile={compactMobile}
+      onRemove={(chip) => {
+        onRemoveMember?.(chip.id);
+        refocusSearch();
+      }}
+    />
+  ));
+
   return (
     <div
-      className="relative flex h-full min-h-0 flex-1 flex-col"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
       data-testid="chat-group-create-flow"
     >
       <ComposeFlowHeader
@@ -116,39 +145,29 @@ export default function ChatGroupCreateFlow({
         backLabel={isDetailsStep ? 'Назад к выбору участников' : 'Закрыть создание группы'}
         onBack={isDetailsStep ? () => onStepChange?.('members') : onBack}
         compactMobile={compactMobile}
-      />
+      >
+        {compactMobile && nextAction}
+      </ComposeFlowHeader>
       {!isDetailsStep ? (
         <>
-          <Box sx={{ px: 1.5, py: 1 }}>
+          <Box sx={{ px: 1.5, py: 1, flexShrink: 0, minWidth: 0 }}>
             <Box
               data-testid="group-members-search"
               sx={{
                 display: 'flex',
-                flexWrap: 'wrap',
+                flexWrap: compactMobile ? 'nowrap' : 'wrap',
                 alignItems: 'center',
                 gap: 0.75,
                 bgcolor: searchBg,
-                borderRadius: selected.length ? 2.5 : 999,
+                borderRadius: !compactMobile && selected.length ? 2.5 : 999,
                 px: 1.4,
-                py: 0.75,
-                minHeight: 42,
-                // Много выбранных не должны вытеснять список: поле с чипами прокручивается.
-                maxHeight: 132,
-                overflowY: 'auto',
+                py: compactMobile ? 0 : 0.75,
+                minHeight: compactMobile ? 44 : 42,
+                ...(!compactMobile && { maxHeight: 132, overflowY: 'auto' }),
               }}
             >
               <SearchRoundedIcon sx={{ fontSize: 20, color: ui.textSecondary, flexShrink: 0 }} />
-              {selected.map((item) => (
-                <SelectedMemberChip
-                  key={`group-chip-${item?.id}`}
-                  item={item}
-                  ui={ui}
-                  onRemove={(chip) => {
-                    onRemoveMember?.(chip?.id);
-                    refocusSearch();
-                  }}
-                />
-              ))}
+              {!compactMobile && selectedChips}
               {/* Поле и кнопка очистки — один flex-элемент: иначе «×» при заполненной строке уезжает на новую. */}
               <Box sx={{ display: 'flex', alignItems: 'center', flex: '1 1 120px', minWidth: 120 }}>
               <input
@@ -163,7 +182,7 @@ export default function ChatGroupCreateFlow({
                 style={{
                   border: 'none',
                   color: primaryText,
-                  fontSize: '0.95rem',
+                  fontSize: compactMobile ? '1rem' : '0.95rem',
                   fontFamily: 'inherit',
                   height: 34,
                 }}
@@ -183,6 +202,7 @@ export default function ChatGroupCreateFlow({
                     color: ui.textSecondary,
                     cursor: 'pointer',
                     p: 0.25,
+                    ...(compactMobile && { width: 40, height: 40, flexShrink: 0 }),
                   }}
                 >
                   <CloseRoundedIcon sx={{ fontSize: 18 }} />
@@ -190,6 +210,20 @@ export default function ChatGroupCreateFlow({
               ) : null}
               </Box>
             </Box>
+            {compactMobile && selected.length > 0 && (
+              <Box
+                ref={memberStripRef}
+                role="group"
+                aria-label="Выбранные участники"
+                className="chat-scroll-hidden"
+                sx={{
+                  display: 'flex', gap: '6px', mt: 0.75, overflowX: 'auto',
+                  overscrollBehaviorX: 'contain', scrollSnapType: 'x mandatory',
+                }}
+              >
+                {selectedChips}
+              </Box>
+            )}
             {limitReached ? (
               <Typography
                 variant="caption"
@@ -230,13 +264,7 @@ export default function ChatGroupCreateFlow({
               })
             )}
           </div>
-          <ComposeActionFab
-            ui={ui}
-            label="Далее"
-            disabled={!canProceed}
-            icon={<ArrowForwardRoundedIcon />}
-            onClick={() => onStepChange?.('details')}
-          />
+          {!compactMobile && nextAction}
         </>
       ) : (
         <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
@@ -295,7 +323,7 @@ export default function ChatGroupCreateFlow({
               <InputBase
                 inputProps={{ 'data-testid': 'group-flow-title-input', 'aria-label': 'Название группы' }}
                 fullWidth
-                autoFocus
+                autoFocus={!compactMobile}
                 value={title}
                 onChange={(event) => onTitleChange?.(event.target.value)}
                 placeholder="Название группы"

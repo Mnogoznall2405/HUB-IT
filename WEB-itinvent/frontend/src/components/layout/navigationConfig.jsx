@@ -29,7 +29,7 @@ import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutl
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 
-import { canShowAssistantInNavigation } from '../../lib/assistantAccess';
+import { canShowAssistantInNavigation, isOpenCodePwa } from '../../lib/assistantAccess';
 import { INVENTORY_SECTION_LABEL } from '../../lib/appBranding';
 import { DEFAULT_MOBILE_BOTTOM_NAV_ITEMS } from '../../lib/mobileNavigationPreferences';
 
@@ -48,8 +48,8 @@ export const navigationItems = [
   },
   {
     path: '/ai-agent',
-    label: 'HUB Assistant',
-    shortLabel: 'Ассистент',
+    label: isOpenCodePwa() ? 'OpenCode' : 'HUB Assistant',
+    shortLabel: isOpenCodePwa() ? 'OpenCode' : 'Ассистент',
     icon: <SmartToyOutlinedIcon />,
     access: canShowAssistantInNavigation,
     group: 'main',

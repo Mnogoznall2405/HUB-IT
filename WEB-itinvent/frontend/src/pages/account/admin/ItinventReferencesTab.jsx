@@ -23,6 +23,8 @@ import {
   TablePagination,
   TableRow,
   Tabs,
+  Select,
+  useMediaQuery,
   TextField,
   Typography,
 } from '@mui/material';
@@ -289,6 +291,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
   const { notifySuccess } = useNotification();
   const onNotify = useCallback((message) => notifySuccess(message, { source: 'settings' }), [notifySuccess]);
   const theme = useTheme();
+  const isPhone = useMediaQuery(theme.breakpoints.down('sm'));
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const databases = useMemo(() => (Array.isArray(dbOptions) ? dbOptions : []), [dbOptions]);
   const [dbId, setDbId] = useState(() => String(defaultDbId || databases[0]?.id || ''));
@@ -316,6 +319,11 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
   const deleteSeq = useRef(0);
 
   const tab = KIND_TABS[kindIndex];
+  const changeKind = (index) => {
+    setKindIndex(index);
+    resetView();
+    setAllRows([]);
+  };
   const ciScope = tab.scopedByCiType ? ciType : undefined;
   const selectedDb = useMemo(
     () => databases.find((item) => String(item.id) === String(dbId)) || null,
@@ -506,7 +514,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
     <Paper variant="outlined" sx={{ ...getOfficePanelSx(ui), p: { xs: 1.5, md: 2 } }}>
       <Stack spacing={1.5}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }} justifyContent="space-between">
-          <Typography variant="h6">Справочники ITINVENT</Typography>
+          {!isPhone && <Typography variant="h6">Справочники ITINVENT</Typography>}
           <Autocomplete
             size="small"
             disableClearable
@@ -522,14 +530,20 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
           />
         </Stack>
 
-        <Tabs
-          value={kindIndex}
-          onChange={(_, value) => { setKindIndex(value); resetView(); setAllRows([]); }}
-          variant="scrollable"
-          scrollButtons="auto"
-        >
-          {KIND_TABS.map((item) => <Tab key={item.kind} label={item.label} />)}
-        </Tabs>
+        {isPhone ? (
+          <Select
+            native fullWidth size="small"
+            inputProps={{ 'aria-label': 'Вид справочника' }}
+            value={kindIndex}
+            onChange={(event) => changeKind(Number(event.target.value))}
+          >
+            {KIND_TABS.map((item, index) => <option key={item.kind} value={index}>{item.label}</option>)}
+          </Select>
+        ) : (
+          <Tabs value={kindIndex} onChange={(_, value) => changeKind(value)} variant="scrollable" scrollButtons="auto">
+            {KIND_TABS.map((item) => <Tab key={item.kind} label={item.label} />)}
+          </Tabs>
+        )}
 
         <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: 1.5 }}>
           <TextField

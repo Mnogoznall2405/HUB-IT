@@ -84,7 +84,7 @@ export default function ChatOpen() {
 
   return (
     <MainLayout showDatabaseSelector={false}>
-      <Box sx={{ maxWidth: 560, mx: 'auto', py: { xs: 3, sm: 6 }, px: 2 }}>
+      <Box sx={{ maxWidth: 560, mx: 'auto', py: { xs: 3, sm: 6 }, pt: { xs: 'calc(24px + env(safe-area-inset-top, 0px))', sm: 6 }, px: 2 }}>
         <Stack spacing={2}>
           <Typography variant="h5">Личный диалог</Typography>
           {error ? (

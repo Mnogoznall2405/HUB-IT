@@ -1020,9 +1020,9 @@ export default function Dashboard() {
   }
 
   const todayLabel = new Date().toLocaleDateString('ru-RU', {
-    weekday: 'long',
+    weekday: isMobile ? 'short' : 'long',
     day: 'numeric',
-    month: 'long',
+    month: isMobile ? 'short' : 'long',
   });
 
   const renderAttention = () => {
@@ -1410,7 +1410,7 @@ export default function Dashboard() {
 
   return (
     <MainLayout headerMode="integrated">
-      <PageShell sx={{ pb: isMobile ? 'calc(var(--app-shell-mobile-bottom-nav-height, 64px) + 8px)' : undefined }}>
+      <PageShell sx={{ pb: isMobile ? 1 : undefined }}>
         {isMobile ? null : <PageTopBar title="Главная" sx={{ maxWidth: 1320, mx: 'auto', width: '100%' }} />}
         <Stack spacing={{ xs: 1, sm: 1.25 }} sx={{ maxWidth: 1320, mx: 'auto', width: '100%' }}>
           <AboutHubPromoCard userId={user?.id} />
@@ -1431,7 +1431,8 @@ export default function Dashboard() {
                 <Box sx={{ minWidth: 0 }}>
                   <Typography
                     sx={{
-                      fontSize: { xs: '1.28rem', sm: '1.55rem' },
+                      fontSize: { xs: '1.05rem', sm: '1.55rem' },
+                      overflowWrap: 'anywhere',
                       lineHeight: 1.12,
                       fontWeight: 900,
                       letterSpacing: '-0.025em',
@@ -1446,13 +1447,13 @@ export default function Dashboard() {
                     {todayLabel}
                   </Typography>
                 </Box>
-                <Stack direction="row" spacing={0.5} alignItems="center">
+                <Stack direction="row" spacing={{ xs: 0, sm: 0.5 }} alignItems="center" sx={{ flexShrink: 0 }}>
                   {isMobile ? (
                     <Tooltip title="Предложить улучшение HUB">
                       <IconButton
                         aria-label="Предложить улучшение HUB"
                         onClick={() => setFeedbackOpen(true)}
-                        sx={{ width: 48, height: 48 }}
+                        sx={{ width: 44, height: 44 }}
                       >
                         <LightbulbOutlinedIcon />
                       </IconButton>
@@ -1471,14 +1472,14 @@ export default function Dashboard() {
                     aria-label="Обновить главную"
                     onClick={() => void loadDashboard()}
                     disabled={loading}
-                    sx={{ width: 48, height: 48 }}
+                    sx={{ width: isMobile ? 44 : 48, height: isMobile ? 44 : 48 }}
                   >
                     {loading ? <CircularProgress size={20} /> : <RefreshRoundedIcon />}
                   </IconButton>
                   <IconButton
                     aria-label="Настроить главную"
                     onClick={() => { setCustomizeError(''); setCustomizeOpen(true); }}
-                    sx={{ width: 48, height: 48 }}
+                    sx={{ width: isMobile ? 44 : 48, height: isMobile ? 44 : 48 }}
                   >
                     <TuneRoundedIcon />
                   </IconButton>

@@ -3,7 +3,7 @@
  */
 import { Component, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Box } from '@mui/material';
+import { Box, Button } from '@mui/material';
 import './components/construction/useConstructionWorkLeaveGuard';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
@@ -365,11 +365,30 @@ const PostAuthGate = ({ children }) => {
   return <Suspense fallback={null}>{children}</Suspense>;
 };
 
-const PageFallback = () => (
-  <Box sx={{ minHeight: '100dvh', bgcolor: 'background.default' }}>
-    <BrandedRouteLoader label="Загружаем раздел..." sublabel="Подготавливаем интерфейс HUB-IT" />
-  </Box>
-);
+const PageFallback = () => {
+  // A device can stay online while the portal is unreachable.
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(true), 4000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const offline = navigator.onLine === false;
+  return (
+    <Box sx={{ minHeight: '100dvh', bgcolor: 'background.default' }}>
+      {offline || delayed ? (
+        <Box role="status" sx={{ display: 'grid', placeContent: 'center', textAlign: 'center', minHeight: '100dvh', px: 3, gap: 1.5 }}>
+          <strong>{offline ? 'Нет сети' : 'Загрузка занимает больше времени, чем обычно'}</strong>
+          <span>Проверьте подключение к HUB-IT.</span>
+          <Button variant="contained" sx={{ justifySelf: 'center' }} onClick={() => window.location.reload()}>
+            Повторить
+          </Button>
+        </Box>
+      ) : (
+        <BrandedRouteLoader label="Загружаем раздел..." sublabel="Подготавливаем интерфейс HUB-IT" />
+      )}
+    </Box>
+  );
+};
 
 const MobileSessionEnded = () => {
   useEffect(() => {

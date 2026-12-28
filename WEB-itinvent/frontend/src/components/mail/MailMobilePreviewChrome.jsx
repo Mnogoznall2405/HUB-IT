@@ -75,29 +75,35 @@ export default function MailMobilePreviewChrome({
 
   return (
     <>
-      <Box data-testid="mail-mobile-preview-chrome" sx={getMailMobilePreviewChromeSx(tokens)}>
-        <Box sx={{ px: 0.85, pt: 0.55, pb: 0.35 }}>
+      <Box data-testid="mail-mobile-preview-chrome" sx={getMailMobilePreviewChromeSx(tokens, {
+        display: 'grid',
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) minmax(0, 1fr)' },
+        maxHeight: '37dvh',
+        overflowY: 'auto',
+      })}>
+        <Box sx={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 0.5, px: 0.5, py: 0.25 }}>
           <IconButton
             aria-label="Назад к списку"
             data-testid="preview-back"
             onClick={onBackToList}
-            sx={getMailMobileChromeBackButtonSx(tokens)}
+            sx={getMailMobileChromeBackButtonSx(tokens, { width: 44, height: 44, flexShrink: 0 })}
           >
             <ArrowBackRoundedIcon fontSize="small" />
           </IconButton>
-        </Box>
-
-        <Box sx={{ px: 1.35, pb: 0.85 }}>
-          <Typography data-testid="mail-mobile-preview-subject" sx={getMailMobilePreviewSubjectSx(tokens)}>
+          <Typography data-testid="mail-mobile-preview-subject" sx={getMailMobilePreviewSubjectSx(tokens, {
+            minWidth: 0, fontSize: '1.05rem', fontWeight: 700, overflowWrap: 'anywhere',
+          })}>
             {title}
           </Typography>
         </Box>
 
-        <Box sx={{ px: 1.35, pb: 0.45, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+        <Box sx={{ gridColumn: isConversation ? '1 / -1' : 'auto', px: 1.35, pb: 0.5, display: 'flex', alignItems: 'center', gap: 1 }}>
           <Avatar
+            src={selectedMessage.sender_person?.avatar_url || undefined}
             sx={{
-              width: 40,
-              height: 40,
+              width: 32,
+              height: 32,
+              fontSize: '0.86rem',
               bgcolor: getAvatarColor?.(senderLine),
               fontWeight: 800,
               flexShrink: 0,
@@ -113,11 +119,12 @@ export default function MailMobilePreviewChrome({
         </Box>
 
         {!isConversation ? (
-          <Box sx={{ px: 1.35, pb: 0.95, display: 'flex', alignItems: 'center', gap: 0.65 }}>
+          <Box sx={{ px: 1.35, pb: 0.5, display: 'flex', alignItems: 'center', gap: 0.65 }}>
             <ButtonBase
               data-testid="mail-mobile-preview-details-toggle"
               onClick={() => setDetailsOpen(true)}
-              sx={getMailMobileDetailsToggleSx(tokens)}
+              aria-label={`Детали письма, ${mobileDateLabel}`}
+              sx={getMailMobileDetailsToggleSx(tokens, { minHeight: 40 })}
             >
               <PersonOutlineRoundedIcon sx={{ color: tokens.textSecondary, fontSize: 18, flexShrink: 0 }} />
               <Typography

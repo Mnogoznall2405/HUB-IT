@@ -40,7 +40,7 @@ const EXPORT_MAX_MEETINGS = 20;
 
 const extractDetail = (err, fallback) => {
   const detail = err?.response?.data?.detail;
-  return typeof detail === 'string' ? detail : fallback;
+  return typeof detail === 'string' && detail !== 'Not Found' ? detail : fallback;
 };
 
 const isCanceled = (err) => err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';

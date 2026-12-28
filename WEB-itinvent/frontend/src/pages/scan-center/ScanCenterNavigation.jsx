@@ -2,11 +2,13 @@ import React, { memo } from 'react';
 import {
   Box,
   Paper,
+  Select,
+  useMediaQuery,
   Tab,
   Tabs,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import ComputerOutlinedIcon from '@mui/icons-material/ComputerOutlined';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import GppMaybeOutlinedIcon from '@mui/icons-material/GppMaybeOutlined';
@@ -123,6 +125,23 @@ function NavigationLabel({ item, count, compact }) {
 }
 
 function ScanCenterNavigation({ active, counts, compact, onChange }) {
+  const theme = useTheme();
+  const isPhone = useMediaQuery(theme.breakpoints.down('sm'));
+  if (compact && isPhone) {
+    return (
+      <Select
+        native fullWidth size="small"
+        inputProps={{ 'aria-label': 'Разделы Scan Center' }}
+        value={active}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {NAV_ITEMS.map((item) => {
+          const count = formatNavCount(counts[item.id]);
+          return <option key={item.id} value={item.id}>{count ? `${item.label} · ${count}` : item.label}</option>;
+        })}
+      </Select>
+    );
+  }
   return (
     <Paper
       component="nav"

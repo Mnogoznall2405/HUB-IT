@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
+import { isOpenCodePwa } from '../../lib/assistantAccess';
 
 const RETURN_MS = 5 * 60_000;
 const BUSY_PROBE_MS = 12_000;
@@ -12,7 +13,8 @@ export const useAssistantRoute = () => useContext(AssistantRoute);
 export default function AssistantOutlet({ children, owner, scope }) {
   const { pathname, search } = useLocation();
   const assistant = /^\/ai-agent\/?$/i.test(pathname);
-  const active = assistant && !search && Boolean(scope);
+  // In the installed PWA even legacy reply links use the same OpenCode frame.
+  const active = assistant && (!search || isOpenCodePwa()) && Boolean(scope);
   // Corporate links render a different surface, like a sibling page. Explicit
   // OpenCode routes must still release the frame before another runtime opens.
   const corporateLink = useMemo(() => {

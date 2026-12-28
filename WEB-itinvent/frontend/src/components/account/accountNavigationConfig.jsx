@@ -7,6 +7,7 @@ import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined';
 import CorporateFareOutlinedIcon from '@mui/icons-material/CorporateFareOutlined';
 import AdminPanelSettingsOutlinedIcon from '@mui/icons-material/AdminPanelSettingsOutlined';
 import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
+import { isOpenCodePwa } from '../../lib/assistantAccess';
 import SecurityOutlinedIcon from '@mui/icons-material/SecurityOutlined';
 import SettingsApplicationsOutlinedIcon from '@mui/icons-material/SettingsApplicationsOutlined';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
@@ -42,13 +43,13 @@ export const PERSONAL_SETTINGS_SECTIONS = [
     description: 'Каналы, браузер и chat push',
     icon: <NotificationsOutlinedIcon />,
   },
-  {
+  ...(isOpenCodePwa() ? [] : [{
     key: 'ai',
     label: 'ИИ-ассистент',
     description: 'Личная память и предупреждения',
     icon: <SmartToyOutlinedIcon />,
     permission: 'chat.ai.use',
-  },
+  }]),
   {
     key: 'security',
     label: 'Безопасность',

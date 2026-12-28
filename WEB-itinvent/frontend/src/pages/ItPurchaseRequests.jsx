@@ -106,6 +106,7 @@ const formatPositionsCount = (value) => {
 };
 
 const errorMessage = (error) => {
+  if (error?.response?.status >= 500) return 'Не удалось получить данные из 1С. Повторите попытку позже.';
   const detail = error?.response?.data?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (detail?.message) return String(detail.message);

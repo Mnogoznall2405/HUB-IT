@@ -151,7 +151,13 @@ export default function MailPreviewMobileActionBar({
       <Box
         data-testid="mail-preview-mobile-bottom-bar"
         data-layout="inline"
-        sx={getMailMobileBottomBarSx(tokens)}
+        sx={getMailMobileBottomBarSx(tokens, {
+          '@media (max-height: 500px) and (min-width: 600px)': {
+            minHeight: 'calc(48px + env(safe-area-inset-bottom, 0px))',
+            pt: 0.25,
+            pb: 'calc(2px + env(safe-area-inset-bottom, 0px))',
+          },
+        })}
       >
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-around', gap: 0.35 }}>
           <MailMobileBottomActionButton

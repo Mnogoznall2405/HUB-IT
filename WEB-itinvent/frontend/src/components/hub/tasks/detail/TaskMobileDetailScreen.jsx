@@ -204,17 +204,14 @@ export function TaskMobileDetailScreen({
       <Box
         data-testid="task-mobile-action-rail"
         sx={{
-          mx: -2,
-          px: 2,
-          overflowX: 'auto',
           display: 'flex',
+          flexWrap: 'wrap',
           gap: 0.85,
           alignItems: 'center',
-          scrollbarWidth: 'none',
-          '&::-webkit-scrollbar': { display: 'none' },
+          '& > .MuiButton-root': { flexGrow: 1 },
         }}
       >
-        {actions ? <Box sx={{ flex: '0 0 auto', '& .MuiButton-root': { minHeight: 40 } }}>{actions}</Box> : null}
+        {actions ? <Box sx={{ width: '100%', minWidth: 0 }}>{actions}</Box> : null}
         <TaskMobileRailButton
           testId="task-mobile-files-chip"
           icon={<AttachFileIcon sx={{ fontSize: 22 }} />}
