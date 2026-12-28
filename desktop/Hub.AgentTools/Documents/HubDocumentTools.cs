@@ -1,4 +1,8 @@
 using System.ComponentModel;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Unicode;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace Hub.AgentTools.Documents;
@@ -6,8 +10,18 @@ namespace Hub.AgentTools.Documents;
 [McpServerToolType]
 public sealed class HubDocumentTools
 {
+    // OpenCode passes MCP text blocks through as text. Keep Russian codes legible
+    // while preserving the SDK converters and escaping quotes, controls and HTML.
+    internal static JsonSerializerOptions CreateToolJsonOptions() => new(McpJsonUtilities.DefaultOptions)
+    {
+        Encoder = JavaScriptEncoder.Create(UnicodeRanges.BasicLatin, UnicodeRanges.Cyrillic),
+    };
+
     private const string ArtifactCompletionContract =
         "Successful creation returns an artifact object (nested under artifact for typed OfficeAgent responses) with valid:true, reopenedOk:true, status:\"" + CreateArtifactResult.SuccessStatus + "\" and completion:\"" + CreateArtifactResult.ReadyValidatedCompletion + "\"; creation already includes structural validation. The structure object counts what actually landed in the reopened file (paragraphs, tables, tableRows for DOCX; sheets, rows for XLSX; slides for PPTX; pages for PDF): compare it with what you batched instead of re-reading the document, and act on warnings about ignored input keys. Do not re-create the artifact, probe overwrite behavior, or call validate/read/extract/inspect tools merely to confirm success; use them only after failure or when the user explicitly requests independent verification.";
+
+    private const string ExcelFormulaGuidance =
+        """For calculations use planJson with setCell operations. Example: [{"op":"setCell","target":{"sheetId":1,"address":"B2"},"value":"3","valueKind":"Number"},{"op":"setCell","target":{"sheetId":1,"address":"C2"},"formula":"B2*2"}]. A formula is its own field, using English functions without a leading equals sign. """;
 
     private const string TypedPlanAntiProbeGuidance =
         "Use typed OfficeAgent planJson only when advanced formatting or template features are explicitly required and the exact typed plan schema is already known; never create scratch/probe documents to discover the schema.";
@@ -19,13 +33,18 @@ public sealed class HubDocumentTools
         _service = service;
     }
 
-    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. Text formats are read literally. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr - use read_pages instead, it applies offline OCR.")]
+    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, PPTX (slide text in presentation order, possibly including hidden text, no speaker notes), TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. For EML use read_eml. Text formats are read literally. Complete CSV/TSV may include columnCounts in column order. Use ifFirstRowIsHeader for a header, otherwise allRows. Distinct counts different non-empty strings, seenOnce excludes repeats. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr - use read_pages instead, it applies offline OCR.")]
     public Task<DocumentReadResult> ReadDocument(
         [Description("Workspace-relative document path, for example 'input/act.docx'.")] string path,
         [Description("Maximum characters to return, 100..100000.")] int maxChars = 20_000,
+        [Description("XLSX worksheet name, case insensitive. Required for cellRange or findText in a multi-sheet book. Omit for a multi-sheet preview.")] string? sheet = null,
+        [Description("PPTX only. Optional 1-based slide numbers or ranges, e.g. '1-3,7', up to 20 slides in presentation order. Omit to read the deck within limits.")] string? slides = null,
+        [Description("XLSX only. A1 cell or rectangle e.g. C5001:F5010. Set sheet for multi-sheet books. Up to 5000 cells, 100 columns. Returns address, kind and stored value per nonempty cell. Formula caches can be missing or stale. Never calculate from error, excerpt or match-only records.")] string? cellRange = null,
+        [Description("DOCX only. One paragraph or inclusive range e.g. 201-220, up to 200. Numbers start at 1 in body order including empty and table paragraphs.")] string? paragraphRange = null,
+        [Description("Find literal text (1..200 characters, case insensitive). DOCX returns numbered paragraphs. XLSX searches stored values on one sheet, including beyond the preview. Set sheet for multi-sheet books. Optional paragraphRange or cellRange narrows the search. Up to 200 hits. Request surrounding paragraphs or cells by number or address.")] string? findText = null,
         CancellationToken cancellationToken = default)
     {
-        return _service.ReadDocumentAsync(path, maxChars, cancellationToken);
+        return _service.ReadDocumentAsync(path, maxChars, cancellationToken, sheet, slides, cellRange, paragraphRange, findText);
     }
 
     [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded pages from a PDF document. Pages without a text layer are recognized by bounded offline OCR and flagged with ocr_applied warnings as machine-recognized text; malformed or resource-intensive PDF structures fail closed. Use workspace-relative paths only.")]
@@ -38,14 +57,15 @@ public sealed class HubDocumentTools
         return _service.ReadPagesAsync(path, pages, maxCharsPerPage, cancellationToken);
     }
 
-    [McpServerTool(Name = "extract_tables", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Extract bounded tables from staged XLSX, DOCX, comma-separated CSV, or tab-separated TSV documents. Values are literal and never evaluated.")]
+    [McpServerTool(Name = "extract_tables", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Extract bounded tables from staged XLSX, DOCX, CSV or tab-separated TSV documents. Complete tables may include columnCounts in returned column order for literal CSV, TSV or stored XLSX values. Use ifFirstRowIsHeader for a header, otherwise allRows. Distinct counts different non-empty strings, seenOnce excludes repeats. CSV defaults to comma. For an unknown CSV dialect request csvDelimiter='auto'. Values are literal and never evaluated.")]
     public Task<ExtractTablesResult> ExtractTables(
         [Description("Workspace-relative DOCX, XLSX, CSV, or TSV path.")] string path,
         [Description("Optional XLSX worksheet name. Ignored for other formats.")] string? sheet = null,
         [Description("Maximum rows per table, 1..5000.")] int maxRows = 500,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("CSV only. Use 'auto' if unknown, ',' (default) or ';'. If ambiguous, inspect the source before choosing explicitly.")] string? csvDelimiter = null)
     {
-        return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken);
+        return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken, csvDelimiter);
     }
 
     [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged document artifact against structural parsing and the bounded passive export subset. Supported final artifacts are DOCX, XLSX, PPTX, PDF, EML, TXT, CSV and TSV; other supported text files are checked as literal text without interpreting syntax. Not needed after a successful create/edit: those results already carry structural validation; use this only after a failure or when the user explicitly asks for an independent re-check.")]
@@ -71,14 +91,14 @@ public sealed class HubDocumentTools
     public Task<OfficeEditResult> EditDocx(
         [Description("Workspace-relative source DOCX path.")] string path,
         [Description("New workspace-relative output path below output/.")] string outputPath,
-        [Description("Typed OfficeAgent document-plan JSON operations array or object. Maximum 256000 characters.")] string planJson,
+        [Description("""JSON array, max 256000 characters. Use paraId from inspect_document. For ordinary edits set mode to Direct. Use tracked edits when requested and preserve existing revisions. To replace exact text use [{"op":"changeText","target":{"paraId":"ID","expect":"old"},"with":"new","mode":"Direct"}]. To append after the last body paragraph use [{"op":"insertParagraphs","target":{"paraId":"ID"},"position":"After","paragraphs":[{"text":"new paragraph"}],"mode":"Direct"}]. Use the actual ID and text.""")] string planJson,
         [Description("Validate only; do not write an output artifact.")] bool preview = false,
         CancellationToken cancellationToken = default)
     {
         return _service.EditOfficeDocumentAsync(path, outputPath, planJson, ".docx", preview, cancellationToken);
     }
 
-    [McpServerTool(Name = "edit_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Apply a typed OfficeAgent document-plan JSON batch to an existing XLSX and write a new artifact below output/. The source file is never overwritten. External references, DDE/RTD, network functions and workbook-location probes are rejected; formulas are preserved and marked for Excel recalculation rather than claimed as fully evaluated.")]
+    [McpServerTool(Name = "edit_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Apply a typed OfficeAgent document-plan JSON batch to an existing XLSX and write a new artifact below output/. The source file is never overwritten. External references, DDE/RTD, network functions and workbook-location probes are rejected; formulas are preserved and marked for Excel recalculation rather than claimed as fully evaluated. " + ExcelFormulaGuidance + "Use the inspected sheetId. A committed edit with completion=artifact_ready_validated has already been reopened and checked. Do not recreate, convert or recheck it unless separately requested.")]
     public Task<OfficeEditResult> EditXlsx(
         [Description("Workspace-relative source XLSX path.")] string path,
         [Description("New workspace-relative output path below output/.")] string outputPath,
@@ -110,14 +130,14 @@ public sealed class HubDocumentTools
         return _service.CreateOfficeDocumentAsync(path, planJson, ".pptx", templatePath, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final DOCX artifact below output/ exactly once. Use the simple literal paragraphs/tables path by default for ordinary memos and reports. The simple path lays out content in a fixed order — the title, then all paragraphs in array order, then all tables in array order; paragraphs and tables cannot be interleaved, so design the content for that layout or use planJson when interleaving is required. " + TypedPlanAntiProbeGuidance + " Existing files are never overwritten. " + ArtifactCompletionContract)]
+    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested DOCX below output/ exactly once. For an ordinary memo or report based on supplied facts, create it directly using paragraphs or tables. A draft can mark missing details inline. Respect requested verification, required fields and templates. The simple path lays out content in a fixed order — the title, then all paragraphs in array order, then all tables in array order; paragraphs and tables cannot be interleaved, so design the content for that layout or use planJson when interleaving is required. " + TypedPlanAntiProbeGuidance + " Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateDocx(
         [Description("New workspace-relative output path below output/, for example 'output/act.docx'.")] string path,
         [Description("Document title for the simple literal path, maximum 200 characters.")] string title = "Document",
-        [Description("Optional paragraphs as literal text for the simple path. Maximum 200 paragraphs and 100000 total characters.")] IReadOnlyList<string>? paragraphs = null,
+        [Description("Literal paragraphs in order. For an unknown optional detail, mark it as pending in the user’s language. Never guess a value. Maximum 200 paragraphs and 100000 total characters.")] IReadOnlyList<string>? paragraphs = null,
         [Description("Optional tables for the simple path, each containing rows of literal string cells. Maximum 20 tables, 5000 rows per table and 100 cells per row.")] IReadOnlyList<DocumentTableInput>? tables = null,
         [Description("Optional typed OfficeAgent document-plan JSON operations array or object. When supplied, paragraphs/tables must be omitted.")] string? planJson = null,
-        [Description("Optional workspace-relative DOCX template path used only with planJson. The template is only read.")] string? templatePath = null,
+        [Description("Optional read-only DOCX template path. Requires planJson. For form fields use inspect_template and fill_template instead.")] string? templatePath = null,
         CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(planJson))
@@ -130,10 +150,15 @@ public sealed class HubDocumentTools
             return _service.CreateTypedOfficeArtifactAsync(path, planJson, ".docx", templatePath, cancellationToken);
         }
 
+        if (!string.IsNullOrWhiteSpace(templatePath))
+        {
+            throw new DocumentToolException("templatePath requires planJson. Use inspect_template and fill_template for form fields. No file was written.");
+        }
+
         return _service.CreateDocxAsync(path, title, paragraphs, tables, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final XLSX artifact below output/ exactly once. Use the simple literal rows path by default for ordinary tabular reports and pass the complete rows array in that single create call; do not chunk rows or create successive versions. Each row must contain 1..100 cells; use a single empty string cell for a blank separator row. " + TypedPlanAntiProbeGuidance + " The simple path never interprets values as formulas; typed plans reject external references, DDE/RTD and network functions. Existing files are never overwritten. " + ArtifactCompletionContract)]
+    [McpServerTool(Name = "create_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final XLSX artifact below output/ exactly once. Use the simple literal rows path by default for ordinary tabular reports and pass the complete rows array in that single create call; do not chunk rows or create successive versions. Each row must contain 1..100 cells; use a single empty string cell for a blank separator row. " + ExcelFormulaGuidance + "For a new workbook use sheetId 1 and supply path and planJson only. Never create scratch/probe documents. The simple path never interprets values as formulas; typed plans reject external references, DDE/RTD and network functions. Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateXlsx(
         [Description("New workspace-relative output path below output/, for example 'output/report.xlsx'.")] string path,
         [Description("Excel worksheet name for the simple literal path, maximum 31 characters.")] string sheetName = "Sheet1",
@@ -141,7 +166,7 @@ public sealed class HubDocumentTools
         [Description("Optional 1-based column numbers whose non-header values should be stored as numbers in the simple path.")] IReadOnlyList<int>? numericColumns = null,
         [Description("Whether row 1 is a header and should be bold in the simple path.")] bool hasHeader = true,
         [Description("Optional typed OfficeAgent document-plan JSON operations array or object. When supplied, rows must be omitted.")] string? planJson = null,
-        [Description("Optional workspace-relative XLSX template path used only with planJson. The template is only read.")] string? templatePath = null,
+        [Description("Optional read-only XLSX template path. Requires planJson. For form fields use inspect_template and fill_template instead.")] string? templatePath = null,
         CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrWhiteSpace(planJson))
@@ -152,6 +177,11 @@ public sealed class HubDocumentTools
             }
 
             return _service.CreateTypedOfficeArtifactAsync(path, planJson, ".xlsx", templatePath, cancellationToken);
+        }
+
+        if (!string.IsNullOrWhiteSpace(templatePath))
+        {
+            throw new DocumentToolException("templatePath requires planJson. Use inspect_template and fill_template for form fields. No file was written.");
         }
 
         return _service.CreateXlsxAsync(path, sheetName, rows ?? throw new DocumentToolException("create_xlsx requires rows unless planJson is supplied."), numericColumns, hasHeader, cancellationToken);
@@ -180,21 +210,23 @@ public sealed class HubDocumentTools
         return _service.EditPdfAsync(path, outputPath, edit, cancellationToken);
     }
 
-    [McpServerTool(Name = "convert_document", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("For grouped XLSX totals and merged data, use conversion='xlsx-analyze' and analysis={groupColumn:'Branch',amountColumn:'Cost',additionalPaths:['input/b.xlsx']}. Compare or convert staged documents. For XLSX reconciliation set conversion='xlsx-compare', path=first workbook, outputPath='output/comparison.xlsx', comparison={additionalPaths:['input/b.xlsx'],keyColumn:'Serial',valueColumn:'Owner'}. Convert a staged document locally into a new artifact below output/. Supported bounded conversions: txt-to-docx, markdown-to-docx, markdown-to-pdf, csv-to-xlsx, tsv-to-xlsx, xlsx-to-csv, xlsx-to-tsv, docx/pptx/pdf-to-txt, and explicitly lossy text-flow docx/pptx/xlsx-to-pdf. This is not a high-fidelity Office renderer and never overwrites the source.")]
+    [McpServerTool(Name = "convert_document", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("For grouped XLSX totals and merged data, use conversion='xlsx-analyze' and analysis={groupColumn:'Branch',amountColumn:'Cost',additionalPaths:['input/b.xlsx']}. Compare or convert staged documents. For CSV to Excel with an unknown delimiter use csvDelimiter='auto'. For XLSX reconciliation set conversion='xlsx-compare', path=first workbook, outputPath='output/comparison.xlsx', comparison={additionalPaths:['input/b.xlsx'],keyColumn:'Serial',valueColumn:'Owner'}. Convert a staged document locally into a new artifact below output/. Supported bounded conversions: txt-to-docx, markdown-to-docx, markdown-to-pdf, csv-to-xlsx, tsv-to-xlsx, xlsx-to-csv, xlsx-to-tsv, docx/pptx/pdf-to-txt, and explicitly lossy text-flow docx/pptx/xlsx-to-pdf. This is not a high-fidelity Office renderer and never overwrites the source.")]
     public Task<CreateArtifactResult> ConvertDocument(
         [Description("Workspace-relative source document path.")] string path,
         [Description("New workspace-relative output path below output/.")] string outputPath,
         [Description("Conversion kind, for example csv-to-xlsx or markdown-to-pdf.")] string conversion,
         [Description("Optional XLSX sheet name for xlsx export or generated workbook sheet name, or the common worksheet selected for comparison.")] string? sheet = null,
-        [Description("Optional 1-based column numbers that should become strict invariant numeric cells during CSV/TSV to XLSX conversion.")] IReadOnlyList<int>? numericColumns = null,
+        [Description("CSV/TSV to XLSX only. 1-based numeric columns below the header. Leave identifiers and other text columns out.")] IReadOnlyList<int>? numericColumns = null,
         [Description("For xlsx-compare only: 1..4 additional distinct paths, keyColumn header and optional valueColumn header. First populated row is header. Keys trimmed, case-sensitive, leading zeros preserved for text. Use text for formatted identifiers. Selected fields must be literal, values use raw stored text. Omit sheet only if each has one worksheet. Report shows source row numbers; missing and duplicate key counts may overlap. No recalculation.")] XlsxComparisonInput? comparison = null,
         [Description("Only xlsx-analyze: 1..5 workbooks with same headers; one named sheet or single sheet each. Omit amountColumn to count rows by group. With amountColumn also sum, mean, min, max; plain amounts with up to two decimals. Optional chart: column (ranked, up to 15 groups), pie (up to 8 nonnegative groups with positive total), line (2..36 consecutive dates yyyy-MM-dd or dd.MM.yyyy, standard Excel dates or months yyyy-MM). Chart uses sums with amountColumn or counts without. Omit for tables alone. For an analytical Word memo instead set outputPath='output/brief.docx' and omit chart. The memo shows totals, exclusions and up to ten top groups. Optional deduplicateBy header ONLY on request: keep first identical row, exclude all conflicting or blank keys into a review sheet. Always disclose exclusions and missing amounts. No formulas or merged cells.")] XlsxAnalysisInput? analysis = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("csv-to-xlsx only. Use 'auto' if unknown, ',' (default) or ';'. For ambiguous input inspect it before choosing explicitly.")] string? csvDelimiter = null,
+        [Description("Only with numericColumns for CSV/TSV to XLSX. Use '.' (default) or ',' for decimals. No grouping or currency.")] string? decimalSeparator = null)
     {
-        return _service.ConvertDocumentAsync(path, outputPath, conversion, sheet, numericColumns, cancellationToken, comparison, analysis);
+        return _service.ConvertDocumentAsync(path, outputPath, conversion, sheet, numericColumns, cancellationToken, comparison, analysis, csvDelimiter, decimalSeparator);
     }
 
-    [McpServerTool(Name = "inspect_template", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Discover bindable slots in a staged DOCX/XLSX/PPTX template using OfficeAgent: confirmed content controls, PowerPoint shape names, media slots and unconfirmed repeating-table candidates. Use this before fill_template; do not treat inferred rows or model guesses as confirmed.")]
+    [McpServerTool(Name = "inspect_template", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Discover bindable slots in a staged DOCX/XLSX/PPTX template using OfficeAgent: confirmed content controls, plain Word TextBookmarks, PowerPoint shape names, media slots and unconfirmed repeating-table candidates. Use this before fill_template; do not treat inferred rows or model guesses as confirmed.")]
     public Task<TemplateInspectResult> InspectTemplate(
         [Description("Workspace-relative DOCX, XLSX, or PPTX template path.")] string path,
         CancellationToken cancellationToken = default)
@@ -202,7 +234,7 @@ public sealed class HubDocumentTools
         return _service.InspectTemplateAsync(path, cancellationToken);
     }
 
-    [McpServerTool(Name = "fill_template", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Populate a staged DOCX/XLSX/PPTX template through OfficeAgent's native template workflow and write one new artifact below output/. Supports scalar content-control/PowerPoint-shape values and Word repeating-table records. The template is never modified; formatting and unbound parts are preserved by the typed engine. Inspect the template first.")]
+    [McpServerTool(Name = "fill_template", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Populate a staged DOCX/XLSX/PPTX template through OfficeAgent's native template workflow and write one new artifact below output/. Supports scalar content-control/PowerPoint-shape values and Word repeating-table records. Plain Word TextBookmarks require a separate form without mixed fields and single-line values. The template is never modified; formatting and unbound parts are preserved by the typed engine. Inspect the template first.")]
     public Task<OfficeEditResult> FillTemplate(
         [Description("Workspace-relative template path.")] string path,
         [Description("New workspace-relative output path below output/ with the same OOXML extension.")] string outputPath,

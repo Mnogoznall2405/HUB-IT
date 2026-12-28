@@ -107,15 +107,32 @@ public sealed partial class DocumentToolService
         _ocrOptions = ocrOptions;
     }
 
-    public Task<DocumentReadResult> ReadDocumentAsync(string path, int maxChars = 20_000, CancellationToken cancellationToken = default)
+    public Task<DocumentReadResult> ReadDocumentAsync(
+        string path, int maxChars = 20_000, CancellationToken cancellationToken = default,
+        string? sheet = null, string? slides = null,
+        string? cellRange = null, string? paragraphRange = null, string? findText = null)
     {
-        return RunExclusiveAsync(() => ReadDocumentCoreAsync(path, maxChars, cancellationToken), cancellationToken);
+        return RunExclusiveAsync(() => ReadDocumentCoreAsync(
+            path, maxChars, cancellationToken, sheet, slides, cellRange, paragraphRange, findText), cancellationToken);
     }
 
-    private async Task<DocumentReadResult> ReadDocumentCoreAsync(string path, int maxChars, CancellationToken cancellationToken)
+    private async Task<DocumentReadResult> ReadDocumentCoreAsync(
+        string path, int maxChars, CancellationToken cancellationToken, string? sheet = null, string? slides = null,
+        string? cellRange = null, string? paragraphRange = null, string? findText = null)
     {
         maxChars = ValidateCharLimit(maxChars);
         using var payload = await LoadDocumentAsync(path, cancellationToken);
+        if (sheet is not null && (payload.Extension != ".xlsx" || string.IsNullOrWhiteSpace(sheet)))
+            throw new DocumentToolException("sheet requires an XLSX document and a worksheet name.");
+        if (cellRange is not null && payload.Extension != ".xlsx")
+            throw new DocumentToolException("cellRange requires an XLSX document.");
+        if (paragraphRange is not null && payload.Extension != ".docx")
+            throw new DocumentToolException("paragraphRange requires a DOCX document.");
+        if (findText is not null && (payload.Extension is not (".docx" or ".xlsx")
+            || string.IsNullOrWhiteSpace(findText) || findText.Length > 200))
+            throw new DocumentToolException("findText requires an XLSX or DOCX document and 1..200 characters.");
+        if (slides is not null && (payload.Extension != ".pptx" || slides.Length > 256))
+            throw new DocumentToolException("slides requires a PPTX document and a bounded range such as '1-3,7'.");
         var warnings = new List<string>();
 
         string text;
@@ -131,13 +148,21 @@ public sealed partial class DocumentToolService
                     (text, pagesOrSheets, extractionTruncated) = ExtractPdfText(stream, warnings, cancellationToken);
                     break;
                 case ".docx":
-                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractDocxText(stream, warnings, cancellationToken);
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) =
+                        paragraphRange is null && findText is null
+                            ? ExtractDocxText(stream, warnings, cancellationToken)
+                            : ReadWordParagraphs(WordParagraphs(payload, stream, cancellationToken),
+                                paragraphRange, findText, maxChars, cancellationToken);
                     break;
                 case ".xlsx":
-                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractXlsxText(stream, warnings, cancellationToken);
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) =
+                        cellRange is null && findText is null
+                            ? ExtractXlsxText(stream, warnings, cancellationToken, sheet)
+                            : ReadExcelRange(SheetCells(payload, stream, sheet, cancellationToken),
+                                cellRange, findText, maxChars, warnings, cancellationToken);
                     break;
                 case ".pptx":
-                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractPptxText(stream, warnings, cancellationToken);
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractPptxText(stream, warnings, cancellationToken, slides);
                     break;
                 default:
                     (text, extractionTruncated) = DecodeText(stream, maxChars, cancellationToken);
@@ -152,7 +177,7 @@ public sealed partial class DocumentToolService
         var truncated = extractionTruncated || text.Length > maxChars;
         if (text.Length > maxChars)
         {
-            text = text[..maxChars];
+            text = SafePrefix(text, maxChars);
         }
 
         return new DocumentReadResult(
@@ -164,7 +189,12 @@ public sealed partial class DocumentToolService
             truncated,
             payload.SizeBytes,
             payload.Sha256,
-            warnings);
+            warnings)
+        {
+            ColumnCounts = !truncated && payload.Extension is ".csv" or ".tsv"
+                ? ReadDelimitedCounts(text, payload.Extension, cancellationToken)
+                : null,
+        };
     }
 
     public Task<DocumentPagesResult> ReadPagesAsync(
@@ -318,16 +348,18 @@ public sealed partial class DocumentToolService
         string path,
         string? sheet = null,
         int maxRows = 500,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? csvDelimiter = null)
     {
-        return RunExclusiveAsync(() => ExtractTablesCoreAsync(path, sheet, maxRows, cancellationToken), cancellationToken);
+        return RunExclusiveAsync(() => ExtractTablesCoreAsync(path, sheet, maxRows, cancellationToken, csvDelimiter), cancellationToken);
     }
 
     private async Task<ExtractTablesResult> ExtractTablesCoreAsync(
         string path,
         string? sheet,
         int maxRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? csvDelimiter = null)
     {
         if (maxRows < 1 || maxRows > 5_000)
         {
@@ -339,7 +371,14 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException($"sheet is limited to {MaxSheetInputLength} characters.");
         }
 
+        var csvSeparator = CsvSeparator(csvDelimiter);
+
         using var payload = await LoadDocumentAsync(path, cancellationToken);
+        if (csvDelimiter is not null && payload.Extension != ".csv")
+        {
+            throw new DocumentToolException("csvDelimiter is only supported for CSV input.");
+        }
+
         var warnings = new List<string>();
         var tables = new List<DocumentTableResult>();
         var budget = new TableExtractionBudget();
@@ -357,7 +396,9 @@ public sealed partial class DocumentToolService
                     break;
                 case ".csv":
                 case ".tsv":
-                    tables.Add(ExtractDelimitedTable(stream, payload.Extension == ".csv" ? ',' : '\t', maxRows, budget, cancellationToken));
+                    var separator = payload.Extension == ".tsv" ? '\t' : csvSeparator;
+                    tables.Add(ExtractDelimitedTable(stream, separator, maxRows, budget, cancellationToken,
+                        includeCounts: true, implicitComma: payload.Extension == ".csv" && csvDelimiter is null));
                     AddTableBudgetWarning(warnings, budget);
                     break;
                 case ".pdf":
@@ -1149,7 +1190,7 @@ public sealed partial class DocumentToolService
         return new DocumentFormat.OpenXml.Wordprocessing.Paragraph(run);
     }
 
-    private static byte[] BuildXlsx(string sheetName, IReadOnlyList<IReadOnlyList<string>> rows, HashSet<int> numericColumns, bool hasHeader)
+    private static byte[] BuildXlsx(string sheetName, IReadOnlyList<IReadOnlyList<string>> rows, HashSet<int> numericColumns, bool hasHeader, string? decimalSeparator = null)
     {
         using var memory = new MemoryStream();
         using (var workbook = new XLWorkbook())
@@ -1171,17 +1212,29 @@ public sealed partial class DocumentToolService
                     var isHeaderRow = hasHeader && rowIndex == 0;
                     if (!isHeaderRow && numericColumns.Contains(columnIndex + 1))
                     {
-                        if (!InvariantNumericPattern.IsMatch(text) ||
-                            !decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number))
+                        var comma = decimalSeparator == ",";
+                        var numeric = comma ? text.Replace(',', '.') : text;
+                        if ((comma && text.Contains('.')) || !InvariantNumericPattern.IsMatch(numeric) ||
+                            !decimal.TryParse(numeric, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number))
                         {
+                            if (comma)
+                                throw new DocumentToolException($"Cell R{rowIndex + 1}C{columnIndex + 1} must use a decimal comma without grouping.");
                             throw new DocumentToolException($"Cell R{rowIndex + 1}C{columnIndex + 1} must use strict invariant numeric format such as '1234.56' when its column is marked numeric.");
                         }
 
+                        if (decimalSeparator is not null)
+                        {
+                            // Do not turn a long identifier into a rounded Excel value, or a very small amount into zero.
+                            var point = numeric.IndexOf('.');
+                            if ((point >= 0 && numeric.Length - point - 1 > 28) || numeric.Replace(".", "").TrimStart('-', '0').Length > 15)
+                                throw new DocumentToolException($"Cell R{rowIndex + 1}C{columnIndex + 1} exceeds numeric import precision. Preserve this column as text.");
+                        }
                         cell.Value = number;
                     }
                     else
                     {
-                        cell.Value = text;
+                        // ClosedXML consumes the first apostrophe as Excel's text prefix.
+                        cell.Value = text.StartsWith('\'') ? "'" + text : text;
                     }
                 }
             }
@@ -1701,7 +1754,8 @@ public sealed partial class DocumentToolService
         return (builder.ToString(), pagesToScan, truncated);
     }
 
-    private static (string Text, int Sections, int TablesCount, bool Truncated) ExtractDocxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    private static (string Text, int Sections, int TablesCount, bool Truncated) ExtractDocxText(
+        Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
         using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
@@ -1711,11 +1765,12 @@ public sealed partial class DocumentToolService
         var rowsTotal = 0;
         var truncated = false;
 
+        var clippedCells = false;
         void AppendBlock(DocumentFormat.OpenXml.OpenXmlElement block)
         {
             if (block is DocumentFormat.OpenXml.Wordprocessing.Paragraph paragraph)
             {
-                var text = string.Concat(paragraph.Descendants<WordprocessingText>().Select(node => node.Text));
+                var text = WordParagraphText(paragraph, includeEmbedded: true);
                 if (!string.IsNullOrWhiteSpace(text))
                 {
                     builder.AppendLine(text.TrimEnd());
@@ -1734,7 +1789,7 @@ public sealed partial class DocumentToolService
                 }
 
                 tablesCount++;
-                foreach (var row in table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableRow>())
+                foreach (var row in WordChildren<W.TableRow>(table))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (rowsTotal >= MaxTableRowsTotal || builder.Truncated)
@@ -1743,15 +1798,13 @@ public sealed partial class DocumentToolService
                         break;
                     }
 
-                    var tableCells = row.Elements<DocumentFormat.OpenXml.Wordprocessing.TableCell>().ToArray();
+                    var tableCells = WordChildren<W.TableCell>(row).ToArray();
                     if (tableCells.Length > MaxTableColumns)
                     {
                         truncated = true;
                     }
 
-                    var cells = tableCells
-                        .Take(MaxTableColumns)
-                        .Select(cell => LimitCellText(string.Concat(cell.Descendants<WordprocessingText>().Select(node => node.Text)).Trim()));
+                    var cells = ReadWordCells(tableCells, ref clippedCells);
                     rowsTotal++;
                     builder.AppendLine(string.Join('\t', cells));
                 }
@@ -1792,10 +1845,13 @@ public sealed partial class DocumentToolService
             warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
         }
 
-        return (builder.ToString(), 1, tablesCount, truncated || builder.Truncated);
+        if (clippedCells)
+            warnings.Add($"cell_text_truncated: DOCX table cells limited to {MaxCellCharacters} characters. Use findText or paragraphRange.");
+        return (builder.ToString(), 1, tablesCount, truncated || clippedCells || builder.Truncated);
     }
 
-    private static (string Text, int Sheets, int TablesCount, bool Truncated) ExtractXlsxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    private static (string Text, int Sheets, int TablesCount, bool Truncated) ExtractXlsxText(
+        Stream stream, List<string> warnings, CancellationToken cancellationToken, string? selection)
     {
         ValidateOpenXmlBudget(stream);
         using var workbook = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
@@ -1806,9 +1862,13 @@ public sealed partial class DocumentToolService
         var tablesCount = 0;
         var rowsTotal = 0;
         var formulaCells = 0;
+        var missingCaches = 0;
         var truncated = false;
+        var worksheets = selection is null
+            ? EnumerateXlsxSheets(workbookPart)
+            : [SelectWorksheet(workbookPart, selection)];
 
-        foreach (var (name, worksheet) in EnumerateXlsxSheets(workbookPart))
+        foreach (var (name, worksheet) in worksheets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (sheets >= MaxXlsxSheets || rowsTotal >= MaxTableRowsTotal || builder.Truncated)
@@ -1837,7 +1897,7 @@ public sealed partial class DocumentToolService
                     break;
                 }
 
-                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, ref missingCaches, out var columnsTruncated, firstUsedColumn);
                 truncated |= columnsTruncated;
                 rowsTotal++;
                 builder.AppendLine(string.Join('\t', values).TrimEnd());
@@ -1859,11 +1919,12 @@ public sealed partial class DocumentToolService
             warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
         }
 
-        AddFormulaWarning(warnings, formulaCells);
+        AddFormulaWarning(warnings, formulaCells, missingCaches);
         return (builder.ToString(), sheets, tablesCount, truncated || builder.Truncated);
     }
 
-    private static (string Text, int Slides, int TablesCount, bool Truncated) ExtractPptxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    private static (string Text, int Slides, int TablesCount, bool Truncated) ExtractPptxText(
+        Stream stream, List<string> warnings, CancellationToken cancellationToken, string? selection)
     {
         ValidateOpenXmlBudget(stream);
         using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
@@ -1875,9 +1936,13 @@ public sealed partial class DocumentToolService
         var truncated = false;
         var notesOmitted = false;
 
-        foreach (var slideId in slideIds)
+        var numbers = selection is null
+            ? Enumerable.Range(1, slideIds.Length)
+            : ParsePageRanges(selection, slideIds.Length, slides: true).Distinct().Order();
+        foreach (var number in numbers)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var slideId = slideIds[number - 1];
             if (slides >= MaxPptxSlidesPerScan || builder.Truncated)
             {
                 truncated = true;
@@ -1893,7 +1958,7 @@ public sealed partial class DocumentToolService
             }
 
             slides++;
-            builder.AppendLine("# Slide " + slides);
+            builder.AppendLine("# Slide " + number);
             var slide = slidePart.Slide ?? throw new DocumentToolException("PPTX slide part has no slide XML.");
             foreach (var paragraph in slide.Descendants<Drawing.Paragraph>())
             {
@@ -1915,7 +1980,7 @@ public sealed partial class DocumentToolService
             notesOmitted |= slidePart.NotesSlidePart?.NotesSlide?.Descendants<Drawing.Text>().Any(node => !string.IsNullOrWhiteSpace(node.Text)) == true;
         }
 
-        if (slideIds.Length > MaxPptxSlidesPerScan)
+        if (selection is null && slideIds.Length > MaxPptxSlidesPerScan)
         {
             warnings.Add($"extraction_truncated: PPTX scan limited to {MaxPptxSlidesPerScan} slides.");
         }
@@ -1956,6 +2021,8 @@ public sealed partial class DocumentToolService
         var matched = false;
         var sheetsProcessed = 0;
         var formulaCells = 0;
+        var missingCaches = 0;
+        var remainingColumns = MaxCountedColumns;
         foreach (var (name, worksheet) in EnumerateXlsxSheets(workbookPart))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1977,6 +2044,7 @@ public sealed partial class DocumentToolService
                 break;
             }
 
+            var missingBefore = missingCaches;
             var rows = new List<IReadOnlyList<string>>();
             var truncated = false;
             var sourceRows = GetXlsxRows(worksheet);
@@ -1990,7 +2058,7 @@ public sealed partial class DocumentToolService
                     break;
                 }
 
-                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, ref missingCaches, out var columnsTruncated, firstUsedColumn);
                 truncated |= columnsTruncated;
                 if (!budget.TryAddRow(values.Length, values.Sum(value => value.Length)))
                 {
@@ -2001,7 +2069,13 @@ public sealed partial class DocumentToolService
                 rows.Add(values);
             }
 
-            tables.Add(new DocumentTableResult(name, rows, rows.Count, truncated));
+            var table = new DocumentTableResult(name, rows, rows.Count, truncated);
+            if (missingCaches == missingBefore && CountColumns(table, remainingColumns, cancellationToken) is { } counts)
+            {
+                table = table with { ColumnCounts = counts };
+                remainingColumns -= counts.Count;
+            }
+            tables.Add(table);
             if (budget.Truncated)
             {
                 break;
@@ -2009,7 +2083,7 @@ public sealed partial class DocumentToolService
         }
 
         AddTableBudgetWarning(warnings, budget);
-        AddFormulaWarning(warnings, formulaCells);
+        AddFormulaWarning(warnings, formulaCells, missingCaches);
         if (!string.IsNullOrWhiteSpace(sheet) && !matched)
         {
             warnings.Add($"sheet_not_found: '{sheet}'");
@@ -2029,7 +2103,7 @@ public sealed partial class DocumentToolService
         var body = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
         var tableIndex = 0;
 
-        foreach (var table in body.Elements<WordprocessingTable>())
+        foreach (var table in WordChildren<WordprocessingTable>(body))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!budget.TryAddTable(tables.Count))
@@ -2040,7 +2114,7 @@ public sealed partial class DocumentToolService
             tableIndex++;
             var rows = new List<IReadOnlyList<string>>();
             var truncated = false;
-            foreach (var row in table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableRow>())
+            foreach (var row in WordChildren<W.TableRow>(table))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (rows.Count >= maxRows)
@@ -2049,11 +2123,8 @@ public sealed partial class DocumentToolService
                     break;
                 }
 
-                var tableCells = row.Elements<DocumentFormat.OpenXml.Wordprocessing.TableCell>().ToArray();
-                var values = tableCells
-                    .Take(MaxTableColumns)
-                    .Select(cell => LimitCellText(string.Concat(cell.Descendants<WordprocessingText>().Select(node => node.Text)).Trim()))
-                    .ToArray();
+                var tableCells = WordChildren<W.TableCell>(row).ToArray();
+                var values = ReadWordCells(tableCells, ref truncated);
                 if (!budget.TryAddRow(values.Length, values.Sum(value => value.Length)))
                 {
                     truncated = true;
@@ -2447,6 +2518,7 @@ public sealed partial class DocumentToolService
         Spreadsheet.Row row,
         string[] sharedStrings,
         ref int formulaCells,
+        ref int missingCaches,
         out bool columnsTruncated,
         int firstColumn)
     {
@@ -2466,7 +2538,9 @@ public sealed partial class DocumentToolService
                 values.Add(string.Empty);
             }
 
-            var text = LimitCellText(GetSafeCellText(cell, sharedStrings, ref formulaCells));
+            if (cell.CellFormula is not null && !HasStoredValue(cell))
+                missingCaches++;
+            var text = LimitCellText(GetSafeCellText(cell, sharedStrings, ref formulaCells), ref columnsTruncated);
             if (values.Count == offset)
             {
                 values.Add(text);
@@ -2509,12 +2583,16 @@ public sealed partial class DocumentToolService
             : cached;
     }
 
-    private static void AddFormulaWarning(List<string> warnings, int formulaCells)
+    private static bool HasStoredValue(Spreadsheet.Cell cell) =>
+        cell.InlineString is not null || (cell.CellValue is { } value &&
+            (value.Text.Length != 0 || cell.DataType?.Value == Spreadsheet.CellValues.String));
+
+    private static void AddFormulaWarning(List<string> warnings, int formulaCells, int missingCaches)
     {
-        if (formulaCells > 0)
-        {
-            warnings.Add($"formula_cached_values: {formulaCells} formula cells were represented by cached values; formulas were not evaluated.");
-        }
+        if (formulaCells > missingCaches)
+            warnings.Add($"formula_cached_values: {formulaCells - missingCaches} stored results may be stale. Formulas were not evaluated.");
+        if (missingCaches > 0)
+            warnings.Add($"formula_missing_cache: {missingCaches} formulas have no stored result. Do not treat them as blank or zero.");
     }
 
     private static void AddTableBudgetWarning(List<string> warnings, TableExtractionBudget budget)
@@ -2687,11 +2765,12 @@ public sealed partial class DocumentToolService
         }
     }
 
-    private static IReadOnlyList<int> ParsePageRanges(string pages, int totalPages)
+    private static IReadOnlyList<int> ParsePageRanges(string pages, int totalPages, bool slides = false)
     {
+        var unit = slides ? "slides" : "pages";
         if (string.IsNullOrWhiteSpace(pages))
         {
-            throw new DocumentToolException("pages range is required, for example '1-3,7'.");
+            throw new DocumentToolException($"{unit} range is required, for example '1-3,7'.");
         }
 
         var result = new List<int>();
@@ -2700,7 +2779,7 @@ public sealed partial class DocumentToolService
             var bounds = rawPart.Split('-', StringSplitOptions.TrimEntries);
             if (bounds.Length is < 1 or > 2 || !int.TryParse(bounds[0], out var first))
             {
-                throw new DocumentToolException("Invalid pages range. Use comma-separated pages and ranges such as '1-3,7'.");
+                throw new DocumentToolException($"Invalid {unit} range. Use numbers and ranges such as '1-3,7'.");
             }
 
             var last = first;
@@ -2708,14 +2787,14 @@ public sealed partial class DocumentToolService
             {
                 if (!int.TryParse(bounds[1], out var parsedLast))
                 {
-                    throw new DocumentToolException("Invalid pages range. Use comma-separated pages and ranges such as '1-3,7'.");
+                    throw new DocumentToolException($"Invalid {unit} range. Use numbers and ranges such as '1-3,7'.");
                 }
 
                 last = parsedLast;
             }
             if (first < 1 || last < first || last > totalPages)
             {
-                throw new DocumentToolException($"Page range must stay within 1..{totalPages}.");
+                throw new DocumentToolException($"Requested {unit} must stay within 1..{totalPages}.");
             }
 
             for (var page = first; page <= last; page++)
@@ -2723,7 +2802,7 @@ public sealed partial class DocumentToolService
                 result.Add(page);
                 if (result.Count > MaxPagesPerRequest)
                 {
-                    throw new DocumentToolException($"A single read_pages request is limited to {MaxPagesPerRequest} pages.");
+                    throw new DocumentToolException($"A single request is limited to {MaxPagesPerRequest} {unit}.");
                 }
             }
         }
@@ -2829,10 +2908,15 @@ public sealed partial class DocumentToolService
         return value[..maxChars] + "…";
     }
 
-    private static string LimitCellText(string value)
+    private static string LimitCellText(string value, ref bool truncated)
     {
-        return value.Length <= MaxCellCharacters ? value : value[..MaxCellCharacters];
+        if (value.Length <= MaxCellCharacters) return value;
+        truncated = true;
+        return SafePrefix(value, MaxCellCharacters);
     }
+
+    private static string SafePrefix(string text, int length) =>
+        text[..(length > 0 && char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
 
     private static string FormatName(string extension)
     {

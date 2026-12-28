@@ -164,6 +164,7 @@ import { applyPwaUpdate, getPwaInstallState, subscribePwaInstallState } from '..
 import { prefetchRouteByPath } from '../../lib/routeLoaders';
 import { resolveChatMessageNotificationPlan } from '../../lib/chatSocketNotificationPlan';
 import { playChatMessageSound } from '../../lib/chatMessageSound';
+import AssistantOutlet from './AssistantOutlet';
 import { MainLayoutRouteContext, MainLayoutShellContext } from './MainLayoutShellContext';
 import { APP_BRAND_NAME, buildDocumentTitle } from '../../lib/appBranding';
 import {
@@ -221,6 +222,7 @@ export function MainLayoutInner({
   showDatabaseSelector = false,
   headerInlineContent = null,
   bare = false,
+  routed = false,
 }) {
   const theme = useTheme();
   const isPhone = useMediaQuery(theme.breakpoints.down('sm'), { defaultMatches: true });
@@ -1903,6 +1905,12 @@ useEffect(() => {
     }
 
     void prefetchRouteByPath(targetPath).catch(() => {});
+    if (!isPhone && (targetPath === '/ai-agent' || isAiAgentRoute)) {
+      setPendingNavigation(null);
+      setDrawerOpen(false);
+      navigate(targetPath);
+      return;
+    }
     setPendingNavigation({
       path: targetPath,
       label: String(item?.label || '').trim(),
@@ -3002,7 +3010,15 @@ useEffect(() => {
           />
         ) : null}
         <DesktopHandoffSlot />
-        {children}
+        {routed ? (
+          <AssistantOutlet
+            owner={String(user?.id ?? '')}
+            scope={user?.id && hasPermission('chat.ai.sandbox')
+              ? JSON.stringify([user.role, user.permissions, user.custom_permissions, webAssistantAllowed]) : ''}
+          >
+            {children}
+          </AssistantOutlet>
+        ) : children}
         {pendingNavigation ? (
           <BrandedRouteLoader
             overlay

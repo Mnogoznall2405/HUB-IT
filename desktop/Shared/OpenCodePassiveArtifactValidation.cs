@@ -55,7 +55,7 @@ internal static class OpenCodePassiveArtifactValidation
     {
         "ABS", "AND", "AVERAGE", "AVERAGEIF", "AVERAGEIFS", "CONCAT", "CONCATENATE", "COUNT", "COUNTA",
         "COUNTIF", "COUNTIFS", "DATE", "DAY", "EOMONTH", "IF", "IFERROR", "IFS", "INDEX", "ISBLANK",
-        "LEFT", "LEN", "MATCH", "MAX", "MID", "MIN", "MONTH", "NOT", "NOW", "OR", "RIGHT", "ROUND",
+        "LEFT", "LEN", "MATCH", "MAX", "MEDIAN", "MID", "MIN", "MONTH", "NOT", "NOW", "OR", "RIGHT", "ROUND",
         "ROUNDDOWN", "ROUNDUP", "SUBTOTAL", "SUM", "SUMIF", "SUMIFS", "TEXT", "TODAY", "VLOOKUP", "XLOOKUP",
         "XOR", "YEAR",
     };

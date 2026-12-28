@@ -45,6 +45,7 @@ export default function MailConversationReader({
   onRevealRemoteImages,
   onOpenAttachment,
   onDownloadAttachment,
+  onOpenAssistant,
   placeholder,
 } = {}) {
   const theme = useTheme();
@@ -199,6 +200,7 @@ export default function MailConversationReader({
                           <MailAttachmentCard
                             key={`${attachment?.id || attachment?.name || attachmentIndex}`}
                             attachment={attachment}
+                            onOpenAssistant={onOpenAssistant ? () => onOpenAssistant(item, attachment) : undefined}
                             mine={mine}
                             formatFileSize={formatFileSize}
                             onOpen={(event) => {

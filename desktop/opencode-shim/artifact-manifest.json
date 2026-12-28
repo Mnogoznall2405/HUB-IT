@@ -111,6 +111,30 @@
       "appliesTo": "packages/core/src/mcp/index.ts;packages/core/test/mcp/config.test.ts",
       "sha256": "92D4AC4790E3519B68BD097E3FDC94FB0DF00C93EE4C7815B4C0CF6AF760F835",
       "sizeBytes": 3527
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0015-hub-office-capabilities.patch",
+      "appliesTo": "packages/codemode/src/codemode/tool-runtime.ts;packages/core/src/codemode/tool.ts;packages/core/src/hub/input-correlation.ts;packages/core/src/hub/turn-work.ts;packages/core/src/mcp/client.ts;packages/core/src/mcp/index.ts;packages/core/src/session/runner/llm.ts;packages/core/src/session/runner/publish-stream-event.ts;packages/core/src/session/runner/step.ts;packages/core/src/tool/mcp.ts",
+      "sha256": "8CEC51AA2F6D7B260440A5A106D395542CC1A23AEC1682C422E97B1737818AB3",
+      "sizeBytes": 90981
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0016-hub-mail-receipts.patch",
+      "appliesTo": "packages/core/src/hub/input-correlation.ts;packages/core/src/mcp/index.ts;packages/core/src/session/runner/llm.ts;packages/core/src/session/runner/step.ts;packages/core/src/tool/mcp.ts",
+      "sha256": "A0A71B2F43FD0DE84D32DF552D8C4FE144C188A3BA9A787C95C731E8B1F93375",
+      "sizeBytes": 22578
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0017-hub-turn-work.patch",
+      "appliesTo": "packages/core/src/hub/turn-work.ts;packages/core/src/session/runner/llm.ts",
+      "sha256": "AA5F9A350C88124B27A94E92C83347A837D4EF6B313DC68396042C4ED31D575C",
+      "sizeBytes": 6051
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0018-hub-document-hints.patch",
+      "appliesTo": "packages/core/src/hub/turn-work.ts;packages/core/src/session/runner/llm.ts",
+      "sha256": "8348ED018E58D2EE424C09B1F311E1155481036CC29655027C9907654EA2B8C2",
+      "sizeBytes": 13445
     }
   ],
   "pty": {
@@ -128,9 +152,9 @@
     "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
-    "kitId": "kit-20261225-073648-4eccd499",
-    "hubitSha": "4eccd499b98bcb5a1b3c0fc64d1730efbab35711",
-    "generatedUtc": "2026-12-25T07:36:48.0870029Z",
+    "kitId": "kit-20261227-234139-a273c170",
+    "hubitSha": "a273c17059a3cf8020da16c2a9e8a009e89f4bbc",
+    "generatedUtc": "2026-12-27T23:45:28.8018970Z",
     "protocols": {
       "frame": 1,
       "pipe": 2
@@ -149,8 +173,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "D3F3CBF520F330888573E174CB8762778ECF3C03B4B5AA8B73B9D36F502F57EB",
-      "sizeBytes": 7190519
+      "sha256": "43B412390FDD3A8A34A87CE586D1CEA05A8194103105FFED00C0EBDBF943826F",
+      "sizeBytes": 7275881
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -164,8 +188,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "41975EC24A21149FD88BAB972D2D9D813C7D69CD71AE113893250372A393EED3",
-      "sizeBytes": 52477334
+      "sha256": "964EEBE2A3F05BAEE0756E8741D7A6A33FB15F0345D195C6DFA58F885D47BE0A",
+      "sizeBytes": 52499214
     },
     {
       "path": "agent-tools/rg.exe",
@@ -454,7 +478,7 @@
     },
     {
       "path": "ocr/worker/EasyOcrSharp.dll",
-      "sha256": "3D300898BF16BB7370DDB1ED9012A3DE3D88ADA47A18C5F33FF583158EC2C13B",
+      "sha256": "0F35AA815E6D686AB9A25AD7819E7A99C071196F1907A1B9A811465EC2248ED9",
       "sizeBytes": 1509888
     },
     {
@@ -474,22 +498,22 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.dll",
-      "sha256": "8439BF3559D71494FB34CBD652F86995C72ACD29D621AC60B1B4925496890536",
+      "sha256": "EC5A327F7CBBDC9666270A83EE3907CF1A3922A05700AE77741FBFA6E510C21B",
       "sizeBytes": 89088
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.Tesseract.dll",
-      "sha256": "3A00D36C6ADB2133DA94AD8D67C36CF0BD9785C4EB21AA074F063145A1EFB241",
+      "sha256": "F4955CE97884F56EBA8276EB4F143899BA1B9B27AB5682A838C8FD3BC1317EE9",
       "sizeBytes": 11264
     },
     {
       "path": "ocr/worker/Hub.Documents.Pdf.dll",
-      "sha256": "3796B4886A9097CA0D95D6E1964E7601B04E59070FD4E57FA2AD0F4604433C33",
+      "sha256": "B640CB14D712B24A33B31D94A142D45A30D49B7302111C1064C8946374FA3874",
       "sizeBytes": 71168
     },
     {
       "path": "ocr/worker/Hub.Documents.Structure.dll",
-      "sha256": "83EDF9CECD90EBBB582CD0C38F9112247E3EB80D65577324F65E9DEAAAF92D48",
+      "sha256": "00508B679193F90C4C1D1704B968BC9748734128CDE78286D54A7C68EB2DE371",
       "sizeBytes": 42496
     },
     {
@@ -499,12 +523,12 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.dll",
-      "sha256": "79E34CA1B8D2B82B1C3EDF1BD5DF23B6246B11EF808DA7019C02EA0C2CA64CF1",
+      "sha256": "2DA67B057E94F3A5E9C11EFE78C41DAD47B84BAEC9EFE9BC2861341C2AB4E9CF",
       "sizeBytes": 77312
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.exe",
-      "sha256": "33D08F20B9D06056EE27C18B501EF1035AAE561DAC61C2DC59C438AA36D7D977",
+      "sha256": "23A289389BA8BFCB4389CB5BF3BCF03EDEE4A4F5BC871E9F08846775FF7B609A",
       "sizeBytes": 152064
     },
     {

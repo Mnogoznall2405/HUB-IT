@@ -22,3 +22,5 @@
 0022-sync-employee-plugin-guide.patch
 0023-markdown-worker-fallback.patch
 0024-hub-reply-footer.patch
+0025-hub-motion.patch
+0026-hub-startup-handoff.patch

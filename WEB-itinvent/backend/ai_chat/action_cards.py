@@ -1186,6 +1186,17 @@ def _waiting_attachment_dedupe_identity(payload: dict[str, Any]) -> dict[str, An
     (tab scope, mailbox, exact recipient set), with the server-derived turn hash
     separating distinct user submissions whenever it is known — never authorization.
     """
+    # One initial v4 reply per input and original, including a retry that drops a file
+    # option. The full payload still has to match for idempotent replay.
+    if (payload.get("pin_delivery") is True and payload.get("reply_to_message_id")
+            and isinstance(payload.get("reply_source"), dict)
+            and re.fullmatch(r"mcpact-0-t[0-9a-f]{16}-", _normalize_text(payload.get("attachment_scope")))):
+        return {
+            "attachment_turn": _normalize_text(payload.get("attachment_turn")),
+            "attachment_scope": payload["attachment_scope"],
+            "mailbox_id": payload.get("mailbox_id"),
+            "reply_to_message_id": payload["reply_to_message_id"],
+        }
     report_keyed = isinstance(payload.get("report_bundle"), dict)
     if ((payload.get("requires_attachment") is not True and not report_keyed) or payload.get("pin_delivery") is not True
             or "history_documents" in payload or payload.get("attachment_parent_id")):
@@ -1238,7 +1249,7 @@ def _compute_action_dedupe_key(
     retry protection, not fuzzy semantic matching.
     """
     waiting_identity = (_waiting_attachment_dedupe_identity(payload)
-                        if action_type == ACTION_OFFICE_MAIL_SEND and payload is not None else None)
+                        if action_type in (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY) and payload is not None else None)
     canonical = json.dumps(
         {
             "action_type": _normalize_text(action_type),
@@ -1276,7 +1287,7 @@ def _card_with_dedupe_replay_marker(row: AppAiPendingAction) -> dict[str, Any]:
     return card
 
 
-def _check_uncorrelated_attachment_retry(session, conversation_id, user_id, payload, now):
+def _check_uncorrelated_attachment_retry(session, conversation_id, user_id, payload, now, action_type):
     """A continuation can lose the input ID after the first tool call.
 
     Compare under the conversation lock. Two known, distinct inputs are independent;
@@ -1286,13 +1297,22 @@ def _check_uncorrelated_attachment_retry(session, conversation_id, user_id, payl
     if not identity:
         return
     turn = identity.pop("attachment_turn")
-    waiting = select(AppAiPendingAction.payload_json, AppAiPendingAction.status, AppAiPendingAction.result_json).where(
-        AppAiPendingAction.conversation_id == conversation_id,
-        AppAiPendingAction.requester_user_id == user_id,
-        AppAiPendingAction.action_type == ACTION_OFFICE_MAIL_SEND,
-        AppAiPendingAction.run_id.startswith(identity["attachment_scope"], autoescape=True),
-        AppAiPendingAction.status.in_([ACTION_STATUS_PENDING, ACTION_STATUS_CANCELLED]),
-        AppAiPendingAction.expires_at > now,
+    action = AppAiPendingAction
+    scope = identity["attachment_scope"]
+    match = action.run_id.startswith(scope, autoescape=True)
+    live = action.status.in_([ACTION_STATUS_PENDING, ACTION_STATUS_CANCELLED]) & (action.expires_at > now)
+    if action_type == ACTION_OFFICE_MAIL_REPLY:
+        # A waiting reply and its attached successor use the same dedupe slot.
+        # Only the live row counts: the old parent's expiry and cancellation
+        # are unrelated to the successor's own lifecycle.
+        attached = scope.replace("mcpact-", DESKTOP_MAIL_RUN_PREFIX, 1)
+        match |= action.run_id.startswith(attached, autoescape=True)
+        live = ((action.status == ACTION_STATUS_PENDING) & (action.expires_at > now)) | (action.status == ACTION_STATUS_EXECUTING)
+    waiting = select(action.payload_json, action.status, action.result_json).where(
+        action.conversation_id == conversation_id,
+        action.requester_user_id == user_id,
+        action.action_type == action_type,
+        match, live,
     )
     for raw, status, result in session.execute(waiting):
         superseded = status == ACTION_STATUS_CANCELLED
@@ -1329,8 +1349,8 @@ def create_pending_action(
     with app_session() as session:
         from backend.ai_chat.access import require_conversation_access
         require_conversation_access(conversation_id, requester_user_id, db=session, lock=True, require_mapping=revision is not None)
-        if action_type == ACTION_OFFICE_MAIL_SEND and not replace_action_id:
-            _check_uncorrelated_attachment_retry(session, conversation_id, requester_user_id, payload, now)
+        if action_type in (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY) and not replace_action_id:
+            _check_uncorrelated_attachment_retry(session, conversation_id, requester_user_id, payload, now, action_type)
         new_action_id = str(uuid4())
         if replace_action_id:
             revision_payload = None
@@ -1409,6 +1429,9 @@ def create_pending_action(
                 AppAiPendingAction.status == ACTION_STATUS_PENDING,
                 AppAiPendingAction.expires_at > now,
             ]
+            if payload.get("attachment_parent_id"):
+                # The attachment replacement cannot switch a reply into a new letter.
+                replace_filters.append(AppAiPendingAction.action_type == action_type)
             if revision is not None:
                 # A correction cancels exactly the server-resolved row: the scoped
                 # run id, the send action type and the attached message all match,
@@ -1430,7 +1453,8 @@ def create_pending_action(
             if int(replaced.rowcount or 0) != 1:
                 raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
         dedupe_key = _compute_action_dedupe_key(action_type=action_type, database_id=database_id, payload=payload)
-        waiting_keyed = action_type == ACTION_OFFICE_MAIL_SEND and _waiting_attachment_dedupe_identity(payload) is not None
+        waiting_keyed = (action_type in (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY)
+                         and _waiting_attachment_dedupe_identity(payload) is not None)
         normalized_conversation_id = _normalize_text(conversation_id)
         normalized_requester_user_id = int(requester_user_id or 0)
         # Rows can stay status='pending' past expires_at until something touches them;
@@ -2194,6 +2218,22 @@ def build_office_mail_draft(
             normalized_payload['attachment_scope'] = run_id[:-16]
         normalized_payload["attachment_refs"] = []
         normalized_payload["generated_file_specs"] = []
+    if action_type == ACTION_OFFICE_MAIL_REPLY and (requires_attachment or saved_document is not None or attachment_parent_id):
+        # A document reply is always a plain, scoped v4 reply with the complete original.
+        # Neither the model nor the portal can supply a replacement thread or destination.
+        prefix = "desktopmail" if attachment_parent_id else "mcpact"
+        if (not pin_delivery or not isinstance(reply_source_pin, dict)
+                or not re.fullmatch(prefix + r"-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id))
+                or not re.fullmatch(r"[a-f0-9]{64}", str(reply_source_pin.get("content_sha256") or ""))
+                or not normalized_payload["mailbox_id"]
+                or reply_source_pin.get("mailbox_id") != normalized_payload["mailbox_id"]
+                or reply_source_pin.get("id") != normalized_payload["reply_to_message_id"]
+                or reply_source_pin.get("to") != to or normalized_payload["is_html"]
+                or normalized_payload["cc"] or normalized_payload["bcc"]
+                or history_documents is not None or report_bundle is not None
+                or payload.get("attachment_refs") or payload.get("generated_file_specs")
+                or (attachment_parent_id and (saved_document is None or attachment_parent_id != payload.get("replace_action_id")))):
+            raise ValueError("Документы можно приложить только к проверенному ответу в текущем диалоге.")
     if additional_documents is not None:
         # Bundle extras only ever extend the pinned server-side attach replacement of
         # a waiting requires_attachment card: exact parent linkage, primary pin present,
@@ -2201,28 +2241,27 @@ def build_office_mail_draft(
         if not isinstance(additional_documents, list) or not 1 <= len(additional_documents) <= 4:
             raise ValueError("additional_documents must be one to four server-built pins")
         normalized_extras = [_normalize_saved_document_pin(item) for item in additional_documents]
-        if (saved_document is None or action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery
+        if (saved_document is None or action_type not in (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY)
+                or not pin_delivery
                 or attachment_parent_id is None
                 or _normalize_text(payload.get("replace_action_id")) != _normalize_text(attachment_parent_id)
                 or requires_attachment or history_documents is not None or revision is not None
-                or normalized_payload["reply_to_message_id"] or normalized_payload["attachment_refs"]
-                or normalized_payload["generated_file_specs"]):
+                or (action_type == ACTION_OFFICE_MAIL_SEND and normalized_payload["reply_to_message_id"])
+                or normalized_payload["attachment_refs"] or normalized_payload["generated_file_specs"]):
             raise ValueError("additional_documents is only supported for the pinned server attach replacement")
         all_pins = [normalized_payload["saved_document"], *normalized_extras]
         if len({pin["file_id"] for pin in all_pins}) != len(all_pins):
             raise ValueError("additional_documents entries must be distinct files")
         normalized_payload["additional_documents"] = normalized_extras
     if requires_attachment:
-        # Send-only employee-attached document flow: a scoped per-tab MCP act run
-        # with pinned delivery, never a reply, never a replacement and never mixed
-        # with any other attachment source. There is no downgrade path — a caller
-        # that cannot honour the contract gets no card at all.
+        # Portal-only attachment. The scoped reply was also checked against its source above.
         scoped = re.fullmatch(r"mcpact-\d+-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id)) is not None
-        if (action_type != ACTION_OFFICE_MAIL_SEND or not pin_delivery or not scoped
-                or normalized_payload["reply_to_message_id"] or normalized_payload["attachment_refs"]
+        if (action_type not in (ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY) or not pin_delivery or not scoped
+                or (action_type == ACTION_OFFICE_MAIL_SEND and normalized_payload["reply_to_message_id"])
+                or normalized_payload["attachment_refs"]
                 or normalized_payload["generated_file_specs"] or saved_document is not None
                 or _normalize_text(payload.get("replace_action_id"))):
-            raise ValueError("requires_attachment is only supported for a scoped pinned new-mail draft")
+            raise ValueError("requires_attachment is only supported for a scoped pinned mail draft")
         normalized_payload["requires_attachment"] = True
         # The scope is the run id without its 16-char urlsafe entropy suffix, i.e.
         # the exact mcpact-<generation>-t<session tag>- prefix: identical letters
@@ -2293,10 +2332,15 @@ def build_office_mail_draft(
             "files": normalized_files,
         }
         normalized_payload["attachment_scope"] = run_id[:-16]
+    scoped_reply = (action_type == ACTION_OFFICE_MAIL_REPLY and pin_delivery and reply_source_pin is not None
+                    and re.fullmatch(r"(?:mcpact|desktopmail)-0-t[0-9a-f]{16}-[A-Za-z0-9_-]{16}", _normalize_text(run_id))
+                    and (bool(attachment_parent_id) or run_id.startswith("mcpact-")))
+    if scoped_reply:
+        normalized_payload["attachment_scope"] = run_id[:-16].replace(DESKTOP_MAIL_RUN_PREFIX, "mcpact-", 1)
     if attachment_turn is not None:
         # Duplicate-suppression correlation hash: server-derived, never authorization.
-        if not (requires_attachment or "report_bundle" in normalized_payload) or not re.fullmatch(r"[0-9a-f]{64}", _normalize_text(attachment_turn)):
-            raise ValueError("attachment_turn is only valid for a requires_attachment draft")
+        if not (requires_attachment or scoped_reply or "report_bundle" in normalized_payload) or not re.fullmatch(r"[0-9a-f]{64}", _normalize_text(attachment_turn)):
+            raise ValueError("attachment_turn requires a scoped reply or an attachment draft")
         normalized_payload["attachment_turn"] = _normalize_text(attachment_turn)
     if attachment_parent_id is not None:
         normalized_payload["attachment_parent_id"] = _normalize_text(attachment_parent_id)

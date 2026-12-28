@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import { matchPath, Outlet, useLocation } from 'react-router-dom';
+import { matchPath, useLocation, useOutlet } from 'react-router-dom';
 import { MainLayoutInner } from './MainLayout';
 import { MainLayoutRouteContext } from './MainLayoutShellContext';
 
@@ -45,6 +45,7 @@ export default function MainLayoutRouteShell() {
   // it only exists inside data routers and this app mounts `<Routes>` — match
   // the same handle patterns statically (keep in sync with App.jsx hubBare).
   const { pathname } = useLocation();
+  const outlet = useOutlet();
   const bare = HUB_BARE_PATTERNS.some(
     (pattern) => matchPath({ path: pattern, end: true }, pathname),
   );
@@ -52,8 +53,8 @@ export default function MainLayoutRouteShell() {
     <MainLayoutRouteContext.Provider value={routeCtx}>
       {bare
         // Headless shell: same runtime/effects, but pages draw their own chrome.
-        ? <MainLayoutInner {...(shellProps || {})} headerMode="hidden" bare><Outlet /></MainLayoutInner>
-        : <MainLayoutInner {...(shellProps || {})}><Outlet /></MainLayoutInner>}
+        ? <MainLayoutInner routed {...(shellProps || {})} headerMode="hidden" bare>{outlet}</MainLayoutInner>
+        : <MainLayoutInner routed {...(shellProps || {})}>{outlet}</MainLayoutInner>}
     </MainLayoutRouteContext.Provider>
   );
 }

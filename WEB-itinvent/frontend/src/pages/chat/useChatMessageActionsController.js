@@ -142,7 +142,8 @@ export default function useChatMessageActionsController({
         notifyApiError(new Error('Срок действия карточки истек.'), 'Действие не выполнено.');
       } else if (String(updated?.status || '').trim() === 'failed') {
         const partial = updated?.result?.success_count > 0 && updated?.result?.failed_count > 0;
-        const title = updated?.result?.outcome === 'unknown' ? 'Не удалось подтвердить результат.'
+        const title = updated?.result?.send_outcome === 'unknown' ? 'Результат отправки неизвестен.'
+          : updated?.result?.outcome === 'unknown' ? 'Не удалось подтвердить результат.'
           : updated?.result?.act_generation_failed ? 'Передано без акта.'
           : updated?.result?.work_recorded ? 'Работа записана. Проверьте отметку в ITinvent.'
           : partial ? 'Выполнено частично. Проверьте список в карточке.' : 'Действие не выполнено.';

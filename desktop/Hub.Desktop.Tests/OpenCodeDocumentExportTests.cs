@@ -147,10 +147,12 @@ public sealed class OpenCodeDocumentExportTests
         }
     }
 
-    [Fact]
-    public async Task CopyVerifiedAcceptsPinnedShapeXlsxWithCalculationMetadata()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("MEDIAN(B1:B3)")]
+    public async Task CopyVerifiedAcceptsPinnedShapeXlsxWithCalculationMetadata(string? formula)
     {
-        var bytes = CreateXlsx();
+        var bytes = CreateXlsx(formula: formula);
         var fixture = Directory.CreateTempSubdirectory("hub-export-xlsx-");
         try
         {
@@ -506,7 +508,7 @@ public sealed class OpenCodeDocumentExportTests
         return output.ToArray();
     }
 
-    private static byte[] CreateXlsx(string attackXml = "", string? stylesXml = null)
+    private static byte[] CreateXlsx(string attackXml = "", string? stylesXml = null, string? formula = null)
     {
         using var output = new MemoryStream();
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
@@ -519,8 +521,10 @@ public sealed class OpenCodeDocumentExportTests
                 "<x:workbook xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><x:sheets><x:sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></x:sheets><x:definedNames /><x:calcPr calcId=\"125725\" /></x:workbook>");
             Write(archive, "xl/_rels/workbook.xml.rels",
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/></Relationships>");
+            var data = formula is null ? "<x:sheetData/>"
+                : $"<x:sheetData><x:row r=\"4\"><x:c r=\"B4\"><x:f>{formula}</x:f></x:c></x:row></x:sheetData>";
             Write(archive, "xl/worksheets/sheet1.xml",
-                "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData/>" + attackXml + "</x:worksheet>");
+                "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" + data + attackXml + "</x:worksheet>");
             Write(archive, "xl/styles.xml", stylesXml ?? "<x:styleSheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");
             Write(archive, "xl/sharedStrings.xml",
                 "<x:sst xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");

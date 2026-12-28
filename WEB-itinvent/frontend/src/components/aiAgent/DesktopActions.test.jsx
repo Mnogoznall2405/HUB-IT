@@ -6,9 +6,10 @@ import DesktopActions from './DesktopActions';
 // DesktopActions itself is live here: only the card renderer is a lightweight stand-in,
 // because the auto-dismiss contract belongs to the result list, not to card content.
 vi.mock('../chat/ChatBubble', () => ({
-  AiActionCard: ({ actionCard, onConfirmAction }) => (
+  AiActionCard: ({ actionCard, onConfirmAction, attachmentPicker }) => (
     <div data-testid={`card-${actionCard.id}`}>
       <span>{actionCard.status}</span>
+      {attachmentPicker?.()}
       {actionCard.status === 'pending' && onConfirmAction ? (
         <button type="button" onClick={() => onConfirmAction(actionCard)}>Выполнить</button>
       ) : null}

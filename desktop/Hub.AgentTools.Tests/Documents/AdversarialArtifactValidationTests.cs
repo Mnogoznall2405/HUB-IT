@@ -24,8 +24,23 @@ public sealed class AdversarialArtifactValidationTests
         Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
     }
 
+    [Fact]
+    public async Task ValidateArtifact_AllowsMedianOfLocalCells()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/median.xlsx", CreateXlsxWithFormula("MEDIAN(B1:B3)"));
+        var service = CreateService(fixture);
+
+        var result = await service.ValidateArtifactAsync("input/median.xlsx");
+
+        Assert.True(result.Valid, string.Join(", ", result.Errors.Select(e => e.Description)));
+        Assert.True(result.ReopenedOk);
+    }
+
     [Theory]
     [InlineData("WEBSERVICE(\"https://example.test\")")]
+    [InlineData("MEDIAN('[external.xlsx]Sheet1'!B1:B3)")]
+    [InlineData("MEDIAN(B1,WEBSERVICE(\"https://example.test\"))")]
     [InlineData("RTD(\"x\",\"y\")")]
     [InlineData("DDE(\"cmd\",\"/c\",\"calc.exe\")")]
     [InlineData("'[external.xlsx]Sheet1'!A1")]
@@ -39,6 +54,32 @@ public sealed class AdversarialArtifactValidationTests
 
         Assert.False(result.Valid);
         Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+    }
+
+    [Fact]
+    public async Task FillTemplate_WithExternalLinkDoesNotOfferRejectedWorkbookForDownload()
+    {
+        using var fixture = new TestWorkspace();
+        using var bytes = new MemoryStream();
+        using (var workbook = new XLWorkbook())
+        {
+            var sheet = workbook.AddWorksheet("Report");
+            sheet.Cell("A1").Value = "Source";
+            sheet.Cell("A1").SetHyperlink(new XLHyperlink("https://example.test/report"));
+            workbook.DefinedNames.Add("Title", sheet.Range("B1"));
+            workbook.SaveAs(bytes);
+        }
+        fixture.WriteFile("input/report.xlsx", bytes.ToArray());
+        var service = CreateService(fixture);
+
+        var result = await service.FillTemplateAsync(
+            "input/report.xlsx", "output/filled.xlsx", [new("Title", "Report")], null);
+
+        Assert.False(result.Valid);
+        Assert.NotNull(result.Artifact);
+        Assert.Contains(result.Artifact.Errors, error => error.Code == "passive_content_rejected");
+        Assert.Null(result.Artifact.Download);
+        Assert.NotEqual(CreateArtifactResult.ReadyValidatedCompletion, result.Completion);
     }
 
     [Fact]

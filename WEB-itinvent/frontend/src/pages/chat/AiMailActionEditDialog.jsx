@@ -15,7 +15,8 @@ import {
 } from '@mui/material';
 
 import { mailAPI } from '../../api/client';
-import { ForwardedMailSource } from '../../components/chat/ChatBubble';
+import { DeliveryNotice, ReviewFile } from '../../components/aiAgent/AssistantReview';
+import { ForwardedMailSource, mailActionSubmitLabel } from '../../components/chat/ChatBubble';
 import { sanitizeMailHtmlFragment } from '../../components/mail/mailHtmlContent';
 import { formatPinnedSavedDocument } from '../../lib/pinnedSavedDocument';
 
@@ -45,6 +46,8 @@ export default function AiMailActionEditDialog({
   open,
   actionCard,
   availableAttachments = [],
+  embedded = false,
+  suspended = false,
   onClose,
   onSubmit,
 }) {
@@ -58,6 +61,8 @@ export default function AiMailActionEditDialog({
   const pinnedDocument = mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name
     ? mail.saved_document
     : null;
+  const pinnedFiles = [pinnedDocument, ...(Array.isArray(mail.additional_documents) ? mail.additional_documents : [])]
+    .filter((file) => file && typeof file === 'object' && file.file_name);
   const [draft, setDraft] = useState(() => ({
     mailbox_id: String(mail.mailbox_id || ''),
     to: joinMailRecipients(mail.to),
@@ -86,7 +91,7 @@ export default function AiMailActionEditDialog({
   }, [open, isForward, mail.body, mail.body_preview, mail.mailbox_id, mail.subject]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || suspended) return undefined;
     let cancelled = false;
     mailAPI.getMyConfig({ mailbox_id: draft.mailbox_id || undefined })
       .then((config) => {
@@ -98,7 +103,7 @@ export default function AiMailActionEditDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, draft.mailbox_id]);
+  }, [open, suspended, draft.mailbox_id]);
 
   const selectedAttachmentKeys = useMemo(() => (
     new Set(normalizeMailAttachmentRefs(draft.attachment_refs).map((item) => `${item.message_id}:${item.attachment_id}`))
@@ -162,6 +167,7 @@ export default function AiMailActionEditDialog({
     setSending(false);
   };
 
+  if (suspended) return null;
   return (
     <Dialog open={Boolean(open)} onClose={sending ? undefined : onClose} maxWidth="md" fullWidth>
       <DialogTitle>{isForward ? 'Пересылка письма' : 'Редактировать письмо'}</DialogTitle>
@@ -176,6 +182,7 @@ export default function AiMailActionEditDialog({
               <Typography variant="body2">Кому: {draft.to}</Typography>
               {draft.cc && <Typography variant="body2">Копия: {draft.cc}</Typography>}
               {draft.bcc && <Typography variant="body2">Скрытая копия: {draft.bcc}</Typography>}
+              <DeliveryNotice mail={mail} isForward={isForward} pending anchor={preview.review?.recipient_anchor} />
               {Array.isArray(mail.history_documents) && mail.history_documents.length > 0 ? (
                 <Stack spacing={0.25} aria-label="Документы из общего чата">
                   {mail.history_documents.map((pin) => (
@@ -199,7 +206,12 @@ export default function AiMailActionEditDialog({
           )}
           <TextField size="small" label="Тема" value={draft.subject} onChange={(event) => setDraft((current) => ({ ...current, subject: event.target.value }))} fullWidth />
           <TextField label={isForward ? 'Комментарий' : 'Текст'} value={draft.body} onChange={(event) => setDraft((current) => ({ ...current, body: event.target.value }))} fullWidth multiline minRows={isForward ? 3 : 7} />
-          {isForward ? <ForwardedMailSource source={mail.forward_source} /> : pinnedDocument ? (
+          {isForward ? <ForwardedMailSource source={mail.forward_source} /> : pinnedFiles.length > 1 ? (
+            <Stack spacing={0.75} sx={{ minWidth: 0 }}>
+              <Typography variant="body2" fontWeight={600}>Закреплённые вложения · {pinnedFiles.length}</Typography>
+              {pinnedFiles.map((file, i) => <ReviewFile key={i} saved file={file} />)}
+            </Stack>
+          ) : pinnedDocument ? (
             <Alert severity="info" sx={{ overflowWrap: 'anywhere' }}>
               {`Вложение закреплено и не может быть изменено: ${formatPinnedSavedDocument(pinnedDocument)}`}
             </Alert>
@@ -236,7 +248,7 @@ export default function AiMailActionEditDialog({
       <DialogActions>
         <Button onClick={onClose} disabled={sending} sx={{ textTransform: 'none' }}>Отмена</Button>
         <Button variant="contained" onClick={handleSubmit} disabled={sending} sx={{ textTransform: 'none' }}>
-          {sending ? 'Отправляю...' : 'Отправить'}
+          {sending ? 'Отправляю...' : embedded ? mailActionSubmitLabel(actionCard?.action_type) : 'Отправить'}
         </Button>
       </DialogActions>
     </Dialog>

@@ -28,10 +28,12 @@ const decodeChunk = (bodyBase64) => {
   }
 };
 
-/** Exact tool-result proof of one waiting structured-send card. */
-export const mailSendToolProof = (part, actionId) => {
+/** The tool name, result and card must all match the expected mail action. */
+export const mailSendToolProof = (part, actionId, actionType = 'office.mail.send') => {
+  if (!['office.mail.send', 'office.mail.reply'].includes(actionType)) return false;
+  const draft = actionType === 'office.mail.reply' ? 'mail_reply_draft' : 'mail_send_draft';
   if (part?.type !== 'tool' || part.executed !== false
-    || !['hub_hub_office_action_mail_send_draft', 'hub_office_action_mail_send_draft'].includes(part.name)
+    || !['hub_hub_office_action_' + draft, 'hub_office_action_' + draft].includes(part.name)
     || part.state?.status !== 'completed') return false;
   const content = part.state.content;
   if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text'
@@ -44,10 +46,10 @@ export const mailSendToolProof = (part, actionId) => {
   } catch {
     return false;
   }
-  if (!value || value.ok !== true || value.tool_id !== 'office.action.mail_send_draft') return false;
+  if (!value || value.ok !== true || value.tool_id !== 'office.action.' + draft) return false;
   if (value.mcp_trust?.nonce !== match[1]) return false;
   const card = value.data?.action_card;
-  return Boolean(card && card.action_type === 'office.mail.send' && card.status === 'pending'
+  return Boolean(card && card.action_type === actionType && card.status === 'pending'
     && card.confirm_required === true && card.pending_action_id === actionId && !card.dedupe_replayed);
 };
 
@@ -55,7 +57,7 @@ export const MAIL_MATCH_PENDING = 'pending';
 
 /**
  * Exact-turn projection of the documents OpenCode generated in the one turn that
- * produced this waiting structured-send card. Same anchoring as the composer-upload
+ * produced this waiting send or reply card. Same anchoring as the composer-upload
  * matcher: the non-replayed proof row, a fully closed succeeded turn, exactly one
  * non-automation user submission, exactly one mail-draft tool and no error rows.
  * Anything inconclusive is MAIL_MATCH_PENDING while the turn may still be
@@ -63,10 +65,10 @@ export const MAIL_MATCH_PENDING = 'pending';
  * yields the verified-receipt document candidates of exactly that turn (possibly
  * empty), useful for the employee's explicit multi-attachment bundle choice.
  */
-export const generatedMailDocuments = (data, sessionId, actionId) => {
+export const generatedMailDocuments = (data, sessionId, actionId, actionType = 'office.mail.send') => {
   if (!Array.isArray(data) || !data.length || data.length > DOCUMENT_HISTORY_LIMIT) return null;
   const index = data.findIndex((row) => row?.type === 'assistant' && !row.error
-    && Array.isArray(row.content) && row.content.some((part) => mailSendToolProof(part, actionId)));
+    && Array.isArray(row.content) && row.content.some((part) => mailSendToolProof(part, actionId, actionType)));
   if (index < 0) {
     return data[0]?.type === 'idle' && data[0]?.outcome === 'succeeded' ? null : MAIL_MATCH_PENDING;
   }
@@ -82,7 +84,7 @@ export const generatedMailDocuments = (data, sessionId, actionId) => {
     ? row.content.filter((part) => part.type === 'tool')
     : []));
   if (turn.some((row) => row?.error)
-    || tools.filter((part) => /office_action_mail_send_draft$/.test(part.name)).length !== 1) return null;
+    || tools.filter((part) => /office_action_mail_(?:send|reply|forward)_draft$/.test(part.name)).length !== 1) return null;
   const metadata = users[0].metadata;
   if (!metadata || typeof metadata !== 'object') return null;
   if (Object.hasOwn(metadata, 'automation')) return null;
@@ -123,7 +125,7 @@ export const matchMailUploadTurn = (data, actionId, candidates) => {
     : []));
   if (turn.some((row) => row?.error)
     || tools.some((part) => /^docs_(create_|edit_|fill_template|convert_document)/.test(part.name))
-    || tools.filter((part) => /office_action_mail_send_draft$/.test(part.name)).length !== 1) return null;
+    || tools.filter((part) => /office_action_mail_(?:send|reply|forward)_draft$/.test(part.name)).length !== 1) return null;
 
   const metadata = users[0].metadata;
   if (!metadata || typeof metadata !== 'object') return null;

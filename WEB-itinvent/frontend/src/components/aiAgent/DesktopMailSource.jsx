@@ -53,8 +53,11 @@ function MailSourceDialog({ request, userId, bindingId, activeSessionId, shared 
   const [invalidEmail, setInvalidEmail] = useState(false);
   const [includeAttachments, setIncludeAttachments] = useState(false);
   const [body, setBody] = useState(() => {
-    const colon = request.text.indexOf(':');
-    return colon === -1 ? '' : request.text.slice(colon + 1).trim();
+    // Skip times and URLs, including their ports, when finding the dictated body.
+    for (const match of request.text.matchAll(/\b[a-z][a-z0-9+.-]{0,20}:\/\/\S*[^:\s]|\b\d+(?::\d+)+|:/gi)) {
+      if (match[0] === ':') return request.text.slice(match.index + 1).trim();
+    }
+    return '';
   });
   const [locked, setLocked] = useState(false);
   const [error, setError] = useState('');

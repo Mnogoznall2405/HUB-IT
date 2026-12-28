@@ -1,0 +1,113 @@
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -29,7 +29,9 @@
+ import { useTabs } from "@/shell/tabs/tabs"
+ import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
+ import { employeeLockdown } from "@/runtime/employee-lockdown"
+-import { isAttachment } from "./prompt-parts"
++import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
++import { useLocation } from "@solidjs/router"
++import { hubStartup } from "@/runtime/hub-startup"
+ import { isCommentItem } from "./state"
+ import type { PromptHistoryComment } from "./history/entry"
+ import { createComposerHistory } from "./history/store"
+@@ -725,7 +727,60 @@
+     // Employee lockdown drops every prompt.mode.* command, shell mode included; file.attach and prompt.stop stay.
+   ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
+ 
+-  // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
++  const startup = employeeLockdown() && hubStartup()
++  if (startup) {
++    const route = useLocation()
++    // Restoring a tab can replace a Session object while keeping its id and editor.
++    // Track the stable id so refreshing the same session cannot detach a pending handoff.
++    const session = createMemo(() => {
++      if (!adapter.ready() || !tabs.restoreReady()) return undefined
++      return adapter.kind === "active-session" ? adapter.session().id : null
++    })
++    const editorPath = createMemo(() => route.pathname.replace(/\/$/u, "") || "/new-session")
++    createEffect(() => {
++      const element = editorElement()
++      const initial = session()
++      const path = editorPath()
++      if (!element || initial === undefined) return
++      if (initial && !path.endsWith("/session/" + initial)) return
++      const editor = {
++        visible: () =>
++          element === editorElement() && element.isConnected && element.isContentEditable &&
++          element.getClientRects().length > 0 && !element.closest("[inert],[hidden],[aria-hidden=true]") &&
++          initial === session() && path === editorPath() &&
++          !dialog.active && !options?.queue?.editing() && !options?.queue?.undoing() && mode() === "normal",
++        async insert(text: string, focus: boolean) {
++          const current = prompt.current()
++          if (text) {
++            const store = prompt.store[0]()
++            const save = startup.drafts.get(store)
++            if (!save) return false
++            const plain = current.map((part) => part.type === "text" ? part.content : "").join("")
++            // An interrupted frame may already have appended this fragment. If intent is
++            // ambiguous, preserve both copies in their own editors for user review.
++            if (plain.endsWith("\n\n" + text)) return false
++            if (plain !== text || current.some((part) => !isAttachment(part) && part.type !== "text")) {
++              const typed = [{ type: "text" as const, content: text, start: 0, end: text.length }]
++              const next = promptLength(current) ? appendPrompt(current, typed) : [...current.filter(isAttachment), ...typed]
++              prompt.set(next, promptLength(next))
++            }
++            if (!await save() || store !== prompt.store[0]()) return false
++            const restored = prompt.current().map((part) => part.type === "text" ? part.content : "").join("")
++            if (restored !== text && !restored.endsWith("\n\n" + text)) return false
++          }
++          if (focus && editor.visible()) controller.restoreFocus(promptLength(prompt.current()))
++          return true
++        },
++      }
++      const detach = startup.attach(editor)
++      onCleanup(detach)
++      createEffect(() => {
++        if (readiness() === "ready") startup.ready(editor)
++      })
++    })
++  }
++
++  // SAFETY: the model getter defined on the controller above completes ComposerModel.
+   return controller as ComposerModel
+ }
+ 
+diff --git a/packages/app/src/runtime/persistence/storage.ts b/packages/app/src/runtime/persistence/storage.ts
+--- a/packages/app/src/runtime/persistence/storage.ts
++++ b/packages/app/src/runtime/persistence/storage.ts
+@@ -7,6 +7,7 @@
+ import { pathKey } from "@/workspaces/path-key"
+ import { ScopedKey, ServerScope } from "@/runtime/server/scope"
+ import { persistStore } from "./persist"
++import { hubStartup } from "@/runtime/hub-startup"
+ import { canWriteBackHydration } from "./persist-machine"
+ import { Persistence } from "./schema"
+ import {
+@@ -682,6 +683,7 @@
+ 
+   if (channel) onCleanup(() => channel.close())
+ 
++  let saving: Promise<void> | undefined
+   const persist = persistStore({
+     store: store[0],
+     setStore: store[1],
+@@ -694,8 +696,16 @@
+     // re-parsing the serialized form on every save.
+     write: draft
+       ? // A failed chunk upload is retried by the next save; see drafts.ts.
+-        (value) => draft.setDocument(prefix + config.key, encode(value))
++        (value) => (saving = draft.setDocument(prefix + config.key, encode(value)))
+       : undefined,
++  })
++
++  // Only the canonical HUB composer needs a durability barrier for startup text.
++  if (draft) hubStartup()?.drafts.set(store[0], async () => {
++    persist.flush()
++    await saving
++    const raw = await draft.getItem(prefix + config.key)
++    return raw !== null && normalize(raw) === serialize(store[0])
+   })
+ 
+   return [

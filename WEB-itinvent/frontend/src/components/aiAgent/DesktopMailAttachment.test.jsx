@@ -826,7 +826,7 @@ describe('DesktopMailAttachment', () => {
     expect(controller.readSharedDocument).not.toHaveBeenCalled();
     expect(assistantApi.post).not.toHaveBeenCalled();
 
-    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
     await flush();
 
     expect(controller.readSharedDocument).toHaveBeenCalledTimes(2);
@@ -854,7 +854,7 @@ describe('DesktopMailAttachment', () => {
     const { onAttached } = renderBundlePanel({ requiredCount: 2, getReportController: () => controller });
     await flush();
 
-    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
     await flush();
 
     expect(uploadPosts()).toHaveLength(0);
@@ -874,7 +874,7 @@ describe('DesktopMailAttachment', () => {
     const { onAttached } = renderBundlePanel({ requiredCount: 2, getReportController: () => controller });
     await flush();
 
-    trustedClick(screen.getByRole('button', { name: /прикрепить выбранные/ }));
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
     await flush();
 
     expect(screen.getByText(/Не удалось получить все документы/)).toBeTruthy();
@@ -882,7 +882,7 @@ describe('DesktopMailAttachment', () => {
     expect(attachPosts()).toHaveLength(0);
     expect(onAttached).not.toHaveBeenCalled();
     // Nothing was written, so the explicit retry stays available instead of a lock.
-    expect(screen.getByRole('button', { name: /прикрепить выбранные/ }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Прикрепить выбранные' }).disabled).toBe(false);
     expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
   });
 

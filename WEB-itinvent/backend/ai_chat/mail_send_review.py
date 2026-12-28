@@ -169,3 +169,88 @@ def review_mail_send(
         result["warnings"] = warnings
 
     return result
+
+
+# A late MCP association can add a warning or explain an address in a preview.
+# Only a direct recipient clause counts. Free text and quoted subjects never do.
+_MAIL_ADDR = r"[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+_FULL_NAME = r"[а-яё]{2,55}(?: [а-яё]{2,55}){2}"
+_RECIPIENT = re.compile(
+    r"(?:подготовь|создай|составь|напиши|сделай|оформи|отправь|отправьте) (?:новое |черновик )?"
+    r"(?:письмо|письма) (?:для |на |кому )?(?P<to>" + _MAIL_ADDR + "|" + _FULL_NAME + ")"
+    r"(?:[.,]? (?:с темой|тема) «[^«»@\n]{1,250}»)?"
+    r"(?:[.,]? (?:текст|напиши)(?: дословно| только)? «[^«»@\n]+»)?[.!]?",
+    re.I,
+)
+_FORWARD_TO = re.compile(
+    r"(?:(?:проверь|сравни|прочитай|изучи) (?:два |оба )?письма «[^«»@\n]{1,250}»\. )?"
+    r"(?:перешли|перешлите|перенаправь|переслать|прошу переслать)(?: письмо)?"
+    r"(?: «[^«»@\n]{1,250}»)?(?: от (?P<sender>" + _MAIL_ADDR + "))?"
+    r"(?: (?:с темой|по теме) «[^«»@\n]{1,250}»)?"
+    r" (?:на|получателю) (?P<to>" + _MAIL_ADDR + ")"
+    r"(?: (?:без|вместе с|с) (?:его )?(?:вложениями|файлами|файлов|вложений))?"
+    r"(?: то, где [а-яё]{3,30} (?:больше|меньше|выше|ниже))?"
+    r"(?:[.,]? (?:мой )?комментарий(?: дословно| только)? «[^«»@\n]+»)?[.!]?",
+    re.I,
+)
+
+
+def _recipient_clause(text: str, *, forward: bool) -> str | None:
+    if len(text) > 4000:
+        return None
+    text = re.sub(r"[ \t\r\n]+", " ", text)
+    if any(not c.isprintable() for c in text):
+        return None
+    match = (_FORWARD_TO if forward else _RECIPIENT).fullmatch(text.strip())
+    if not match:
+        return None
+    recipient = match["to"]
+    if forward and match["sender"] and match["sender"].casefold() == recipient.casefold():
+        return None
+    if "@" in recipient:
+        return recipient.lower() if recipient.isascii() and len(recipient) <= 254 else None
+    return recipient.lower()
+
+
+def explicit_preview_address(text: str, address: str, *, forward: bool) -> bool:
+    return address.isascii() and _recipient_clause(text, forward=forward) == address.lower()
+
+
+def resolved_preview_recipient(text: str, query: str, data: dict[str, Any]) -> str | None:
+    """One complete server result matching all three tokens of a directed name."""
+    items = data.get("items")
+    if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
+            or data.get("truncated") is not False or data.get("has_more") or data.get("partial")
+            or any(data.get(k) != 1 for k in ("count", "returned_count", "total"))):
+        return None
+    name = _recipient_clause(text, forward=False)
+    display = str(items[0].get("name") or "").strip().lower()
+    address = str(items[0].get("email") or "").strip().lower()
+    # A query narrowed to one homonym's address or surname does not establish identity.
+    if (not name or "@" in name or not re.fullmatch(_FULL_NAME, display)
+            or not isinstance(query, str) or query.strip().lower() not in (display, name)
+            or not address.isascii() or not re.fullmatch(_MAIL_ADDR, address)):
+        return None
+    surname, given, patronymic = name.split()
+    last, first, middle = display.split()
+
+    def matches(declined: str, original: str) -> bool:
+        return (declined == original or (original.endswith("а") and declined == original[:-1] + "ы")
+                or (original.endswith("я") and declined == original[:-1] + "и")
+                or (original.endswith(("й", "ь")) and declined == original[:-1] + "я")
+                or (original.endswith(("ч", "н", "р", "в", "д", "т")) and declined == original + "а"))
+
+    if (_undecline(surname) != last and surname != last) or not matches(given, first) or not matches(patronymic, middle):
+        return None
+    return address
+
+
+def followup_mail_review(
+    *, text: str, recipient: str, subject: str, body: str, forward: bool, resolved: bool,
+) -> dict[str, Any]:
+    """Advisory only. Never weaken the independent review with no admitted text."""
+    result = review_mail_send(to=[recipient], subject=subject, body=body, input_text=text)
+    clause = _recipient_clause(text, forward=forward)
+    matched = clause and (clause == recipient.lower() if "@" in clause else resolved and not forward)
+    result["recipient_anchor"] = ANCHOR_ANCHORED if matched else ANCHOR_UNANCHORED
+    return result

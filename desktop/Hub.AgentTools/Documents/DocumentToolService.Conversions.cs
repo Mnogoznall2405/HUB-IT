@@ -16,8 +16,16 @@ public sealed partial class DocumentToolService
         IReadOnlyList<int>? numericColumns = null,
         CancellationToken cancellationToken = default,
         XlsxComparisonInput? comparison = null,
-        XlsxAnalysisInput? analysis = null)
+        XlsxAnalysisInput? analysis = null,
+        string? csvDelimiter = null,
+        string? decimalSeparator = null)
     {
+        var kind = conversion.Trim().ToLowerInvariant().Replace('_', '-');
+        if (csvDelimiter is not null && kind != "csv-to-xlsx")
+            throw new DocumentToolException("csvDelimiter is only valid with csv-to-xlsx.");
+        if (decimalSeparator is not null &&
+            (kind is not ("csv-to-xlsx" or "tsv-to-xlsx") || numericColumns is not { Count: > 0 } || decimalSeparator is not ("." or ",")))
+            throw new DocumentToolException("decimalSeparator must be a dot or comma and requires numericColumns for CSV/TSV to XLSX conversion.");
         if (string.Equals(conversion.Trim(), "xlsx-analyze", StringComparison.OrdinalIgnoreCase))
         {
             if (analysis is null || comparison is not null || numericColumns is not null)
@@ -32,25 +40,26 @@ public sealed partial class DocumentToolService
             return RunExclusiveAsync(() => CompareXlsxCoreAsync(path, outputPath, sheet, comparison, cancellationToken), cancellationToken);
         }
         if (comparison is not null) throw new DocumentToolException("comparison is only valid with xlsx-compare.");
-        return RunExclusiveAsync(() => ConvertDocumentCoreAsync(path, outputPath, conversion, sheet, numericColumns, cancellationToken), cancellationToken);
+        return RunExclusiveAsync(() => ConvertDocumentCoreAsync(path, outputPath, kind, sheet, numericColumns, csvDelimiter, decimalSeparator, cancellationToken), cancellationToken);
     }
 
     private async Task<CreateArtifactResult> ConvertDocumentCoreAsync(
         string path,
         string outputPath,
-        string conversion,
+        string kind,
         string? sheet,
         IReadOnlyList<int>? numericColumns,
+        string? csvDelimiter,
+        string? decimalSeparator,
         CancellationToken cancellationToken)
     {
-        var kind = conversion.Trim().ToLowerInvariant().Replace('_', '-');
         return kind switch
         {
             "txt-to-docx" => await ConvertTextToDocxAsync(path, outputPath, markdown: false, cancellationToken),
             "markdown-to-docx" or "md-to-docx" => await ConvertTextToDocxAsync(path, outputPath, markdown: true, cancellationToken),
             "markdown-to-pdf" or "md-to-pdf" => await ConvertMarkdownToPdfAsync(path, outputPath, cancellationToken),
-            "csv-to-xlsx" => await ConvertDelimitedToXlsxAsync(path, outputPath, ',', sheet, numericColumns, cancellationToken),
-            "tsv-to-xlsx" => await ConvertDelimitedToXlsxAsync(path, outputPath, '\t', sheet, numericColumns, cancellationToken),
+            "csv-to-xlsx" => await ConvertDelimitedToXlsxAsync(path, outputPath, CsvSeparator(csvDelimiter), sheet, numericColumns, decimalSeparator ?? (csvDelimiter is null ? null : "."), cancellationToken),
+            "tsv-to-xlsx" => await ConvertDelimitedToXlsxAsync(path, outputPath, '\t', sheet, numericColumns, decimalSeparator, cancellationToken),
             "xlsx-to-csv" => await ConvertXlsxToDelimitedAsync(path, outputPath, ',', sheet, cancellationToken),
             "xlsx-to-tsv" => await ConvertXlsxToDelimitedAsync(path, outputPath, '\t', sheet, cancellationToken),
             "docx-to-txt" or "pptx-to-txt" or "pdf-to-txt" => await ConvertDocumentToTextAsync(path, outputPath, kind[..^7], cancellationToken),
@@ -116,13 +125,14 @@ public sealed partial class DocumentToolService
     private async Task<CreateArtifactResult> ConvertDelimitedToXlsxAsync(
         string path,
         string outputPath,
-        char separator,
+        char? separator,
         string? sheet,
         IReadOnlyList<int>? numericColumns,
+        string? decimalSeparator,
         CancellationToken cancellationToken)
     {
         using var payload = await LoadDocumentAsync(path, cancellationToken);
-        var expected = separator == ',' ? ".csv" : ".tsv";
+        var expected = separator == '\t' ? ".tsv" : ".csv";
         if (!payload.Extension.Equals(expected, StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException($"{expected[1..]}-to-xlsx expects a {expected} input.");
@@ -140,7 +150,15 @@ public sealed partial class DocumentToolService
         }
 
         var rows = ValidateSpreadsheetRows(table.Rows);
-        var bytes = BuildXlsx(ValidateSheetName(string.IsNullOrWhiteSpace(sheet) ? "Sheet1" : sheet), rows, ValidateNumericColumns(numericColumns), hasHeader: true);
+        var numbers = ValidateNumericColumns(numericColumns);
+        if (decimalSeparator is not null && numbers.Count > 0)
+        {
+            var width = rows[0].Count;
+            if (table.Truncated || numbers.Any(column => column > width) || rows.Any(row => row.Count != width))
+                throw new DocumentToolException("Numeric import requires a complete rectangular table with every selected column. Check the delimiter and quote amounts containing it.");
+        }
+
+        var bytes = BuildXlsx(ValidateSheetName(string.IsNullOrWhiteSpace(sheet) ? "Sheet1" : sheet), rows, numbers, hasHeader: true, decimalSeparator);
         var output = await _workspace.WriteNewFileAsync(outputPath, XlsxOutputExtensions, bytes, cancellationToken);
         var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
         if (table.Truncated)

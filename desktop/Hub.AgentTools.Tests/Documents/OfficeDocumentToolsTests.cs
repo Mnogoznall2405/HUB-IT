@@ -1,6 +1,9 @@
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
+using ClosedXML.Excel;
+using DocumentFormat.OpenXml.Packaging;
+using S = DocumentFormat.OpenXml.Spreadsheet;
 using Hub.AgentTools.Documents;
 using Hub.AgentTools.Workspace;
 using Xunit;
@@ -9,6 +12,81 @@ namespace Hub.AgentTools.Tests.Documents;
 
 public sealed class OfficeDocumentToolsTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task XlsxEdit_PreservesFontAndFormulaWithoutRelaxingExportChecks(bool useTemplate, bool externalLink)
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        const string input = "input/source.xlsx";
+        const string output = "output/edited.xlsx";
+        var path = fixture.WriteFile(input, []);
+        using (var workbook = new XLWorkbook())
+        {
+            var sheet = workbook.AddWorksheet("Data");
+            sheet.Cell("A1").Value = 37;
+            sheet.Cell("A1").Style.Font.Bold = true;
+            sheet.Cell("A1").Style.Font.FontColor = XLColor.Red;
+            sheet.Cell("A3").Value = "Body";
+            if (externalLink) sheet.Cell("A2").SetHyperlink(new XLHyperlink("https://example.test/"));
+            workbook.SaveAs(path);
+        }
+
+        // Some writers (including openpyxl) emit the font name before the size and color.
+        using (var package = SpreadsheetDocument.Open(path, true))
+        {
+            var styles = package.WorkbookPart!.WorkbookStylesPart!.Stylesheet!;
+            var font = styles.Fonts!.Elements<S.Font>().First();
+            font.RemoveAllChildren();
+            font.Append(new S.FontName { Val = "Calibri" }, new S.FontFamilyNumbering { Val = 2 },
+                new S.Color { Theme = 1U }, new S.FontSize { Val = 11D },
+                new S.FontScheme { Val = S.FontSchemeValues.Minor });
+            styles.Save();
+        }
+        var original = await File.ReadAllBytesAsync(path);
+        using var source = SpreadsheetDocument.Open(path, false);
+        var sourceCells = source.WorkbookPart!.WorksheetParts.Single().Worksheet!.Descendants<S.Cell>();
+        var styleIndex = sourceCells.Single(c => c.CellReference == "A1").StyleIndex!.Value;
+        Assert.NotEqual(0U, styleIndex);
+        const string plan = """[{"op":"setCell","target":{"sheetId":1,"address":"B1"},"formula":"A1*2"}]""";
+        var result = useTemplate
+            ? await service.CreateOfficeDocumentAsync(output, plan, ".xlsx", input)
+            : await service.EditOfficeDocumentAsync(input, output, plan, ".xlsx");
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        Assert.NotNull(result.Artifact);
+        if (externalLink)
+        {
+            Assert.False(result.Valid);
+            Assert.Null(result.Artifact.Download);
+            Assert.Contains(result.Artifact.Errors, e => e.Code == "passive_content_rejected");
+            return;
+        }
+
+        Assert.True(result.Valid, string.Join(", ", result.Artifact.Errors.Select(e => e.Description)));
+        Assert.NotNull(result.Artifact.Download);
+        using var copy = SpreadsheetDocument.Open(Path.Combine(fixture.RootPath, output), false);
+        var outputFont = copy.WorkbookPart!.WorkbookStylesPart!.Stylesheet!.Fonts!.Elements<S.Font>().First();
+        Assert.Equal("Calibri", outputFont.FontName!.Val!.Value);
+        Assert.Equal(11D, outputFont.FontSize!.Val!.Value);
+        Assert.Equal(1U, outputFont.Color!.Theme!.Value);
+        Assert.Equal(2, outputFont.FontFamilyNumbering!.Val!.Value);
+        Assert.Equal(S.FontSchemeValues.Minor, outputFont.FontScheme!.Val!.Value);
+        var cells = copy.WorkbookPart!.WorksheetParts.Single().Worksheet!.Descendants<S.Cell>();
+        var styled = cells.Single(c => c.CellReference == "A1");
+        Assert.Equal("37", styled.CellValue!.Text);
+        Assert.Equal(styleIndex, styled.StyleIndex!.Value);
+        using var workbookCopy = new XLWorkbook(Path.Combine(fixture.RootPath, output));
+        var label = workbookCopy.Worksheet("Data").Cell("A1");
+        Assert.True(label.Style.Font.Bold);
+        Assert.Equal(XLColor.Red, label.Style.Font.FontColor);
+        Assert.Equal("Body", workbookCopy.Worksheet("Data").Cell("A3").GetString());
+        Assert.Equal("A1*2", cells.Single(c => c.CellReference == "B1").CellFormula!.Text);
+    }
+
     [Fact]
     public async Task CreatePptx_CreatesValidatedEditableDeck()
     {

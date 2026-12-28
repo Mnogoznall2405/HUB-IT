@@ -55,6 +55,22 @@ The recommended editing flow is:
 
 The original file remains unchanged. Formatting, slides, tables, charts and unrelated package parts are preserved to the extent implemented by OfficeAgent.NET and verified by artifact validation; any limitation must be reported rather than hidden.
 
+## Targeted Excel and Word reads
+
+Use the existing read-only MCP tool `read_document` for staged files. Plain reads still return bounded previews. For table cells longer than 2,000 characters, check `truncated` on the preview or on each table returned by `extract_tables`. Use the selectors below to inspect the full cell or paragraph within `maxChars`.
+
+- For XLSX, pass `{"path":"input/book.xlsx","sheet":"Data","cellRange":"CZ5002:DC5003"}`. Select one sheet by name in a multi-sheet book. A1 addresses support optional dollar signs. A rectangle can span up to 100 columns and 5,000 cells. Each returned line has the address, the kind and a JSON-quoted stored value, separated by tabs. `formula_cached` can be stale. `formula_no_cache` has no value and must never be treated as zero. The range reader recognizes array and data-table members whose anchor lies outside the selection. Empty cells are omitted. On truncation resume at the address in the warning. No formulas are executed.
+- For DOCX, `{"path":"input/terms.docx","findText":"срок оплаты"}` finds a literal substring within a paragraph, ignoring case. To see the surrounding paragraphs, use `paragraphRange` such as `"204-209"`. The 1-based body index counts empty paragraphs and paragraphs inside tables and text boxes. Headers and footers are outside this search. The limit is 200 paragraphs per result and 200 characters per query. Search results can include a clipped excerpt around a match. The paragraph numbers are for reading only. Use `inspect_document` for edit targets.
+- `inspect_template` exposes supported `TextBookmarks` in simple DOCX forms. `fill_template` leaves an empty Word cursor bookmark `_GoBack` and simple PAGE or NUMPAGES fields in headers or footers intact. Complex or mixed forms still require the appropriate native template path. All Office edits require a new output file with the same extension.
+
+### Follow-up questions on staged files
+
+An XLSX search can start with `{"path":"input/book.xlsx","sheet":"Data","findText":"Заявка 00177"}`. It scans stored cell values on that sheet, even beyond the preview. It ignores case, searches within a cell and returns up to 200 hits. Use the resulting addresses with `cellRange` to retrieve surrounding rows. A range can also limit a search. Both selectors need an explicit sheet if the book contains multiple worksheets.
+
+Literal text such as "#N/A" remains a value. `cell_error` and `formula_error` denote real Excel errors. If one match cannot fit in the text budget, a suffix of `_excerpt` indicates a partial value. `_match_only` indicates only the location. A clipped result has `truncated` set. Do not compute totals from partial records, Excel errors or missing caches. An empty search with missing formula caches cannot establish absence in a recalculated workbook.
+
+The worker validates access and hashes the current locked file on every read. In memory, one workspace retains at most one complete worksheet index and one complete Word body index for these selectors. The limits are 100,000 stored cells or 10,000 paragraphs and 1,000,000 characters per index. Larger inputs are read without retaining a partial index. An index is never written to disk or shared with another worker. Ordinary previews and all write operations continue to open the source directly.
+
 ## Templates, PDF, conversion and EML
 
 The current MCP catalog is:
@@ -71,6 +87,12 @@ The current MCP catalog is:
 PDF creation supports bounded Cyrillic text and tables with embedded SIL OFL Noto Sans fonts. PDF edit supports explicit merge/extract/rotate/watermark/page-number operations. Existing PDFs are passively screened before copying; active content such as JavaScript is rejected. This is not OCR, not a browser/Office renderer and not arbitrary PDF object editing.
 
 `convert_document` is deliberately limited and reports loss. It does not claim high-fidelity DOCX/XLSX/PPTX → PDF rendering: pure managed open-source components cannot reproduce Microsoft Office layout faithfully without Office, LibreOffice or a commercial renderer.
+
+### Importing a CSV or TSV workbook
+
+For `extract_tables` and `convert_document` with `conversion="csv-to-xlsx"`, set `csvDelimiter` to `"auto"` when the delimiter is unknown. The parser compares comma and semicolon using complete records with CSV quoting. A stable layout of at least two records is required for multi-column detection. Equally valid layouts, malformed or irregular data and incomplete probes require inspection. Retry with an explicit `","` or `";"` only after checking the source. Omitting `csvDelimiter` preserves comma-delimited CSV. For TSV omit it and use `tsv-to-xlsx`.
+
+By default values remain text. For an explicit numeric import, use e.g. `numericColumns=[2]` with `decimalSeparator=","` for decimal commas. The first row is a header. Identifiers should remain text. When using the new options, a numeric import requires a complete rectangle, valid column indexes, no grouping, at most 15 significant digits and up to 28 decimal places. Quote an amount if its decimal separator matches the field delimiter. A text conversion can report `conversion_input_truncated` when bounded. Never report such a workbook as complete.
 
 ### Grouped totals (`conversion: "xlsx-analyze"`)
 

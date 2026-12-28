@@ -1,3 +1,4 @@
+import { ReviewHeading, ReviewMail, ReviewTask, reviewButtons, reviewStyle } from '../aiAgent/AssistantReview';
 import { keyframes } from '@emotion/react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -499,6 +500,12 @@ function AiResponseControls({ body, onRetry, ui, theme, compactMobile }) {
   );
 }
 
+export const mailActionSubmitLabel = (type) => {
+  if (type === 'office.mail.reply') return 'Отправить ответ';
+  if (type === 'office.mail.forward') return 'Переслать письмо';
+  return 'Отправить письмо';
+};
+
 const taskConfirmLabels = {
   'helpdesk.request.create': 'Создать заявку',
   'office.task.create': 'Создать задачу',
@@ -507,7 +514,7 @@ const taskConfirmLabels = {
   'office.task.status': 'Изменить статус',
 };
 
-function TaskActionDetails({ task, actionType, ui }) {
+function TaskActionDetails({ task, actionType, ui, review }) {
   const isHelpdesk = actionType === 'helpdesk.request.create';
   const person = (name, id) => [name, id && `№${id}`].filter(Boolean).join(' · ');
   const fields = [
@@ -521,6 +528,8 @@ function TaskActionDetails({ task, actionType, ui }) {
     ['Приоритет', priorityOptions.find((option) => option.value === task.priority)?.label || task.priority],
   ];
   const text = task.description_preview || task.body_preview || task.comment;
+  const label = isHelpdesk ? 'Описание заявки' : task.description_preview ? 'Описание задачи' : 'Комментарий к задаче';
+  if (review) return <ReviewTask fields={fields} text={text} label={label} />;
   return (
     <Stack spacing={0.5} sx={{ overflowWrap: 'anywhere' }}>
       {fields.filter(([, value]) => value).map(([label, value]) => (
@@ -531,7 +540,7 @@ function TaskActionDetails({ task, actionType, ui }) {
       ))}
       {text && (
         <Typography variant="body2" component="div" tabIndex={0} role="region"
-          aria-label={isHelpdesk ? 'Описание заявки' : task.description_preview ? 'Описание задачи' : 'Комментарий к задаче'}
+          aria-label={label}
           sx={{ whiteSpace: 'pre-wrap', maxHeight: 200, overflowY: 'auto', py: 0.5 }}>
           {String(text)}
         </Typography>
@@ -573,8 +582,9 @@ export const ForwardedMailSource = memo(function ForwardedMailSource({ source })
   );
 });
 
-export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false, historyScope }) {
+export function AiActionCard({ actionCard, message, theme, ui, compactMobile, onConfirmAction, onCancelAction, onEditAction, embedded = false, historyScope, onCheckStatus, attachmentPicker }) {
   const [busy, setBusy] = useState('');
+  const [attaching, setAttaching] = useState(false);
   const [historyBusyId, setHistoryBusyId] = useState('');
   const [historyReplacedId, setHistoryReplacedId] = useState('');
   const [menuAnchorEl, setMenuAnchorEl] = useState(null);
@@ -598,7 +608,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const actionType = String(card.action_type || '').trim();
   const rawStatus = String(card.status || 'pending').trim().toLowerCase();
   const status = rawStatus === 'pending' && Date.parse(card.expires_at || '') <= now ? 'expired' : rawStatus;
-  const isPending = status === 'pending';
+  const needsCheck = typeof onCheckStatus === 'function' && (rawStatus === 'pending' || rawStatus === 'executing');
   const title = String(preview.title || 'Действие ITinvent').trim();
   const summary = String(preview.summary || '').trim();
   const databaseId = String(card.database_id || preview.database_id || '').trim();
@@ -619,9 +629,11 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const isForward = actionType === 'office.mail.forward';
   const mailBody = isForward ? mail?.body : mail?.body || mail?.body_preview;
   const mailOutcomeUnknown = isOfficeMail && card.result?.send_outcome === 'unknown';
+  // An old pending flag must never offer another send when delivery is uncertain.
+  const isPending = status === 'pending' && !needsCheck && !(embedded && mailOutcomeUnknown);
   // A waiting structured send can never be confirmed or edited: the employee must
   // attach the verified document in the assistant surface first. Cancel stays live.
-  const mailWaitingAttachment = isOfficeMail && status === 'pending'
+  const mailWaitingAttachment = isOfficeMail && status === 'pending' && !(embedded && mailOutcomeUnknown)
     && mail?.requires_attachment === true
     && !(mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name);
   const historyPins = isOfficeMail && Array.isArray(mail?.history_documents) ? mail.history_documents : null;
@@ -652,12 +664,14 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const changedNumbers = Array.isArray(changeResult?.transferred) ? changeResult.transferred.map((row) => row.inv_no).filter(Boolean) : [];
   const isSandboxPermission = actionType === 'ai.sandbox.permission';
   const isTaskAction = actionType.includes('task') || Boolean(preview.task);
+  const review = embedded && (isOfficeMail || isTaskAction || isChatMessage || isInventory || actionType === 'helpdesk.request.create');
   const taskOutcomeUnknown = status === 'failed' && card.result?.outcome === 'unknown'
     && (actionType === 'office.task.create' || actionType === 'helpdesk.request.create');
   const confirmLabel = isSandboxPermission
     ? 'Разрешить один раз'
-    : isOfficeMail || isChatMessage
-    ? 'Подтвердить и отправить'
+    : embedded && isOfficeMail ? mailActionSubmitLabel(actionType)
+    : embedded && isChatMessage ? 'Отправить в чат'
+    : isOfficeMail || isChatMessage ? 'Подтвердить и отправить'
     : isStatusChange ? 'Изменить статус'
     : isLocationChange ? 'Переместить'
     : isTransfer ? 'Передать оборудование'
@@ -717,8 +731,8 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const docConvertFormats = (Array.isArray(preview.formats) ? preview.formats : supportedDocumentFormats)
     .map((format) => String(format || '').trim().toLowerCase())
     .filter((format) => supportedDocumentFormats.includes(format));
-  const statusLabel = mailOutcomeUnknown ? 'Результат отправки неизвестен' : {
-    pending: mailWaitingAttachment ? 'Нужно вложение' : 'Ожидает подтверждения',
+  const statusLabel = needsCheck && rawStatus === 'pending' ? 'Нужна проверка' : mailOutcomeUnknown ? 'Результат отправки неизвестен' : {
+    pending: mailWaitingAttachment ? (Number(mail?.required_attachment_count) > 1 ? 'Добавьте файлы' : 'Нужно вложение') : 'Ожидает подтверждения',
     executing: 'Выполняется',
     confirmed: isOfficeMail ? 'Письмо отправлено' : 'Выполнено',
     cancelled: 'Отменено',
@@ -727,8 +741,12 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
       : inventoryOutcomeUnknown || taskOutcomeUnknown ? 'Результат неизвестен' : changeResult?.act_generation_failed
       ? 'Передано без акта' : changeResult?.success_count ? 'Выполнено частично' : 'Ошибка',
   }[status] || status;
+  const visibleEffects = review && isOfficeMail && !isPending
+    ? effects.filter((item) => item !== 'Отправка с вашей почты. Подпись добавится автоматически.')
+    : effects;
+  const showSummary = summary && !isStock && !isWork && !(isEquipmentChange && target) && !(mail?.subject && mail?.to?.length) && !(isChatMessage && preview.text_preview);
   const runAction = async (kind) => {
-    const handler = kind === 'confirm' ? onConfirmAction : onCancelAction;
+    const handler = kind === 'check' ? onCheckStatus : kind === 'confirm' ? onConfirmAction : onCancelAction;
     if (typeof handler !== 'function' || !card.id) return;
     setBusy(kind);
     try {
@@ -786,43 +804,55 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
         borderColor: status === 'failed' ? alpha(theme.palette.error.main, 0.35) : ui.borderSoft,
         bgcolor: alpha(ui.surfaceStrong || theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.7),
         ...(embedded && { m: 0, p: 0.5, border: 0, bgcolor: 'transparent' }),
+        ...(review && reviewStyle),
       }}
     >
-      <Stack spacing={0.7}>
-        <Stack direction={compactMobile && (isTaskAction || isOfficeMail || isInventory || isChatMessage) ? 'column' : 'row'} spacing={0.8} alignItems="flex-start" justifyContent="space-between">
-          <Box sx={{ minWidth: 0 }}>
-            <Typography sx={{ fontSize: 14, lineHeight: 1.2, fontWeight: 800, color: 'inherit' }}>
-              {title}
-            </Typography>
-            {summary && !isStock && !isWork && !(isEquipmentChange && target) && !(mail?.subject && mail?.to?.length) && !(isChatMessage && preview.text_preview) ? (
-              <Typography sx={{ mt: 0.25, fontSize: 13, lineHeight: 1.25, color: ui.textSecondary }}>
-                {summary}
+      <Stack spacing={review ? 1.25 : 0.7}>
+        {review ? (
+          <ReviewHeading actionType={actionType} summary={showSummary ? summary : ''}
+            title={actionType === 'office.task.create' && status === 'confirmed' ? 'Задача создана' : title}
+            label={statusLabel} status={status}
+            uncertain={needsCheck || mailOutcomeUnknown || taskOutcomeUnknown || inventoryOutcomeUnknown || mailWaitingAttachment} />
+        ) : (
+          <Stack direction={compactMobile && (isTaskAction || isOfficeMail || isInventory || isChatMessage) ? 'column' : 'row'} spacing={0.8} alignItems="flex-start" justifyContent="space-between">
+            <Box sx={{ minWidth: 0 }}>
+              <Typography sx={{ fontSize: 14, lineHeight: 1.2, fontWeight: 800, color: 'inherit' }}>
+                {title}
               </Typography>
-            ) : null}
-          </Box>
-          <Box
-            component="span"
-            sx={{
-              display: isAiChoice ? 'none' : undefined,
-              flexShrink: 0,
-              px: 0.75,
-              py: 0.25,
-              borderRadius: 999,
-              fontSize: 11,
-              fontWeight: 800,
-              color: isPending ? ui.accentText : ui.textSecondary,
-              bgcolor: isPending ? alpha(ui.accentText || theme.palette.primary.main, 0.12) : alpha(ui.textSecondary || '#64748b', 0.12),
-            }}
-          >
-            {statusLabel}
-          </Box>
-        </Stack>
+              {showSummary ? (
+                <Typography sx={{ mt: 0.25, fontSize: 13, lineHeight: 1.25, color: ui.textSecondary }}>
+                  {summary}
+                </Typography>
+              ) : null}
+            </Box>
+            <Box
+              component="span"
+              sx={{
+                display: isAiChoice ? 'none' : undefined,
+                flexShrink: 0,
+                px: 0.75,
+                py: 0.25,
+                borderRadius: 999,
+                fontSize: 11,
+                fontWeight: 800,
+                color: isPending ? ui.accentText : ui.textSecondary,
+                bgcolor: isPending ? alpha(ui.accentText || theme.palette.primary.main, 0.12) : alpha(ui.textSecondary || '#64748b', 0.12),
+              }}
+            >
+              {statusLabel}
+            </Box>
+          </Stack>
+        )}
         {isOfficeMail ? (
-          <Typography role="status" sx={{ fontSize: 13, fontWeight: 700, color: ui.textSecondary }}>
-            {historyReplaced ? 'Создана новая карточка. Проверьте вложения перед отправкой.'
+          <Typography role="status" sx={review
+            ? { fontSize: 13, fontWeight: 500, color: needsCheck || mailOutcomeUnknown || mailWaitingAttachment ? 'warning.main' : 'text.secondary', '&:empty': { display: 'none' } }
+            : { fontSize: 13, fontWeight: 700, color: ui.textSecondary }}>
+            {needsCheck && rawStatus === 'pending' ? 'Не отправляйте письмо повторно до проверки.'
+              : historyReplaced ? 'Создана новая карточка. Проверьте вложения перед отправкой.'
               : historyWaiting && !historyDesktopUnbound ? 'Выберите документ из общего чата. Без вложения письмо не отправится.'
-              : mailWaitingAttachment && !historyCard ? 'Прикрепите документ в ассистенте перед отправкой.'
+              : mailWaitingAttachment && !historyCard ? (attachmentPicker ? '' : 'Прикрепите документ в ассистенте перед отправкой.')
               : historyDesktopUnbound ? 'Без вложения отправка недоступна.'
+              : isPending && review ? 'Письмо не отправлено. Проверьте получателей и текст.'
               : isPending ? 'Черновик готов. Письмо не отправлено — проверьте его и подтвердите отправку.'
               : status === 'executing' ? 'Отправляю письмо. Повторное подтверждение не требуется.'
                 : status === 'expired' ? 'Срок подтверждения истёк. Для отправки нужен новый черновик.'
@@ -988,79 +1018,85 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
           </Typography>
         ) : null}
         {(actionType.startsWith('office.task.') || actionType === 'helpdesk.request.create') && preview.task && (
-          <TaskActionDetails task={preview.task} actionType={actionType} ui={ui} />
+          <TaskActionDetails task={preview.task} actionType={actionType} ui={ui} review={review} />
         )}
         {mail ? (
-          <Stack spacing={0.35} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-            {isForward && (
-              <Typography variant="body2">С ящика: {mail.forward_source?.mailbox_email || mail.mailbox_id || 'не указан'}</Typography>
-            )}
-            {mail.reply_source && (
-              <Stack spacing={0.25} sx={{ pb: 0.75, color: ui.textSecondary }}>
-                <Typography variant="caption">Исходное письмо: {mail.reply_source.subject || 'без темы'}</Typography>
-                <Typography variant="caption">Отправитель: {mail.reply_source.sender || 'не указан'}</Typography>
-                {mail.reply_source.mailbox_email && (
-                  <Typography variant="caption">С ящика: {mail.reply_source.mailbox_email}</Typography>
+          <Stack spacing={review ? 1 : 0.35} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+            {review ? (
+              <ReviewMail pending={isPending} mail={mail} isForward={isForward} body={mailBody} anchor={recipientAnchor} />
+            ) : (
+              <>
+                {isForward && (
+                  <Typography variant="body2">С ящика: {mail.forward_source?.mailbox_email || mail.mailbox_id || 'не указан'}</Typography>
                 )}
-              </Stack>
-            )}
-            {recipientAnchor === 'unanchored' || recipientAnchor === 'no_input' ? (
-              <Box role="alert" sx={{
-                fontSize: 12.5,
-                lineHeight: 1.4,
-                color: theme.palette.error.main,
-                bgcolor: alpha(theme.palette.error.main, 0.08),
-                borderLeft: `3px solid ${theme.palette.error.main}`,
-                borderRadius: 1,
-                px: 1,
-                py: 0.5,
-                mb: 0.5,
-              }}>
-                {recipientAnchor === 'unanchored'
-                  ? 'Ассистент выбрал этого получателя сам — в вашем запросе он не назван. Проверьте адрес особенно внимательно.'
-                  : 'Не удалось сличить получателя с вашим запросом. Проверьте адрес особенно внимательно.'}
-              </Box>
-            ) : null}
-            <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
-              Кому: {(Array.isArray(mail.to) ? mail.to : []).join(', ') || 'не указано'}
-            </Typography>
-            {Array.isArray(mail.cc) && mail.cc.length > 0 ? (
-              <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
-                Копия: {mail.cc.join(', ')}
-              </Typography>
-            ) : null}
-            {Number(mail.bcc_count || 0) > 0 || (isForward && Array.isArray(mail.bcc) && mail.bcc.length > 0) ? (
-              <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
-                Скрытая копия: {Array.isArray(mail.bcc) && mail.bcc.length ? mail.bcc.join(', ') : Number(mail.bcc_count)}
-              </Typography>
-            ) : null}
-            <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
-              Тема: {mail.subject || 'без темы'}
-            </Typography>
-            {isForward && <Typography variant="body2">{mailBody ? 'Комментарий:' : 'Без комментария'}</Typography>}
-            {mailBody ? (
-              <Typography component="div" role="region" tabIndex={0} aria-label={isForward ? 'Комментарий' : 'Текст письма'} sx={{ fontSize: 12.5, lineHeight: 1.4, color: 'inherit', whiteSpace: 'pre-wrap', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>
-                {mailBody}
-              </Typography>
-            ) : null}
-            {isForward ? <ForwardedMailSource source={mail.forward_source} /> : Number(mail.attachment_count || 0) > 0 ? (
-              <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
-                Вложения: {Number(mail.attachment_count || 0)}
-              </Typography>
-            ) : null}
-            {mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name ? (
-              <Typography aria-label="Закреплённый документ" sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
-                {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
-              </Typography>
-            ) : null}
-            {Array.isArray(mail.additional_documents) ? mail.additional_documents.map((pin) => (
-              pin && typeof pin === 'object' && pin.file_name ? (
-                <Typography key={pin.file_name}
-                  sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
-                  {`Вложение из Моих файлов: ${formatPinnedSavedDocument(pin)}`}
+                {mail.reply_source && (
+                  <Stack spacing={0.25} sx={{ pb: 0.75, color: ui.textSecondary }}>
+                    <Typography variant="caption">Исходное письмо: {mail.reply_source.subject || 'без темы'}</Typography>
+                    <Typography variant="caption">Отправитель: {mail.reply_source.sender || 'не указан'}</Typography>
+                    {mail.reply_source.mailbox_email && (
+                      <Typography variant="caption">С ящика: {mail.reply_source.mailbox_email}</Typography>
+                    )}
+                  </Stack>
+                )}
+                {recipientAnchor === 'unanchored' || recipientAnchor === 'no_input' ? (
+                  <Box role="alert" sx={{
+                    fontSize: 12.5,
+                    lineHeight: 1.4,
+                    color: theme.palette.error.main,
+                    bgcolor: alpha(theme.palette.error.main, 0.08),
+                    borderLeft: `3px solid ${theme.palette.error.main}`,
+                    borderRadius: 1,
+                    px: 1,
+                    py: 0.5,
+                    mb: 0.5,
+                  }}>
+                    {recipientAnchor === 'unanchored'
+                      ? 'Ассистент выбрал этого получателя сам — в вашем запросе он не назван. Проверьте адрес особенно внимательно.'
+                      : 'Не удалось сличить получателя с вашим запросом. Проверьте адрес особенно внимательно.'}
+                  </Box>
+                ) : null}
+                <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
+                  Кому: {(Array.isArray(mail.to) ? mail.to : []).join(', ') || 'не указано'}
                 </Typography>
-              ) : null
-            )) : null}
+                {Array.isArray(mail.cc) && mail.cc.length > 0 ? (
+                  <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
+                    Копия: {mail.cc.join(', ')}
+                  </Typography>
+                ) : null}
+                {Number(mail.bcc_count || 0) > 0 || (isForward && Array.isArray(mail.bcc) && mail.bcc.length > 0) ? (
+                  <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
+                    Скрытая копия: {Array.isArray(mail.bcc) && mail.bcc.length ? mail.bcc.join(', ') : Number(mail.bcc_count)}
+                  </Typography>
+                ) : null}
+                <Typography sx={{ fontSize: 12.5, color: 'inherit' }}>
+                  Тема: {mail.subject || 'без темы'}
+                </Typography>
+                {isForward && <Typography variant="body2">{mailBody ? 'Комментарий:' : 'Без комментария'}</Typography>}
+                {mailBody ? (
+                  <Typography component="div" role="region" tabIndex={0} aria-label={isForward ? 'Комментарий' : 'Текст письма'} sx={{ fontSize: 12.5, lineHeight: 1.4, color: 'inherit', whiteSpace: 'pre-wrap', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+                    {mailBody}
+                  </Typography>
+                ) : null}
+                {isForward ? <ForwardedMailSource source={mail.forward_source} /> : Number(mail.attachment_count || 0) > 0 ? (
+                  <Typography sx={{ fontSize: 12.5, color: ui.textSecondary }}>
+                    Вложения: {Number(mail.attachment_count || 0)}
+                  </Typography>
+                ) : null}
+                {mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name ? (
+                  <Typography aria-label="Закреплённый документ" sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                    {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
+                  </Typography>
+                ) : null}
+                {Array.isArray(mail.additional_documents) ? mail.additional_documents.map((pin) => (
+                  pin && typeof pin === 'object' && pin.file_name ? (
+                    <Typography key={pin.file_name}
+                      sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
+                      {`Вложение из Моих файлов: ${formatPinnedSavedDocument(pin)}`}
+                    </Typography>
+                  ) : null
+                )) : null}
+              </>
+            )}
             <PinnedReports mail={mail} actionId={card.id} pending={isPending} />
             {historyPins && historyPins.length > 0 ? (
               <Stack spacing={0.25} aria-label="Документы из общего чата">
@@ -1071,6 +1107,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 ))}
               </Stack>
             ) : null}
+            {mailWaitingAttachment && isPending && !historyCard && !busy && attachmentPicker?.(setAttaching)}
             {historyCard ? (
               <Suspense fallback={null}>
                 <HistoryDocuments
@@ -1103,9 +1140,9 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
             {`Вложение из Моих файлов: ${formatPinnedSavedDocument(pinnedChatDocument)}`}
           </Typography>
         ) : null}
-        {effects.length > 0 && (!isWork || isPending) ? (
-          <Typography sx={{ fontSize: 12, color: ui.textSecondary }}>
-            {effects.join(' · ')}
+        {visibleEffects.length > 0 && (!isWork || isPending) ? (
+          <Typography sx={review ? { fontSize: 13, color: 'text.secondary' } : { fontSize: 12, color: ui.textSecondary }}>
+            {visibleEffects.join(' · ')}
           </Typography>
         ) : null}
         {warnings.length > 0 ? (
@@ -1122,8 +1159,13 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
             {card.error_text}
           </Typography>
         ) : null}
-            {isPending ? (
-          <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" sx={{ pt: 0.35 }}>
+        {needsCheck ? (
+          <Button size="small" variant="outlined" disabled={Boolean(busy)}
+            onClick={() => runAction('check')} sx={{ textTransform: 'none' }}>
+            {busy === 'check' ? 'Проверяю…' : 'Проверить статус'}
+          </Button>
+        ) : isPending ? (
+          <Stack direction="row" spacing={review ? 0 : 0.8} useFlexGap flexWrap="wrap" sx={review ? (theme) => reviewButtons(theme, !attachmentPicker) : { pt: 0.35 }}>
             {isAiChoice ? (
               choices.map((choice) => (
                 <Button
@@ -1186,6 +1228,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 <Button
                   size="small"
                   variant="contained"
+                  data-check-address={review && isOfficeMail && recipientAnchor === 'unanchored' ? 'true' : undefined}
                   onClick={() => runAction('confirm')}
                   disabled={Boolean(busy) || mailWaitingAttachment || historyControlsBlocked}
                   sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800 }}
@@ -1203,7 +1246,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                   size="small"
                   variant="text"
                   onClick={() => runAction('cancel')}
-                  disabled={Boolean(busy) || historyControlsBlocked}
+                  disabled={Boolean(busy) || (attachmentPicker && attaching) || historyControlsBlocked}
                   sx={{ borderRadius: 1.2, textTransform: 'none', fontWeight: 800, color: ui.textSecondary }}
                 >
                   {busy === 'cancel' ? 'Отмена...' : 'Отменить'}
@@ -1266,7 +1309,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
             ) : null}
           </Stack>
         ) : (status === 'confirmed' || mailOutcomeUnknown || taskOutcomeUnknown) && !isSandboxPermission && !isAiChoice && (resultUrl || (!isEquipmentChange && onEditAction)) ? (
-          <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" sx={{ pt: 0.35 }}>
+          <Stack direction="row" spacing={review ? 0 : 0.8} useFlexGap flexWrap="wrap" sx={review ? reviewButtons : { pt: 0.35 }}>
             <Button
               size="small"
               variant="outlined"

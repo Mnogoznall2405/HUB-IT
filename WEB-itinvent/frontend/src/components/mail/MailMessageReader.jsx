@@ -13,6 +13,7 @@ export default function MailMessageReader({
   onRevealRemoteImages,
   onOpenAttachment,
   onDownloadAttachment,
+  onOpenAssistant,
 } = {}) {
   const {
     renderResult = {},
@@ -67,6 +68,7 @@ export default function MailMessageReader({
           attachmentTotalSize={attachmentTotalSize}
           formatFileSize={formatFileSize}
           onOpen={(attachment) => onOpenAttachment?.(message, attachment)}
+          onOpenAssistant={onOpenAssistant ? (attachment) => onOpenAssistant(message, attachment) : undefined}
           onDownload={(attachment) => onDownloadAttachment?.(message, attachment)}
         />
       ) : null}

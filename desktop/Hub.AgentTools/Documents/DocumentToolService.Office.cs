@@ -4,6 +4,7 @@ using DocumentFormat.OpenXml.Packaging;
 using Hub.AgentTools.Workspace;
 using A = DocumentFormat.OpenXml.Drawing;
 using P = DocumentFormat.OpenXml.Presentation;
+using S = DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.Extensions.DependencyInjection;
 using OfficeAgent.Abstractions;
 using OfficeAgent.AgentFramework;
@@ -83,6 +84,9 @@ public sealed partial class DocumentToolService
         CancellationToken cancellationToken)
     {
         ValidateOfficePlan(planJson, requiredExtension);
+        if (!requiredExtension.Equals(Path.GetExtension(outputPath), StringComparison.OrdinalIgnoreCase))
+            throw new DocumentToolException($"Output path must end with {requiredExtension}.");
+
         using var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
         if (!payload.Extension.Equals(requiredExtension, StringComparison.OrdinalIgnoreCase))
         {
@@ -91,7 +95,10 @@ public sealed partial class DocumentToolService
 
         var response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
             Convert.ToBase64String(payload.ReadAllBytes()), planJson, preview, cancellationToken);
-        return await MaterializeOfficeEditAsync(response, outputPath, preview, cancellationToken);
+        return await MaterializeOfficeEditAsync(response, outputPath, preview, cancellationToken,
+            requiredExtension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
+                ? bytes => NormalizeWorkbookFonts(bytes, cancellationToken)
+                : null);
     }
 
     public Task<OfficeEditResult> CreateOfficeDocumentAsync(
@@ -160,9 +167,11 @@ public sealed partial class DocumentToolService
                 Convert.ToBase64String(template.ReadAllBytes()), planJson, preview: false, cancellationToken);
         }
 
-        var transformOutput = string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".pptx", StringComparison.OrdinalIgnoreCase)
-            ? bytes => RemoveUnusedInitialPowerPointSlide(bytes, planJson)
-            : (Func<byte[], byte[]>?)null;
+        Func<byte[], byte[]>? transformOutput = null;
+        if (string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".pptx", StringComparison.OrdinalIgnoreCase))
+            transformOutput = bytes => RemoveUnusedInitialPowerPointSlide(bytes, planJson);
+        else if (!string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+            transformOutput = bytes => NormalizeWorkbookFonts(bytes, cancellationToken);
         return await MaterializeOfficeEditAsync(response, outputPath, preview: false, cancellationToken, transformOutput);
     }
 
@@ -185,12 +194,20 @@ public sealed partial class DocumentToolService
         try
         {
             var discovery = await runtime.Client.DiscoverTemplateAsync(reference, cancellationToken);
+            var details = JsonSerializer.SerializeToElement(discovery);
+            if (payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase)
+                && ListTextBookmarks(payload.ReadAllBytes()) is { Length: > 0 } names)
+            {
+                var fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(details)!;
+                fields["TextBookmarks"] = JsonSerializer.SerializeToElement(names);
+                details = JsonSerializer.SerializeToElement(fields);
+            }
             return new TemplateInspectResult(
                 payload.RelativePath,
                 payload.Extension.TrimStart('.'),
                 payload.SizeBytes,
                 payload.Sha256,
-                JsonSerializer.SerializeToElement(discovery));
+                details);
         }
         finally
         {
@@ -236,6 +253,13 @@ public sealed partial class DocumentToolService
         if (payload.Extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
         {
             return await FillXlsxTemplateCoreAsync(payload, outputPath, scalarMap, repeating, missingBehavior, rejectUnknownValues, cancellationToken);
+        }
+
+        if (payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase) && repeating.Count == 0
+            && BindTextBookmarks(payload.ReadAllBytes(), scalarMap, missingBehavior, rejectUnknownValues, out var names) is { } filled)
+        {
+            var report = JsonSerializer.SerializeToElement(new { FilledBookmarks = names });
+            return await WriteTemplateOutputAsync(filled, outputPath, report, cancellationToken);
         }
 
         var runtime = SharedOfficeAgentTools.Value;
@@ -286,26 +310,7 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException("Template population was rejected: " + details);
             }
 
-            var bytes = runtime.Memory.Read(item.Document.ItemId);
-            EnsureOfficeOutputWithinTransferEnvelope(bytes);
-            var allowed = OfficeOutputExtensionsFor(outputPath);
-            var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
-            var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
-            return new OfficeEditResult(
-                validation.Valid,
-                item.Committed,
-                new CreateArtifactResult(
-                    validation.Path,
-                    validation.Format,
-                    validation.Valid,
-                    validation.ReopenedOk,
-                    validation.SizeBytes,
-                    validation.Sha256,
-                    validation.Errors,
-                    validation.Warnings,
-                    CreateDownloadMetadata(validation.Path, validation.SizeBytes),
-                    validation.Structure),
-                report);
+            return await WriteTemplateOutputAsync(runtime.Memory.Read(item.Document.ItemId), outputPath, report, cancellationToken);
         }
         finally
         {
@@ -328,6 +333,15 @@ public sealed partial class DocumentToolService
         {
             // Memory cleanup is best-effort; the per-worker process and provider byte budget bound residue.
         }
+    }
+
+    private async Task<OfficeEditResult> WriteTemplateOutputAsync(byte[] bytes, string outputPath, JsonElement report, CancellationToken cancellationToken)
+    {
+        EnsureOfficeOutputWithinTransferEnvelope(bytes);
+        var allowed = OfficeOutputExtensionsFor(outputPath);
+        var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
+        var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        return new OfficeEditResult(validation.Valid, true, validation, report);
     }
 
     private static IReadOnlyDictionary<string, string?> ValidateTemplateScalarValues(IReadOnlyList<TemplateScalarValueInput>? values)
@@ -407,21 +421,45 @@ public sealed partial class DocumentToolService
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
         var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
-        return new OfficeEditResult(
-            valid && validation.Valid,
-            committed,
-            new CreateArtifactResult(
-                validation.Path,
-                validation.Format,
-                validation.Valid,
-                validation.ReopenedOk,
-                validation.SizeBytes,
-                validation.Sha256,
-                validation.Errors,
-                validation.Warnings,
-                CreateDownloadMetadata(validation.Path, validation.SizeBytes),
-                validation.Structure),
-            sanitizedReport);
+        if (!valid) validation = validation with { Valid = false, Download = null };
+        return new OfficeEditResult(validation.Valid, committed, validation, sanitizedReport);
+    }
+
+    // Some workbook writers emit font fields in an order rejected by the Office validator.
+    // Reorder only unambiguous font properties on the output copy. Leave duplicate/unknown
+    // elements for the normal validator and keep all other parts, including relationships.
+    private static byte[] NormalizeWorkbookFonts(byte[] bytes, CancellationToken cancellationToken)
+    {
+        EnsureOfficeOutputWithinTransferEnvelope(bytes);
+        using var memory = new MemoryStream();
+        memory.Write(bytes);
+        ValidateOpenXmlBudget(memory);
+        memory.Position = 0;
+        using (var document = SpreadsheetDocument.Open(memory, isEditable: true, openSettings: CreateOpenXmlOpenSettings()))
+        {
+            var styles = document.WorkbookPart?.WorkbookStylesPart?.Stylesheet;
+            if (styles?.Fonts is null) return bytes;
+            var changed = false;
+            foreach (var font in styles.Fonts.Elements<S.Font>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fields = font.ChildElements.ToArray();
+                if (fields.Length < 2 || fields.Select(field => field.GetType()).Distinct().Count() != fields.Length)
+                    continue;
+                var ordered = new S.Font();
+                if (!fields.All(field => ordered.AddChild(field.CloneNode(true), throwOnError: false)) ||
+                    ordered.ChildElements.Count != fields.Length ||
+                    fields.Select(field => field.GetType()).SequenceEqual(ordered.ChildElements.Select(field => field.GetType())))
+                    continue;
+
+                font.RemoveAllChildren();
+                font.Append(ordered.ChildElements.Select(field => field.CloneNode(true)));
+                changed = true;
+            }
+            if (!changed) return bytes;
+            styles.Save();
+        }
+        return memory.ToArray();
     }
 
     private static byte[] RemoveUnusedInitialPowerPointSlide(byte[] bytes, string planJson)

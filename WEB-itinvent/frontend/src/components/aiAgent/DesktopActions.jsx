@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Stack, useMediaQuery, useTheme } from '@mui/material';
 import chatAiActionsAPI from '../../api/chatAiActions';
 import { HISTORY_UPDATED } from '../../api/assistantDocumentHistory';
@@ -22,13 +22,13 @@ const refreshEvents = [
 // Only a confirmed send with a known successful outcome dismisses itself; pending, failed,
 // unknown-outcome and every other result stay until the employee closes them.
 // The timer lives and dies with this card.
-function AutoDismissingResult({ card, onExpire, children }) {
+function AutoDismissingResult({ foreground, card, onExpire, children }) {
   useEffect(() => {
-    if (card.action_type !== 'office.mail.send' || card.status !== 'confirmed'
+    if (!foreground || card.action_type !== 'office.mail.send' || card.status !== 'confirmed'
       || card.result?.send_outcome === 'unknown' || card.result?.success === false) return undefined;
     const timer = window.setTimeout(() => onExpire(card.id), 4500);
     return () => window.clearTimeout(timer);
-  }, [card, onExpire]);
+  }, [foreground, card, onExpire]);
   return children;
 }
 
@@ -61,7 +61,7 @@ async function loadCards(bindingId, signal, exact, preferredId, activeSessionId)
   }).filter(Boolean);
 }
 
-export default function DesktopActions({ bindingId, userId, pinned, preferredId, activeSessionId, availableDocuments = [], getSharedController, getReportController, localInstanceId, uploadView }) {
+export default function DesktopActions({ foreground = true, bindingId, userId, pinned, preferredId, activeSessionId, availableDocuments = [], getSharedController, getReportController, localInstanceId, uploadView }) {
   const theme = useTheme();
   const compactMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const ui = useMemo(() => buildChatUiTokens(theme, { compactMobile }), [theme, compactMobile]);
@@ -70,18 +70,35 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
   const [results, setResults] = useState([]);
   const [editingId, setEditingId] = useState(null);
   const [notice, setNotice] = useState('');
+  const [unresolved, setUnresolved] = useState([]);
   const [failed, setFailed] = useState(false);
   const active = useRef(null);
   const deciding = useRef(new Set());
+  // The pending list is a view, not an outcome. A confirmed action may finish
+  // off screen or disappear from the list while its HTTP reply is still in flight.
   const mounted = useRef(false);
+  const visible = useRef(foreground);
+  const [resuming, setResuming] = useState(!foreground);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useLayoutEffect(() => {
+    visible.current = foreground;
+    if (!foreground) {
+      active.current?.abort();
+      setResuming(true);
+    }
+  }, [foreground]);
   const current = useCallback(() => account.userKey === String(userId) && account.isCurrent(), [account, userId]);
   const dismissResult = useCallback((id) => setResults((rows) => rows.filter((row) => row.id !== id)), []);
   const refresh = useCallback(async () => {
-    if (!mounted.current) return;
+    if (!mounted.current || !visible.current) return;
     active.current?.abort();
     if (!current()) {
       setMessages([]);
       setResults([]);
+      setUnresolved([]);
       setEditingId(null);
       setFailed(false);
       setNotice('');
@@ -92,21 +109,22 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
     try {
       const rows = await loadCards(bindingId, controller.signal, pinned, preferredId, activeSessionId);
       if (controller.signal.aborted || !current()) return;
+      setResuming(false);
       setMessages(rows);
       setEditingId((id) => rows.some(({ action_card: card }) => card.id === id && card.status === 'pending'
-        && card.preview?.mail?.delivery_pinned === true) ? id : null);
+        && card.result?.send_outcome !== 'unknown' && card.preview?.mail?.delivery_pinned === true) ? id : null);
       setFailed(false);
+      return rows;
     } catch {
       if (controller.signal.aborted || !current()) return;
-      setMessages([]);
-      setEditingId(null);
+      setResuming(true);
       setFailed(true);
     }
   }, [bindingId, current, pinned, preferredId, activeSessionId]);
 
   useEffect(() => {
+    if (!foreground) return undefined;
     // Events only invalidate: neither the frame nor a socket payload supplies a decision or preview.
-    mounted.current = true;
     let timer;
     const schedule = () => {
       if (!timer) timer = window.setTimeout(() => {
@@ -118,30 +136,64 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
     refreshEvents.forEach((name) => window.addEventListener(name, schedule));
     window.addEventListener(BROWSER_ACCOUNT_EVENT, refresh);
     return () => {
-      mounted.current = false;
       window.clearTimeout(timer);
       active.current?.abort();
       refreshEvents.forEach((name) => window.removeEventListener(name, schedule));
       window.removeEventListener(BROWSER_ACCOUNT_EVENT, refresh);
     };
-  }, [refresh, uploadView]);
+  }, [foreground, refresh, uploadView]);
+
+  const requireCheck = (card) => {
+    const { id, action_type, conversation_id, message_id } = card;
+    setEditingId((key) => key === id ? null : key);
+    setUnresolved((rows) => rows.some((item) => item.id === id) ? rows
+      : [...rows, { id, action_type, conversation_id, message_id }]);
+  };
+
+  const recordResult = (result) => {
+    setEditingId((id) => id === result.id ? null : id);
+    setMessages((rows) => rows.filter((row) => row.action_card.id !== result.id));
+    if (!pinned) setResults((previous) => [...previous.slice(-4), result]);
+    setNotice('');
+  };
+
+  const checkStatus = async (card) => {
+    if (!foreground || !current() || deciding.current.has(card.id)) return;
+    deciding.current.add(card.id);
+    try {
+      // Read the exact card, including a pinned document revision. Never confirm on a retry.
+      const [row] = await loadCards(bindingId, undefined, pinned || card);
+      if (!mounted.current || !current()) return;
+      const status = row.action_card.status;
+      if (!['pending', 'executing', 'confirmed', 'failed', 'cancelled', 'expired'].includes(status)) throw new Error('Invalid status');
+      if (status !== 'executing') setUnresolved((rows) => rows.filter((item) => item.id !== card.id));
+      if (status === 'executing') {
+        setNotice('Действие выполняется. Проверьте результат позже.');
+        return;
+      }
+      if (pinned || status === 'pending') {
+        await refresh();
+        if (!mounted.current || !current()) return;
+        setNotice(status === 'pending' ? 'Действие ожидает подтверждения. Проверьте карточку.' : '');
+      } else recordResult(row.action_card);
+    } catch {
+      if (mounted.current && current()) setNotice('Не удалось проверить результат. Повторите проверку позже.');
+    } finally {
+      deciding.current.delete(card.id);
+    }
+  };
 
   const decide = async (card, confirm, edits) => {
-    if (!current() || deciding.current.has(card.id)) return;
+    if (!visible.current || resuming || !current() || deciding.current.has(card.id) || unresolved.some((item) => item.id === card.id)) return;
     deciding.current.add(card.id);
-    const recordResult = (result) => {
-      setEditingId((id) => id === card.id ? null : id);
-      setMessages((rows) => rows.filter((row) => row.action_card.id !== card.id));
-      if (!pinned) setResults((previous) => [...previous.slice(-4), result]);
-      setNotice('');
-    };
     try {
       const result = confirm
         ? await chatAiActionsAPI.confirmAiAction(card.id, edits)
         : await chatAiActionsAPI.cancelAiAction(card.id);
       if (!mounted.current || !current()) return;
       if (result?.id !== card.id || result.status === 'pending') throw new Error('Action mismatch');
-      recordResult(result);
+      if (result.status === 'executing') requireCheck(card);
+      else recordResult(result);
     } catch (error) {
       if (!mounted.current || !current()) return;
       if (edits && error?.response?.status === 400) throw error;
@@ -149,11 +201,15 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
       try {
         const [row] = await loadCards(bindingId, undefined, pinned || card);
         if (row.action_card.status === 'pending') throw new Error('Outcome unknown');
-        if (mounted.current && current()) recordResult(row.action_card);
+        if (mounted.current && current()) {
+          if (row.action_card.status === 'executing') requireCheck(card);
+          else recordResult(row.action_card);
+        }
       } catch {
         if (mounted.current && current()) {
           setEditingId(null);
-          setNotice('Ответ не получен. Проверьте состояние действия перед повтором.');
+          requireCheck(card);
+          setNotice('Ответ не получен. Проверьте статус действия.');
         }
       }
     } finally {
@@ -162,7 +218,7 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
     }
   };
 
-  if (!messages.length && !results.length && !failed && !notice) {
+  if (!messages.length && !results.length && !unresolved.length && !failed && !notice) {
     return pinned && current() ? <span role="status">Загружаю карточку…</span> : null;
   }
   const editing = editingId && messages.find((row) => row.action_card.id === editingId)?.action_card;
@@ -171,18 +227,30 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
       sx={{
         p: 1,
         '& button': { minHeight: { xs: 44, sm: 36 } },
-        '& button:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
+        '& [data-review-item] + [data-review-item]': { borderTop: '1px solid', borderColor: 'divider', pt: 1 },
+        '&& button.MuiButton-root': { minHeight: { xs: 44, sm: 40 } },
+        '& button:focus-visible': { outline: '2px solid', outlineColor: 'text.primary', outlineOffset: 2 },
       }}
-      onClickCapture={(event) => { if (!event.nativeEvent.isTrusted) event.stopPropagation(); }}>
+      onClickCapture={(event) => { if (!foreground || !event.nativeEvent.isTrusted) event.stopPropagation(); }}>
       <Stack spacing={1}>
         {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
         {failed && <Alert severity="warning" action={<AssistantButton onClick={refresh}>Повторить</AssistantButton>}>
           Не удалось обновить карточки.
         </Alert>}
+        {resuming && foreground && !failed && messages.length > 0 && (
+          <span role="status">Проверяю статус действий…</span>
+        )}
         <Suspense fallback={<span role="status">Загружаю карточки…</span>}>
+          {unresolved.filter(({ id }) => !messages.some((item) => item.action_card.id === id)).map((card) => (
+            <Alert key={card.id} severity="info" action={(
+              <AssistantButton onClick={() => checkStatus(card)}>Проверить статус</AssistantButton>
+            )}>
+              {card.action_type.startsWith('office.mail.') ? 'Проверьте отправку письма.' : 'Проверьте результат действия.'}
+            </Alert>
+          ))}
           {results.map((card) => (
-            <AutoDismissingResult key={card.id} card={card} onExpire={dismissResult}>
-              <Stack role="status">
+            <AutoDismissingResult foreground={foreground} key={card.id} card={card} onExpire={dismissResult}>
+              <Stack role="status" data-review-item>
                 <ActionCard embedded actionCard={card} theme={theme} ui={ui} compactMobile={compactMobile}
                   historyScope={activeSessionId ? { binding_id: bindingId, opencode_session_id: activeSessionId } : undefined} />
                 <AssistantButton onClick={() => dismissResult(card.id)}>
@@ -193,30 +261,33 @@ export default function DesktopActions({ bindingId, userId, pinned, preferredId,
           ))}
           {messages.filter((row) => !results.some((card) => card.id === row.action_card.id)).map((message) => {
             const card = message.action_card;
-            const waitingAttachment = card.action_type === 'office.mail.send' && card.status === 'pending'
+            const pendingMail = card.status === 'pending' && card.result?.send_outcome !== 'unknown';
+            const waitingAttachment = pendingMail && (card.action_type === 'office.mail.send'
+              || (card.action_type === 'office.mail.reply' && card.preview?.mail?.delivery_pinned === true))
               && card.preview?.mail?.requires_attachment === true
               && !Array.isArray(card.preview?.mail?.history_documents)
               && !(card.preview?.mail?.saved_document && card.preview.mail.saved_document.file_name);
             return (
-              <Stack key={card.id} spacing={0.5}>
+              <Stack key={card.id} spacing={0.5} data-review-item sx={{ display: resuming ? 'none' : undefined }}>
                 <ActionCard embedded message={message} actionCard={card}
+                  attachmentPicker={waitingAttachment && activeSessionId != null ? (onBusyChange) => (
+                    <DesktopMailAttachment foreground={foreground && !resuming} onBusyChange={onBusyChange} actionType={card.action_type} actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
+                      userId={userId} documents={availableDocuments} getSharedController={getSharedController}
+                      getReportController={getReportController} localInstanceId={localInstanceId}
+                      requiredCount={card.preview?.mail?.required_attachment_count}
+                      uploadView={uploadView} onAttached={refresh} onCheckAttachment={refresh} />
+                  ) : null}
                   theme={theme} ui={ui} compactMobile={compactMobile}
                   historyScope={activeSessionId ? { binding_id: bindingId, opencode_session_id: activeSessionId } : undefined}
-                  onEditAction={card.preview?.mail?.delivery_pinned === true && card.status === 'pending'
+                  onEditAction={card.preview?.mail?.delivery_pinned === true && pendingMail
                     ? (target) => setEditingId(target.id) : undefined}
+                  onCheckStatus={unresolved.some((item) => item.id === card.id) ? checkStatus : undefined}
                   onConfirmAction={(target) => decide(target, true)} onCancelAction={(target) => decide(target, false)} />
-                {waitingAttachment && activeSessionId != null ? (
-                  <DesktopMailAttachment actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
-                    userId={userId} documents={availableDocuments} getSharedController={getSharedController}
-                    getReportController={getReportController} localInstanceId={localInstanceId}
-                    requiredCount={card.preview?.mail?.required_attachment_count}
-                    uploadView={uploadView} onAttached={refresh} />
-                ) : null}
               </Stack>
             );
           })}
-          {editing && (
-            <MailEditor key={editing.id} open actionCard={editing} onClose={() => setEditingId(null)}
+          {editing && editing.result?.send_outcome !== 'unknown' && (
+            <MailEditor suspended={!foreground || resuming} key={editing.id} open embedded actionCard={editing} onClose={() => setEditingId(null)}
               onSubmit={({ subject, body }) => decide(editing, true, { subject, body })} />
           )}
         </Suspense>

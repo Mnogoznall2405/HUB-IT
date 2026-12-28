@@ -138,11 +138,7 @@ public sealed partial class DocumentToolService
             Items = new[] { new { OutputName = Path.GetFileName(outputPath), Committed = validation.Valid, Diagnostics = diagnostics } },
             Committed = validation.Valid,
         });
-        return new OfficeEditResult(
-            validation.Valid,
-            validation.Valid,
-            new CreateArtifactResult(validation.Path, validation.Format, validation.Valid, validation.ReopenedOk, validation.SizeBytes, validation.Sha256, validation.Errors, validation.Warnings, CreateDownloadMetadata(validation.Path, validation.SizeBytes), validation.Structure),
-            report);
+        return new OfficeEditResult(validation.Valid, validation.Valid, validation, report);
     }
 
     private static (int SheetIndex, int RowNumber) ParseXlsxRepeatingTableLocation(XLWorkbook workbook, TemplateRepeatingTableInput table)

@@ -26,6 +26,7 @@ import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
 import { mailAPI } from '../api/client';
+import { useMailAttachmentTransfer } from '../api/assistantMailAttachment';
 import { useAuth } from '../contexts/AuthContext';
 import { useNotification } from '../contexts/NotificationContext';
 import useDebounce from '../hooks/useDebounce';
@@ -268,6 +269,7 @@ function MailWorkspace() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  const openAssistant = useMailAttachmentTransfer(user, hasPermission, setError, notifyInfo);
 
   const [folder, setFolder] = useState(initialMailViewState.folder);
   const [viewMode, setViewMode] = useState(initialMailViewState.viewMode);
@@ -2247,6 +2249,7 @@ function MailWorkspace() {
           getRenderedContentSx={(options = {}) => getMailRenderedContentSx({ ...options, theme })}
           onRevealRemoteImages={revealRemoteImagesForMessage}
           onOpenAttachment={openAttachmentPreview}
+          onOpenAssistant={openAssistant}
           onDownloadAttachment={downloadAttachmentFile}
         />
       ) : (
@@ -2280,6 +2283,7 @@ function MailWorkspace() {
               getRenderedContentSx={(options = {}) => getMailRenderedContentSx({ ...options, theme })}
               onRevealRemoteImages={revealRemoteImagesForMessage}
               onOpenAttachment={openAttachmentPreview}
+              onOpenAssistant={openAssistant}
               onDownloadAttachment={downloadAttachmentFile}
             />
           </Box>
