@@ -21,6 +21,7 @@ export function formatTaskTransitionConflictMessage(detail) {
 
 export default function useTaskWorkflowActions({
   setError,
+  setNotice,
   refreshTasksAndDetails,
   applyTaskUpdate,
   loadTaskDetails,
@@ -58,10 +59,11 @@ export default function useTaskWorkflowActions({
   const applyTransitionUpdate = useCallback(async (taskId, updatedTask, fallbackTaskId = '') => {
     if (typeof applyTaskUpdate === 'function' && updatedTask?.id) {
       applyTaskUpdate(taskId, updatedTask);
-      return;
+    } else {
+      await refreshTasksAndDetails(taskId || fallbackTaskId);
     }
-    await refreshTasksAndDetails(taskId || fallbackTaskId);
-  }, [applyTaskUpdate, refreshTasksAndDetails]);
+    if (updatedTask?.status === 'done') setNotice?.('Задача выполнена');
+  }, [applyTaskUpdate, refreshTasksAndDetails, setNotice]);
 
   const handleReviewTask = useCallback(async (decision, comment = '') => {
     if (!reviewTask?.id || reviewSaving) return;

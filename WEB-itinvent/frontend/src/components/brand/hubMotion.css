@@ -1,0 +1,103 @@
+.hub-wave {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(100%, 840px);
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: .62;
+  background: radial-gradient(ellipse at 70% 51%, #299cff45, transparent 53%);
+  mask-image: linear-gradient(90deg, transparent 4%, #000 61%);
+}
+
+.hub-wave[data-dark="true"] { opacity: .78; }
+.hub-wave svg { width: 100%; height: 100%; }
+.hub-wave-back { opacity: .42; transform: translate(2%, 12%) scaleY(.88); }
+.hub-wave-front { opacity: .84; }
+.hub-wave[data-loading="true"] .hub-wave-front { transform: translate(-5%, 10%); }
+
+/* Leave the greeting and the action icons on quiet parts of the surface. */
+@media (max-width: 599.95px) {
+  .hub-wave { mask-image: radial-gradient(ellipse 68% 40% at 82% 53%, #000 8%, transparent); }
+}
+
+.hub-nav-light {
+  pointer-events: none;
+  position: absolute;
+  inset: 0 auto auto 0;
+  height: 55px;
+  color: #0077ce;
+  background: radial-gradient(ellipse at 50% 0, #009dff26, transparent 74%);
+}
+
+.hub-nav-light[data-dark="true"] { color: #62dfff; }
+.hub-nav-light::before, .hub-nav-light::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 20px;
+}
+.hub-nav-light::before {
+  top: 0;
+  width: 30px;
+  height: 2px;
+  background: currentColor;
+  box-shadow: 0 2px 9px #0aa9ff99;
+}
+.hub-nav-light::after {
+  top: 8px;
+  width: min(46px, 85%);
+  height: 30px;
+  background: linear-gradient(145deg, #129cff29, #4588ff12);
+  box-shadow: inset 0 0 0 1px #3eaaff24;
+}
+
+.hub-orbit {
+  position: relative;
+  display: grid;
+  place-items: center;
+  isolation: isolate;
+}
+.hub-orbit::before {
+  content: "";
+  position: absolute;
+  inset: -28%;
+  background: radial-gradient(circle, #009dff40, transparent 66%);
+}
+.hub-orbit img {
+  position: relative;
+  width: 64%;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 5px 18px #006aaa30;
+}
+.hub-orbit[data-dark="true"] img { background: #071d33; }
+.hub-orbit span {
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  color: #008de5;
+  background: conic-gradient(from 25deg, transparent 12%, currentColor 50%, transparent 51%);
+  mask-image: radial-gradient(closest-side, transparent 95%, #000 97%);
+}
+.hub-orbit span:nth-child(2) { inset: -5%; color: #856aff; transform: rotate(156deg); }
+.hub-orbit span:nth-child(3) { inset: 12%; color: #00c8de; transform: rotate(244deg); }
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-nav-light, .hub-wave-front { transition: none !important; }
+  .hub-wave[data-loading="true"] .hub-wave-front { transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hub-wave-front { transition: transform 1.2s cubic-bezier(.16, 1, .3, 1); }
+  .hub-wave-back { animation: hub-tide 4.6s ease-out; }
+  .hub-nav-light { transition: transform 320ms cubic-bezier(.2, .85, .25, 1), opacity 150ms ease-out; }
+  .hub-orbit span { animation: hub-orbit-turn 1.65s linear infinite; }
+  .hub-orbit span:nth-child(2) { animation-duration: 2.45s; animation-direction: reverse; }
+  .hub-orbit span:nth-child(3) { animation-duration: 1.2s; }
+}
+@keyframes hub-tide {
+  from { transform: translate(-9%, -25%) scaleY(1.34); }
+  to { transform: translate(2%, 12%) scaleY(.88); }
+}
+@keyframes hub-orbit-turn { to { rotate: 1turn; } }

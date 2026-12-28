@@ -1,5 +1,6 @@
 import { memo, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { TypingLine } from '../brand/FlowMotion';
 import {
   Box,
   IconButton,
@@ -165,7 +166,8 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
   const headerTitle = isAi ? 'HUB Ассистент' : getConversationDisplayTitle(activeConversation);
   const taskToolbar = useContext(TaskDiscussionToolbarContext);
   const connectionLabel = useChatConnectionLabel(socketStatus);
-  const resolvedSubtitle = connectionLabel || typingLine || headerSubtitle;
+  const notice = connectionLabel || (typingLine && !isAi ? <TypingLine text={typingLine} /> : typingLine);
+  const resolvedSubtitle = notice || headerSubtitle;
   const openHeaderPrimary = () => {
     if (taskId && typeof onOpenTask === 'function') {
       onOpenTask(taskId);
@@ -397,7 +399,6 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
 
   if (taskToolbar !== undefined) {
     if (!taskToolbar) return null;
-    const notice = connectionLabel || typingLine;
     return (
       <>
         {createPortal(<>

@@ -55,6 +55,8 @@ import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
 import { canUseWebAssistant, isOpenCodePwa } from '../../lib/assistantAccess';
 import { buildOfficeUiTokens, getOfficeEmptyStateSx, getOfficePanelSx, getOfficeQuietActionSx } from '../../theme/officeUiTokens';
 import BrandedRouteLoader from './BrandedRouteLoader';
+import { NavLight } from '../brand/HubMotion';
+import { useSectionReveal } from '../brand/FlowMotion';
 import DesktopShellSync from './DesktopShellSync';
 import HubCommandPalette from '../search/HubCommandPalette';
 import MailSessionPrompt from '../mail/MailSessionPrompt';
@@ -247,6 +249,7 @@ export function MainLayoutInner({
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const location = useLocation();
+  const sectionRef = useSectionReveal(location.pathname);
   const { user, logout, hasPermission } = useAuth();
   const { preferences } = usePreferences();
   const {
@@ -2978,6 +2981,7 @@ useEffect(() => {
       {/* Main Content */}
       <Box
         component="main"
+        ref={sectionRef}
         data-testid="main-layout-content"
         data-content-mode={contentMode}
         data-edge-to-edge-mobile={isEdgeToEdgeMobileContent ? 'true' : 'false'}
@@ -3069,6 +3073,7 @@ useEffect(() => {
             },
           }}
         >
+          <NavLight items={visibleMobileNavigationItems} active={activeMobileNavigationPath} dark={theme.palette.mode === 'dark'} />
           <BottomNavigation
             showLabels
             value={activeMobileNavigationPath}
@@ -3081,6 +3086,7 @@ useEffect(() => {
               bgcolor: 'transparent',
               '& .MuiBottomNavigationAction-root': {
                 minWidth: 0,
+                maxWidth: 'none',
                 minHeight: 56,
                 px: 0.2,
                 color: ui.iconMuted,
@@ -3097,14 +3103,18 @@ useEffect(() => {
                 borderRadius: '15px',
                 display: 'grid',
                 placeItems: 'center',
-                transition: theme.transitions.create(['background-color', 'box-shadow', 'transform'], {
+                transition: theme.transitions.create('transform', {
                   duration: theme.transitions.duration.shorter,
                 }),
               },
               '& .MuiBottomNavigationAction-root.Mui-selected .mobile-bottom-nav-icon-shell': {
-                bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.24 : 0.13),
-                boxShadow: `0 5px 14px ${alpha(theme.palette.primary.main, 0.16)}`,
-                transform: 'translateY(-1px)',
+                color: theme.palette.mode === 'dark' ? '#73d9ff' : theme.palette.primary.main,
+                transform: 'translateY(-1px) scale(1.05)',
+              },
+              '@media (prefers-reduced-motion: no-preference)': {
+                '& .MuiBottomNavigationAction-root:active .mobile-bottom-nav-icon-shell': {
+                  transform: 'scale(0.94)',
+                },
               },
               '& .MuiBottomNavigationAction-label': {
                 mt: 0.15,
@@ -3148,6 +3158,7 @@ useEffect(() => {
                 <BottomNavigationAction
                   key={item.path}
                   value={item.path}
+                  aria-current={item.path === activeMobileNavigationPath ? 'page' : undefined}
                   label={item.shortLabel || item.label}
                   icon={<Box className="mobile-bottom-nav-icon-shell">{icon}</Box>}
                   data-testid={`main-layout-mobile-bottom-nav-${item.path.replace(/^\//, '')}`}

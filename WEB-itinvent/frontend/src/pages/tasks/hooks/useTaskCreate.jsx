@@ -103,6 +103,7 @@ export default function useTaskCreate({
 
   const workflow = useTaskWorkflowActions({
     setError,
+    setNotice,
     refreshTasksAndDetails,
     applyTaskUpdate,
     loadTaskDetails,

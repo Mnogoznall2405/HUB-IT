@@ -1,4 +1,5 @@
 import { Box, Checkbox, Chip, LinearProgress, Stack, Typography } from '@mui/material';
+import { TaskCheck } from '../brand/FlowMotion';
 
 export default function TaskChecklist({
   task,
@@ -35,6 +36,8 @@ export default function TaskChecklist({
           return (
             <Stack key={itemId || `${item?.text || 'item'}-${index}`} direction="row" spacing={0.7} alignItems="center">
               <Checkbox
+                icon={<TaskCheck checked={false} />}
+                checkedIcon={<TaskCheck />}
                 checked={Boolean(item?.done)}
                 disabled={!canUpdate || updatingItemId === itemId}
                 onChange={(event) => onToggle?.(itemId, event.target.checked)}

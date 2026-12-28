@@ -1,0 +1,42 @@
+.hub-typing > span {
+  display: inline-flex;
+  gap: 3px;
+  margin-inline-start: 5px;
+  vertical-align: middle;
+}
+.hub-typing i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.hub-check { width: 24px; height: 24px; flex-shrink: 0; }
+.hub-check circle { fill: currentColor; fill-opacity: 0; }
+.hub-check[data-checked="true"] circle { fill-opacity: .12; }
+.hub-check path { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.hub-check[data-checked="true"] path { stroke-dashoffset: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes hub-message-arrival {
+    from { opacity: .16; transform: scale(.94); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .hub-typing i { animation: hub-type 1.15s ease-in-out infinite; }
+  .hub-typing i:nth-child(2) { animation-delay: .13s; }
+  .hub-typing i:nth-child(3) { animation-delay: .26s; }
+  .hub-check circle { transition: fill-opacity .2s, r .24s; }
+  .hub-check[data-checked="true"] circle { r: 10px; }
+  .hub-check path { transition: stroke-dashoffset .32s ease-out; }
+  .hub-task-success .hub-check { animation: hub-stamp .48s cubic-bezier(.2,.8,.25,1); }
+  .hub-task-success .hub-check path { animation: hub-draw .44s ease-out; }
+}
+@keyframes hub-type {
+  0%, 60%, 100% { transform: none; opacity: .48; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+@keyframes hub-stamp {
+  from { transform: scale(.64); opacity: 0; }
+  65% { transform: scale(1.13); opacity: 1; }
+  to { transform: scale(1); }
+}
+@keyframes hub-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
