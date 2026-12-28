@@ -269,8 +269,9 @@ export default function Help() {
             variant="outlined"
             sx={getOfficePanelSx(ui, {
               borderRadius: '20px',
-              px: { xs: 2, sm: 3 },
-              py: { xs: 3, sm: 4 },
+              px: { xs: 1.25, sm: 3 },
+              py: { xs: 1.25, sm: 4 },
+              '@media (max-height: 500px) and (pointer: coarse)': { py: 1 },
               boxShadow: 'none',
               textAlign: 'center',
               position: 'relative',
@@ -287,8 +288,13 @@ export default function Help() {
               },
             })}
           >
-            <Stack spacing={1.1} alignItems="center">
+            <Stack spacing={1.1} alignItems="center" sx={{
+              '@media (max-width: 599.95px), (max-height: 500px) and (pointer: coarse)': {
+                '& .help-intro': { display: 'none' },
+              },
+            }}>
               <Box
+                className="help-intro"
                 sx={{
                   width: 52,
                   height: 52,
@@ -302,16 +308,16 @@ export default function Help() {
               >
                 <HelpOutlineRoundedIcon sx={{ fontSize: 28 }} />
               </Box>
-              <Typography variant="h5" fontWeight={800}>Чем помочь?</Typography>
+              <Typography className="help-intro" variant="h5" fontWeight={800}>Чем помочь?</Typography>
               <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 520 }}>
-                Пошаговые инструкции по работе в HUB и файлы базы знаний — показаны только разделы, доступные вам.
-                Обзор возможностей со скриншотами — на странице{' '}
+                <span className="help-intro">Пошаговые инструкции по работе в HUB и файлы базы знаний — показаны только разделы, доступные вам. </span>
+                Обзор возможностей <span className="help-intro">со скриншотами — на странице </span>
                 <Link component={RouterLink} to="/settings/about" underline="always">«О HUB»</Link>.
               </Typography>
               <TextField
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Поиск: пароль, заявление, почта, инструкция…"
+                placeholder={isMobile ? 'Поиск по справке' : 'Поиск: пароль, заявление, почта, инструкция…'}
                 fullWidth
                 size="small"
                 inputProps={{ 'aria-label': 'Поиск по справке и базе знаний' }}
@@ -342,7 +348,7 @@ export default function Help() {
                   },
                 }}
               />
-              <Typography variant="caption" color="text.secondary">
+              <Typography className="help-intro" variant="caption" color="text.secondary">
                 Обновлено: {HELP_UPDATED_AT}
               </Typography>
             </Stack>

@@ -56,7 +56,7 @@ function TasksPageContent() {
               list.setNotice('');
             }}
             anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-            sx={{ mt: { xs: 1, md: 2 } }}
+            sx={{ mt: { xs: 'calc(8px + env(safe-area-inset-top, 0px))', md: 2 } }}
           >
             <Alert
               data-testid="tasks-create-notice"

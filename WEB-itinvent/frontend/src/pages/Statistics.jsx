@@ -27,10 +27,6 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import DownloadIcon from '@mui/icons-material/Download';
-import CleaningServicesIcon from '@mui/icons-material/CleaningServices';
-import PrintIcon from '@mui/icons-material/Print';
-import BatteryChargingFullIcon from '@mui/icons-material/BatteryChargingFull';
-import MemoryIcon from '@mui/icons-material/Memory';
 import MainLayout from '../components/layout/MainLayout';
 import MobileShellPageHeader from '../components/layout/MobileShellPageHeader';
 import PageShell from '../components/layout/PageShell';
@@ -503,13 +499,17 @@ function Statistics() {
           sx={{ mb: 2 }}
         >
           <Box>
-            <Typography variant="h4" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              {tab === 'pc' && <CleaningServicesIcon fontSize="large" />}
-              {tab === 'mfu' && <PrintIcon fontSize="large" />}
-              {tab === 'battery' && <BatteryChargingFullIcon fontSize="large" />}
-              {tab === 'pc_components' && <MemoryIcon fontSize="large" />}
-              {titleText}
-            </Typography>
+            <Select
+              native fullWidth size="small"
+              inputProps={{ 'aria-label': 'Раздел статистики' }}
+              value={tab}
+              onChange={(event) => setTab(event.target.value)}
+            >
+              <option value="pc">Чистка ПК</option>
+              {canViewMfu && <option value="mfu">Обслуживание МФУ</option>}
+              <option value="battery">Замена батарей ИБП</option>
+              <option value="pc_components">Комплектующие ПК</option>
+            </Select>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               Период: {currentStats.start_date || '-'} - {currentStats.end_date || '-'}
             </Typography>
@@ -551,7 +551,6 @@ function Statistics() {
         </Stack>
         ) : null}
 
-        {isMobile ? renderTabs({ mb: 2 }) : null}
 
         {loading && <LinearProgress sx={{ mb: 2 }} />}
 

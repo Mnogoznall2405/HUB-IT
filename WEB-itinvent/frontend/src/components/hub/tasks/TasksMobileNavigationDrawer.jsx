@@ -120,7 +120,7 @@ export default function TasksMobileNavigationDrawer({
           <Stack spacing={1}>
             <Box sx={{ ...getOfficeSubtlePanelSx(ui, { p: 0.8, borderRadius: '13px' }) }}>
               <Typography sx={{ fontWeight: 800, mb: 0.65 }}>Дополнительные режимы</Typography>
-              <Stack direction="row" spacing={0.65} sx={{ overflowX: 'auto', pb: 0.1 }}>
+              <Stack direction="row" spacing={0.65} useFlexGap flexWrap="wrap">
                 {mobileMoreModeOptions.map((option) => {
                   const IconComponent = option.icon;
                   const selected = pageMode === option.value;
@@ -189,7 +189,7 @@ export default function TasksMobileNavigationDrawer({
                   </Tabs>
                 </Box>
 
-                <Stack direction="row" spacing={0.6} sx={{ overflowX: 'auto', pb: 0.1 }}>
+                <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap">
                   {boardSummaryItems.map((item) => (
                     <Chip
                       key={item.key}
@@ -207,7 +207,7 @@ export default function TasksMobileNavigationDrawer({
 
                 <Box sx={{ ...getOfficeSubtlePanelSx(ui, { p: 0.75, borderRadius: '13px' }) }}>
                   <Typography sx={{ fontWeight: 800, mb: 0.65 }}>{mobileTasksCopy.status}</Typography>
-                  <Stack direction="row" spacing={0.6} sx={{ overflowX: 'auto', pb: 0.2 }}>
+                  <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap">
                     {mobileStatusOptions.map((option) => (
                       <Chip
                         key={option.value || 'all'}
@@ -231,7 +231,7 @@ export default function TasksMobileNavigationDrawer({
 
                 <Box sx={{ ...getOfficeSubtlePanelSx(ui, { p: 0.75, borderRadius: '13px' }) }}>
                   <Typography sx={{ fontWeight: 800, mb: 0.65 }}>{mobileTasksCopy.focus}</Typography>
-                  <Stack direction="row" spacing={0.6} sx={{ overflowX: 'auto' }}>
+                  <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap">
                     {focusOptions.map((option) => (
                       <Chip
                         key={option.value}
@@ -291,7 +291,7 @@ export default function TasksMobileNavigationDrawer({
                     {analyticsFocusMeta?.description}
                   </Typography>
                   {analyticsFocusMeta?.chips?.length ? (
-                    <Stack direction="row" spacing={0.5} sx={{ mt: 0.75, overflowX: 'auto' }}>
+                    <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap" sx={{ mt: 0.75 }}>
                       {analyticsFocusMeta.chips.map((chip) => (
                         <Chip
                           key={chip.key}

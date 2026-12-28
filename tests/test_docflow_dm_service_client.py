@@ -18,6 +18,7 @@ from backend.services.docflow_1c_client import (  # noqa: E402
     Docflow1CUnavailableError,
 )
 from backend.services.docflow_dm_service_client import (  # noqa: E402
+    Docflow1CAccessDeniedError,
     DocflowDMServiceClient,
     SOAP_ACTION,
 )
@@ -328,6 +329,48 @@ async def test_dmservice_maps_http_auth_failure_without_exposing_secret():
     finally:
         await client.aclose()
     assert "never-log-this" not in str(raised.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "fault", "expected"), [
+    (403, "", Docflow1CAccessDeniedError),
+    (500, "Неверный параметр запроса", Docflow1CUnavailableError),
+    (500, "Сервер аутентификации недоступен", Docflow1CUnavailableError),
+    (500, "Неверное имя пользователя или пароль", Docflow1CAuthenticationError),
+    (500, "Имя пользователя или пароль указаны неверно", Docflow1CAuthenticationError),
+    (500, "Пароль неверен", Docflow1CAuthenticationError),
+    (500, "Invalid password", Docflow1CAuthenticationError),
+    (500, "Доступ запрещён", Docflow1CAccessDeniedError),
+])
+async def test_dmservice_distinguishes_denial_from_service_fault(status, fault, expected):
+    client = DocflowDMServiceClient(
+        service_url="https://docflow.example/ws/DMService",
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, content=_soap_fault(fault))),
+    )
+    try:
+        with pytest.raises(expected):
+            await client.get_version(login="user", password="test")
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_dmservice_rejected_connection_stops_after_first_request():
+    calls = []
+
+    def reject(request):
+        calls.append(request.method)
+        return httpx.Response(401)
+
+    client = DocflowDMServiceClient(
+        service_url="https://docflow.example/ws/DMService", transport=httpx.MockTransport(reject)
+    )
+    try:
+        with pytest.raises(Docflow1CAuthenticationError):
+            await client.test_connection(login="user", password="test")
+    finally:
+        await client.aclose()
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

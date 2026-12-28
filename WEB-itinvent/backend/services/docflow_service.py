@@ -12,11 +12,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.appdb.db import app_session, ensure_app_schema_initialized
@@ -42,7 +42,7 @@ from backend.services.docflow_1c_client import (
     Docflow1CUnavailableError,
     docflow_export_root,
 )
-from backend.services.docflow_dm_service_client import DocflowDMServiceClient
+from backend.services.docflow_dm_service_client import Docflow1CAccessDeniedError, DocflowDMServiceClient
 from backend.services.secret_crypto_service import (
     SecretCryptoError,
     decrypt_docflow_secret,
@@ -70,6 +70,11 @@ class DocflowCredentialsRequired(DocflowServiceError):
 
 class DocflowCredentialsInvalid(DocflowServiceError):
     code = "DOCFLOW_AUTH_INVALID"
+    status_code = 409
+
+
+class DocflowAccessDenied(DocflowServiceError):
+    code = "DOCFLOW_ACCESS_DENIED"
     status_code = 409
 
 
@@ -263,6 +268,7 @@ class Docflow1CAdapter:
         mapping = {
             DocflowCredentialsRequired.code: DocflowCredentialsRequired,
             DocflowCredentialsInvalid.code: DocflowCredentialsInvalid,
+            DocflowAccessDenied.code: DocflowAccessDenied,
             DocflowUnavailable.code: DocflowUnavailable,
             DocflowMappingRequired.code: DocflowMappingRequired,
             DocflowConfigurationError.code: DocflowConfigurationError,
@@ -384,6 +390,8 @@ class Docflow1CAdapter:
             return DocflowDigitalSignatureRequired(
                 "Для этого задания требуется электронная подпись. Выполните действие в 1С"
             )
+        if isinstance(exc, Docflow1CAccessDeniedError):
+            return DocflowAccessDenied("1С запретила доступ к запрошенным данным")
         if isinstance(exc, Docflow1CAuthenticationError):
             return DocflowCredentialsInvalid("Логин или пароль 1С не принят")
         if isinstance(exc, Docflow1CMappingError):
@@ -677,6 +685,12 @@ class Docflow1CAdapter:
         }
 
 
+_POLL_COOLDOWN = timedelta(minutes=5)
+_AUTH_BURST_WINDOW = timedelta(seconds=2)
+_AUTH_RECHECK = "DOCFLOW_AUTH_RECHECK"
+_AUTH_REJECTED = "DOCFLOW_AUTH_REJECTED"
+
+
 class DocflowCredentialStore:
     def _ready(self) -> None:
         ensure_app_schema_initialized()
@@ -686,18 +700,71 @@ class DocflowCredentialStore:
         with app_session() as session:
             return session.get(AppDocflowCredential, int(user_id))
 
+    @staticmethod
+    def _mark_auth_bursts(session, now: datetime) -> None:
+        # One row per user. Include incidents predating the worker restart, but
+        # never re-enrol old, unverified or already rechecked credentials.
+        c = AppDocflowCredential
+        candidates = session.execute(
+            select(c.user_id, c.updated_at).where(
+                c.status == "invalid", c.last_error_code == DocflowCredentialsInvalid.code,
+                c.last_verified_at.is_not(None), c.updated_at >= now - timedelta(days=2),
+            ).order_by(c.updated_at)
+        ).all()
+        affected = set()
+        for i in range(2, len(candidates)):
+            if candidates[i].updated_at - candidates[i - 2].updated_at <= _AUTH_BURST_WINDOW:
+                affected.update(candidates[i - 2:i + 1])
+        if affected:
+            session.execute(
+                update(c).where(
+                    c.status == "invalid", c.last_error_code == DocflowCredentialsInvalid.code,
+                    tuple_(c.user_id, c.updated_at).in_(affected),
+                ).values(status="unavailable", last_error_code=_AUTH_RECHECK)
+                .execution_options(synchronize_session=False)
+            )
+
     def list_warmup_user_ids(self, *, limit: int = 200) -> list[int]:
         self._ready()
+        now = _utcnow()
+        c = AppDocflowCredential
         with app_session() as session:
+            self._mark_auth_bursts(session, now)
             return [
                 int(value)
                 for value in session.execute(
-                    select(AppDocflowCredential.user_id)
-                    .where(AppDocflowCredential.status.in_(("valid", "configured")))
-                    .order_by(AppDocflowCredential.updated_at.desc())
+                    select(c.user_id)
+                    .where(or_(
+                        c.status.in_(("valid", "configured")),
+                        (c.status == "unavailable") & (c.updated_at <= now - _POLL_COOLDOWN),
+                    ))
+                    .order_by((c.status == "unavailable").desc(), c.updated_at.desc())
                     .limit(max(1, min(int(limit), 500)))
                 ).scalars()
             ]
+
+    def for_poll(self, user_id: int) -> AppDocflowCredential:
+        row = self.get(user_id)
+        if row is None:
+            raise DocflowCredentialsRequired("Сначала подключите свою учётную запись 1С")
+        if row.status in ("valid", "configured"):
+            return row
+        if row.status != "unavailable":
+            raise DocflowCredentialsInvalid("Проверьте данные подключения 1С")
+        # Gateway, notification worker and home summary can race. Reserve
+        # only this read, without holding the transaction across the 1C call.
+        c = AppDocflowCredential
+        now = _utcnow()
+        with app_session() as session:
+            claimed = session.execute(
+                update(c).where(
+                    c.user_id == user_id, c.credential_version == row.credential_version,
+                    c.status == "unavailable", c.updated_at <= now - _POLL_COOLDOWN,
+                ).values(updated_at=now).execution_options(synchronize_session=False)
+            )
+            if not claimed.rowcount:
+                raise DocflowUnavailable("Ожидается повторная проверка 1С")
+            return session.get(c, user_id)
 
     def upsert_valid(self, *, user_id: int, login: str, password_enc: str, verified_at: datetime) -> AppDocflowCredential:
         self._ready()
@@ -730,19 +797,24 @@ class DocflowCredentialStore:
             session.flush()
             return row
 
-    def set_status(self, *, user_id: int, status: str, error_code: str | None) -> None:
+    def set_status(self, *, user_id: int, status: str, error_code: str | None, expected: AppDocflowCredential) -> None:
         self._ready()
-        normalized_status = str(status or "configured").strip().lower()
-        normalized_error = str(error_code or "").strip()[:64] or None
+        if expected.last_error_code in (_AUTH_RECHECK, _AUTH_REJECTED):
+            if error_code == DocflowCredentialsInvalid.code:
+                error_code = _AUTH_REJECTED
+            elif error_code == DocflowUnavailable.code:
+                error_code = _AUTH_RECHECK
+        if expected.status == status and expected.last_error_code == error_code:
+            return
+        c = AppDocflowCredential
         with app_session() as session:
-            row = session.get(AppDocflowCredential, int(user_id))
-            if row is None:
-                return
-            if row.status == normalized_status and row.last_error_code == normalized_error:
-                return
-            row.status = normalized_status
-            row.last_error_code = normalized_error
-            row.updated_at = _utcnow()
+            session.execute(
+                update(c).where(
+                    c.user_id == int(user_id), c.credential_version == expected.credential_version,
+                    c.updated_at == expected.updated_at, c.status == expected.status,
+                    c.last_error_code == expected.last_error_code,
+                ).values(status=status, last_error_code=error_code, updated_at=_utcnow())
+            )
 
     def delete(self, user_id: int) -> bool:
         self._ready()
@@ -924,6 +996,7 @@ class DocflowService:
                 user_id=int(user_id),
                 operation="tasks",
                 payload={"scope": "inbox", "search": "", "limit": 1},
+                background=True,
             )
         except DocflowServiceError:
             return False
@@ -1250,7 +1323,10 @@ class DocflowService:
             "configured": True,
             "login": str(row.login or "").strip() or None,
             "status": status,
-            "last_error_code": str(row.last_error_code or "").strip() or None,
+            "last_error_code": {
+                _AUTH_RECHECK: DocflowUnavailable.code,
+                _AUTH_REJECTED: DocflowCredentialsInvalid.code,
+            }.get(row.last_error_code, row.last_error_code),
             "last_verified_at": row.last_verified_at,
             "updated_at": row.updated_at,
         }
@@ -1352,10 +1428,8 @@ class DocflowService:
             correlation_id=_correlation_id(correlation_id),
         )
 
-    async def _load_plain_credentials(self, user_id: int) -> tuple[str, str]:
-        row = await asyncio.to_thread(self._store.get, int(user_id))
-        if row is None:
-            raise DocflowCredentialsRequired("Сначала подключите свою учётную запись 1С")
+    @staticmethod
+    def _plain_credentials(row: AppDocflowCredential) -> tuple[str, str]:
         try:
             password = decrypt_docflow_secret(row.password_enc)
         except SecretCryptoError:
@@ -1373,10 +1447,12 @@ class DocflowService:
         limit: int,
         correlation_id: str,
         offset: int = 0,
+        background: bool = False,
     ) -> dict[str, Any]:
         result = await self._saved_credentials_call(
             user_id=int(user_id),
             operation="tasks",
+            background=background,
             payload={
                 "scope": scope,
                 "search": search,
@@ -1402,8 +1478,9 @@ class DocflowService:
                 search="",
                 limit=100,
                 correlation_id=correlation_id,
+                background=True,
             )
-        except (DocflowCredentialsInvalid, DocflowUnavailable):
+        except (DocflowCredentialsRequired, DocflowCredentialsInvalid, DocflowAccessDenied, DocflowUnavailable):
             return {
                 "status": "unavailable",
                 "count": None,
@@ -1734,7 +1811,18 @@ class DocflowService:
         user_id: int,
         operation: str,
         payload: dict[str, Any],
+        background: bool = False,
     ) -> dict[str, Any]:
+        read = self._store.for_poll if background else self._store.get
+        row = await asyncio.to_thread(read, int(user_id))
+        if row is None:
+            raise DocflowCredentialsRequired("Сначала подключите свою учётную запись 1С")
+        if operation != "tasks" and row.last_error_code == _AUTH_RECHECK:
+            raise DocflowUnavailable("Ожидается повторная проверка подключения 1С")
+        if operation != "tasks" and row.status == "invalid":
+            if row.last_error_code == DocflowAccessDenied.code:
+                raise DocflowAccessDenied("1С запретила доступ к списку заданий")
+            raise DocflowCredentialsInvalid("Проверьте данные подключения 1С")
         try:
             if bool(getattr(self._adapter, "gateway_enabled", False)):
                 result = await self._adapter.call_saved(
@@ -1744,33 +1832,45 @@ class DocflowService:
                     correlation_id="gateway",
                 )
             else:
-                login, password = await self._load_plain_credentials(user_id)
+                login, password = self._plain_credentials(row)
                 result = await self._adapter.call(
                     operation,
                     {"login": login, "password": password, **payload},
                 )
-        except DocflowCredentialsInvalid as exc:
+        except (DocflowCredentialsInvalid, DocflowAccessDenied) as exc:
+            # A document or action may be restricted for a perfectly valid user.
+            if isinstance(exc, DocflowAccessDenied) and operation != "tasks":
+                raise
             await asyncio.to_thread(
                 self._store.set_status,
                 user_id=int(user_id),
+                expected=row,
                 status="invalid",
                 error_code=exc.code,
             )
             raise
         except DocflowUnavailable as exc:
+            if row.status == "invalid":
+                # A failed manual refresh cannot unlock background credential retries.
+                raise
             await asyncio.to_thread(
                 self._store.set_status,
                 user_id=int(user_id),
+                expected=row,
                 status="unavailable",
                 error_code=exc.code,
             )
             raise
-        await asyncio.to_thread(
-            self._store.set_status,
-            user_id=int(user_id),
-            status="valid",
-            error_code=None,
-        )
+        # A detail read can be served entirely from the DMService XML cache.
+        # Only a live list request can restore the connection after an error.
+        if operation == "tasks" and row.status != "valid":
+            await asyncio.to_thread(
+                self._store.set_status,
+                user_id=int(user_id),
+                expected=row,
+                status="valid",
+                error_code=None,
+            )
         return dict(result)
 
     async def get_task_detail(

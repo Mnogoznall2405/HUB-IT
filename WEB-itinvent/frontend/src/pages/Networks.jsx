@@ -55,6 +55,7 @@ import SearchIcon from '@mui/icons-material/Search';
 import LockIcon from '@mui/icons-material/Lock';
 import LockOpenIcon from '@mui/icons-material/LockOpen';
 import MainLayout from '../components/layout/MainLayout';
+import usePhoneLayout from '../hooks/usePhoneLayout';
 import MobileShellPageHeader from '../components/layout/MobileShellPageHeader';
 import PageTopBar from '../components/layout/PageTopBar';
 import PageShell from '../components/layout/PageShell';
@@ -133,7 +134,7 @@ function Networks() {
   const branchIdNum = Number(branchId || 0) || null;
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
-  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+  const isMobile = usePhoneLayout(theme.breakpoints.down('md'));
   // Intermediate desktop widths: the sidebar drops below the canvas, so
   // the map selector moves above the canvas instead of duplicating there.
   const isMidWidth = useMediaQuery(theme.breakpoints.between('md', 'lg'));
@@ -3602,12 +3603,12 @@ function Networks() {
                 sx={{
                   mb: 0.75,
                   flexShrink: 0,
-                  minHeight: 40,
-                  '& .MuiTab-root': { minHeight: 40, py: 0.5 },
+                  minHeight: 44,
+                  '& .MuiTab-root': { minWidth: 0, minHeight: 44, px: 0.25, py: 0.5, fontSize: '0.8rem', textTransform: 'none' },
                 }}
-                variant="scrollable"
+                variant="fullWidth"
               >
-                <Tab value="equipment" label="Оборудование" />
+                <Tab value="equipment" aria-label="Техника — оборудование" label="Техника" />
                 <Tab value="sockets" label="Розетки" />
                 <Tab value="maps" label="Карта" />
                 <Tab value="history" label="История" />

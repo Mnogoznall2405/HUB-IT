@@ -154,7 +154,10 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
     return () => window.removeEventListener(DESKTOP_WORKSPACE_CHROME_COMMAND_EVENT, onCommand);
   }, [nativeChrome, activate, requestClose]);
 
-  return <Box component="main" aria-label="Открытые документы" sx={{ display: 'flex', flexDirection: 'column', height: '100dvh', minWidth: 0, bgcolor: 'background.paper' }}>
+  return <Box component="main" aria-label="Открытые документы" sx={{
+    display: 'flex', flexDirection: 'column', height: '100dvh', minWidth: 0, bgcolor: 'background.paper',
+    boxSizing: 'border-box', pt: 'env(safe-area-inset-top, 0px)', pb: 'env(safe-area-inset-bottom, 0px)',
+  }}>
     {nativeChrome ? null : <Stack direction="row" alignItems="center" sx={{ flexShrink: 0, minWidth: 0, borderBottom: 1, borderColor: 'divider' }}>
       <Tabs value={workspace.activeId || false} onChange={(_, id) => activate(id)} aria-label="Документы"
         variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile selectionFollowsFocus

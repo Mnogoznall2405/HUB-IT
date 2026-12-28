@@ -1417,7 +1417,10 @@ function KnowledgeBase() {
                 onChange={(_, value) => setTab(value)}
                 variant="scrollable"
                 scrollButtons="auto"
-                sx={{ minHeight: 36, minWidth: 0, flex: '0 1 auto', maxWidth: '100%', '& .MuiTab-root': { minHeight: 36, py: 0 } }}
+                sx={{
+                  minHeight: 36, minWidth: 0, flex: '0 1 auto', maxWidth: '100%',
+                  '& .MuiTab-root': { minHeight: { xs: 44, sm: 36 }, py: 0, px: { xs: 1, sm: 2 }, minWidth: { xs: 0, sm: 90 } },
+                }}
               >
                 {KB_TABS.map((item) => (
                   <Tab key={item.value} value={item.value} label={item.label} />

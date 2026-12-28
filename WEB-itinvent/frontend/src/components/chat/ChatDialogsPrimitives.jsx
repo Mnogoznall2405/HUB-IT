@@ -364,7 +364,7 @@ function GroupUserCheckboxRow({ item, ui, checked = false, disabled = false, onT
 }
 
 // Д2-9: чип выбранного участника внутри поискового поля (аватар + имя + ×).
-function SelectedMemberChip({ item, ui, onRemove }) {
+function SelectedMemberChip({ item, ui, onRemove, compactMobile = false }) {
   const accentColor = ui.accentText || '#3390ec';
   const primaryText = ui.textStrong || ui.bubbleOtherText || '#17212b';
   const shortName = String(item?.full_name || item?.username || 'Участник').trim().split(/\s+/)[0];
@@ -376,8 +376,13 @@ function SelectedMemberChip({ item, ui, onRemove }) {
         display: 'inline-flex',
         alignItems: 'center',
         gap: 0.5,
-        maxWidth: 160,
-        height: 28,
+        maxWidth: compactMobile ? 'none' : 160,
+        height: compactMobile ? 44 : 28,
+        ...(compactMobile && {
+          flexBasis: 'calc((100% - 6px) / 2)',
+          minWidth: 0,
+          scrollSnapAlign: 'start',
+        }),
         pl: 0.25,
         pr: 0.5,
         borderRadius: 999,
@@ -386,7 +391,7 @@ function SelectedMemberChip({ item, ui, onRemove }) {
         flexShrink: 0,
       }}
     >
-      <PresenceAvatar item={item} online={false} size={22} colorSeed={item?.id} />
+      <PresenceAvatar item={item} online={false} size={compactMobile ? 28 : 22} colorSeed={item?.id} />
       <Box
         component="span"
         sx={{
@@ -403,7 +408,7 @@ function SelectedMemberChip({ item, ui, onRemove }) {
         <Box
           component="button"
           type="button"
-          aria-label={`Убрать ${shortName}`}
+          aria-label={`Убрать ${compactMobile && item?.full_name ? item.full_name : shortName}`}
           onClick={(event) => {
             event.stopPropagation();
             onRemove(item);
@@ -412,8 +417,10 @@ function SelectedMemberChip({ item, ui, onRemove }) {
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 18,
-            height: 18,
+            width: compactMobile ? 44 : 18,
+            height: compactMobile ? 44 : 18,
+            ml: compactMobile ? 'auto' : 0,
+            flexShrink: 0,
             border: 'none',
             borderRadius: '50%',
             bgcolor: 'transparent',
@@ -442,7 +449,10 @@ function ComposeFlowHeader({ ui, title, subtitle = '', onBack, backLabel = 'На
         alignItems: 'center',
         gap: 0.5,
         px: compactMobile ? 1.25 : 1,
-        py: compactMobile ? 0.75 : 0.75,
+        // On phones .chat-safe-top owns the top padding, including the iOS status bar.
+        pt: compactMobile ? undefined : 0.75,
+        pb: 0.75,
+        flexShrink: 0,
         borderBottom: `1px solid ${ui.borderSoft || alpha(primaryText, 0.12)}`,
         bgcolor: ui.sidebarHeaderBg || 'transparent',
       }}

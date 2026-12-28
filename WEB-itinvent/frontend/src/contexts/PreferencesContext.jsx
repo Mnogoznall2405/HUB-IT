@@ -728,7 +728,14 @@ export function PreferencesProvider({ children }) {
         },
         MuiDrawer: {
           styleOverrides: {
-            paper: ({ theme }) => ({
+            paper: ({ theme, ownerState }) => ({
+              ...(ownerState.variant === 'temporary' && ['left', 'right'].includes(ownerState.anchor) && {
+                boxSizing: 'border-box',
+                paddingLeft: ownerState.anchor === 'left' ? 'env(safe-area-inset-left, 0px)' : 0,
+                paddingRight: ownerState.anchor === 'right' ? 'env(safe-area-inset-right, 0px)' : 0,
+                paddingTop: 'var(--dialog-safe-top, env(safe-area-inset-top, 0px))',
+                paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+              }),
               backgroundImage: 'none',
               backgroundColor: theme.customAdmin.surfaceRaised,
               borderColor: theme.customAdmin.borderSoft,
@@ -746,6 +753,14 @@ export function PreferencesProvider({ children }) {
         },
         MuiDialog: {
           styleOverrides: {
+            // Some full-screen views reserve the insets in their own toolbars.
+            paperFullScreen: {
+              boxSizing: 'border-box',
+              paddingLeft: 'env(safe-area-inset-left, 0px)',
+              paddingRight: 'env(safe-area-inset-right, 0px)',
+              paddingTop: 'var(--dialog-safe-top, env(safe-area-inset-top, 0px))',
+              paddingBottom: 'var(--dialog-safe-bottom, env(safe-area-inset-bottom, 0px))',
+            },
             paper: ({ theme }) => ({
               backgroundImage: 'none',
               backgroundColor: theme.customAdmin.surfaceRaised,

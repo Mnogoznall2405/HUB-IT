@@ -27,7 +27,7 @@ import { AssistantButton as Button, AssistantPanel } from '../components/aiAgent
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession, getStoredUserKey } from '../lib/browserAccountSession';
 import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
 import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
-import { canUseWebAssistant } from '../lib/assistantAccess';
+import { canUseWebAssistant, isOpenCodePwa } from '../lib/assistantAccess';
 import { createSharedOpenCodeChannel } from '../lib/sharedOpenCodeChannel';
 import { DESKTOP_CAPABILITIES_CHANGED_EVENT, DESKTOP_SHARED_ASSISTANT_CAPABILITY, DESKTOP_WORKSPACE_CHROME_CAPABILITY, isDesktopCapabilityAvailable } from '../lib/desktopBridge';
 
@@ -1383,7 +1383,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               <iframe
                 key={frameSession.instance}
                 ref={iframeRef}
-                title="HUB Assistant"
+                title={isOpenCodePwa() ? 'OpenCode' : 'HUB Assistant'}
                 src={frameSrc}
                 sandbox={shared ? 'allow-scripts' : (hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts')}
                 referrerPolicy="no-referrer"
@@ -1933,11 +1933,11 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
   const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
   const params = new URLSearchParams(search);
   const hasReplyLink = !mobileEmbedded && (params.has('replyConversation') || params.has('replyMessage'));
-  const openCodeOnly = mobileEmbedded || (params.get('mode') === 'opencode' && !hasReplyLink);
+  const openCodeOnly = mobileEmbedded || isOpenCodePwa() || (params.get('mode') === 'opencode' && !hasReplyLink);
   // ?mode=local stays the explicit native-only compatibility path, never a chooser.
-  const explicitLocal = !mobileEmbedded && params.get('mode') === 'local' && !hasReplyLink;
-  // ?mode=shared, corporate cards and reply deep links keep the corporate web thread.
-  const corporateLink = !mobileEmbedded && (params.get('mode') === 'shared' || hasReplyLink);
+  const explicitLocal = !openCodeOnly && params.get('mode') === 'local' && !hasReplyLink;
+  // Legacy reply links cannot switch an OpenCode-only client to the former chat.
+  const corporateLink = !openCodeOnly && (params.get('mode') === 'shared' || hasReplyLink);
   const archiveHistory = !retainedNative && !mobileEmbedded && desktop && !workspaceWindow && hasPermission('chat.write');
   const fallbackSurface = openCodeOnly ? (
     <AiAgentMessage

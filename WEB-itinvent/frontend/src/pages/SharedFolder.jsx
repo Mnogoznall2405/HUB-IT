@@ -142,6 +142,9 @@ export default function SharedFolder() {
       data-testid="shared-folder-page"
       sx={{
         minHeight: '100dvh',
+        boxSizing: 'border-box',
+        pt: 'env(safe-area-inset-top, 0px)',
+        pb: 'env(safe-area-inset-bottom, 0px)',
         display: 'flex',
         flexDirection: 'column',
         color: TEXT,
@@ -188,9 +191,12 @@ export default function SharedFolder() {
         {!loading && loadError ? (
           <Alert
             severity="warning"
-            sx={{ maxWidth: 520, mx: 'auto' }}
+            sx={{
+              maxWidth: 520, mx: 'auto', bgcolor: '#fff7ed', color: '#78350f',
+              '& .MuiAlert-icon': { color: '#92400e' },
+            }}
             action={(
-              <Button size="small" onClick={() => setReloadTick((tick) => tick + 1)}>
+              <Button size="small" sx={{ '&.MuiButton-text': { color: '#075cad' } }} onClick={() => setReloadTick((tick) => tick + 1)}>
                 Повторить
               </Button>
             )}

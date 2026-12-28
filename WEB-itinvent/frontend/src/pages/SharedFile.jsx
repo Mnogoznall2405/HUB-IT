@@ -655,6 +655,9 @@ export default function SharedFile() {
       data-testid="shared-file-page"
       sx={{
         minHeight: '100dvh',
+        boxSizing: 'border-box',
+        pt: 'env(safe-area-inset-top, 0px)',
+        pb: 'env(safe-area-inset-bottom, 0px)',
         display: 'flex',
         flexDirection: 'column',
         color: TEXT,
@@ -782,7 +785,7 @@ export default function SharedFile() {
             >
               {error}
             </Alert>
-            <Button onClick={() => setRetryEpoch((value) => value + 1)}>Повторить загрузку</Button>
+            <Button sx={{ '&.MuiButton-text': { color: '#075cad' } }} onClick={() => setRetryEpoch((value) => value + 1)}>Повторить загрузку</Button>
           </Paper>
         ) : null}
 

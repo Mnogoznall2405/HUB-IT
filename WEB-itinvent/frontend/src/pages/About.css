@@ -27,6 +27,12 @@
   -webkit-font-smoothing: antialiased;
 }
 
+.about-page:not(.about-page--embedded) {
+  box-sizing: border-box;
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
 .about-page *,
 .about-page *::before,
 .about-page *::after {
@@ -60,7 +66,7 @@
 .about-skip-link {
   position: fixed;
   z-index: 200;
-  top: 12px;
+  top: calc(12px + env(safe-area-inset-top, 0px));
   left: 12px;
   padding: 10px 14px;
   border-radius: 10px;
@@ -77,6 +83,7 @@
 }
 
 .about-header {
+  padding-top: env(safe-area-inset-top, 0px);
   position: sticky;
   z-index: 50;
   top: 0;
@@ -150,6 +157,7 @@
 .about-hero {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 46px;
   padding-block: clamp(64px, 9vw, 118px) 82px;
 }
@@ -169,6 +177,7 @@
 }
 
 .about-hero__copy {
+  min-width: 0;
   width: min(100%, 940px);
   margin-inline: auto;
   text-align: center;
@@ -919,6 +928,7 @@
 }
 
 .about-footer {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
   border-top: 1px solid var(--about-border);
   background: var(--about-bg-deep);
 }
@@ -1217,6 +1227,8 @@
   }
 
   .about-viewer {
+    box-sizing: border-box;
+    padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
     width: 100vw;
     height: 100dvh;
     border: 0;

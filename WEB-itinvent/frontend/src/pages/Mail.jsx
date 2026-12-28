@@ -18,6 +18,7 @@ import {
 import { Suspense, lazy } from 'react';
 import { alpha, useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
+import usePhoneLayout from '../hooks/usePhoneLayout';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import MailOutlineIcon from '@mui/icons-material/MailOutline';
@@ -232,11 +233,15 @@ function MailWorkspace() {
   const theme = useTheme();
   const ui = useMemo(() => buildMailUiTokens(theme), [theme]);
   const mailRenderColorScheme = ui.isDark ? 'dark' : 'light';
-  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
+  const mobileViewport = usePhoneLayout(theme.breakpoints.down('sm'));
   const isNarrowMailDesktop = useMediaQuery(theme.breakpoints.down(1100));
   const isSplitMailDesktop = useMediaQuery(theme.breakpoints.down(900));
   const navigate = useNavigate();
   const location = useLocation();
+  const dedicatedCompose = location.pathname === '/mail/compose';
+  // A rotation must not remount an open draft in a different compose host.
+  const [openedOnMobile] = useState(mobileViewport);
+  const isMobile = dedicatedCompose ? openedOnMobile : mobileViewport;
   const { hasPermission, user } = useAuth();
   const { notifySuccess, notifyInfo, notifyWarning } = useNotification();
   const {
@@ -1127,7 +1132,7 @@ function MailWorkspace() {
     openComposeFromDraftMessage,
     openComposeFromDraft,
     openComposeToPerson,
-    closeComposeSession,
+    closeComposeSession: clearComposeSession,
   } = useMailComposeSessionController({
     composeDraftKey,
     resolveComposeMailboxId,
@@ -1135,10 +1140,15 @@ function MailWorkspace() {
     locationSearch: location.search,
     navigate,
   });
+  const closeComposeSession = useCallback(() => {
+    clearComposeSession();
+    if (dedicatedCompose && isMobile) {
+      navigate(buildMailRoute({ mailboxId: activeMailboxId }), { replace: true });
+    }
+  }, [activeMailboxId, clearComposeSession, dedicatedCompose, isMobile, navigate]);
   const [composeExpanded, setComposeExpanded] = useState(false);
   const nativeComposeSaveHandlerRef = useRef(null);
   const dedicatedDraftLoadedRef = useRef('');
-  const dedicatedCompose = location.pathname === '/mail/compose';
   const [desktopComposeAvailable, setDesktopComposeAvailable] = useState(
     () => isDesktopCapabilityAvailable('mail-compose-window'),
   );
@@ -1155,15 +1165,26 @@ function MailWorkspace() {
   }, [composeOpen]);
 
   useEffect(() => {
-    if (!dedicatedCompose) return undefined;
+    if (!dedicatedCompose) {
+      dedicatedDraftLoadedRef.current = '';
+      return undefined;
+    }
     const searchParams = new URLSearchParams(location.search || '');
     const draftId = String(searchParams.get('draft_id') || '').trim();
     const mailboxId = String(searchParams.get('mailbox_id') || '').trim();
-    if (!draftId || dedicatedDraftLoadedRef.current === draftId) return undefined;
-    dedicatedDraftLoadedRef.current = draftId;
+    if (!draftId) {
+      // Only a saved draft can be opened in the dedicated compose window.
+      navigate(buildMailRoute({ mailboxId }), { replace: true });
+      return undefined;
+    }
+    if (!mailAccessReady || dedicatedDraftLoadedRef.current === draftId) return undefined;
     const controller = new AbortController();
     mailAPI.getMessage(draftId, { mailboxId, signal: controller.signal })
-      .then((message) => openComposeFromDraftMessage(message))
+      .then((message) => {
+        if (controller.signal.aborted) return;
+        dedicatedDraftLoadedRef.current = draftId;
+        openComposeFromDraftMessage(message);
+      })
       .catch((requestError) => {
         if (requestError?.name !== 'AbortError') {
           dedicatedDraftLoadedRef.current = '';
@@ -1171,7 +1192,7 @@ function MailWorkspace() {
         }
       });
     return () => controller.abort();
-  }, [dedicatedCompose, getMailErrorDetail, location.search, openComposeFromDraftMessage]);
+  }, [dedicatedCompose, getMailErrorDetail, location.search, mailAccessReady, navigate, openComposeFromDraftMessage]);
 
   useEffect(() => {
     if (!dedicatedCompose) return undefined;
@@ -2264,6 +2285,7 @@ function MailWorkspace() {
         >
           <Box
             className="mail-scroll-hidden"
+            data-testid="mail-message-scroll"
             sx={{
               flex: 1,
               minHeight: 0,
@@ -2334,7 +2356,19 @@ function MailWorkspace() {
       ) : null}
     </Box>
   );
-  if (dedicatedCompose) {
+  const mailCredentialsPanel = (
+    <MailCredentialsGate
+      ui={ui}
+      requiresRelogin={mailRequiresRelogin}
+      canSaveForAllDevices={canSaveMailForAllDevices}
+      reason={mailCredentialsReason}
+      login={mailCredentialsLogin || mailboxInfo?.effective_mailbox_login}
+      email={mailCredentialsEmail || mailboxInfo?.mailbox_email}
+      onEnterPassword={() => openMailCredentialsDialog(mailboxInfo, { reason: canSaveMailForAllDevices ? 'shared' : 'missing' })}
+    />
+  );
+  // The mobile editor lives inside the regular mailbox, which also provides a way out after cancel.
+  if (dedicatedCompose && !isMobile) {
     return (
       <Box
         data-testid="mail-dedicated-compose-route"
@@ -2362,7 +2396,9 @@ function MailWorkspace() {
             {error}
           </Alert>
         ) : null}
-        {composeOpen ? previewContent : dedicatedComposeLoading}
+        {composeOpen ? previewContent : (
+          mailRequiresPassword || mailRequiresRelogin ? mailCredentialsPanel : dedicatedComposeLoading
+        )}
 
         <MailCredentialsDialog
           open={mailCredentialsOpen}
@@ -2597,7 +2633,7 @@ function MailWorkspace() {
       data-testid="mail-mobile-preview-screen"
       {...previewEdgeTouchHandlers}
       sx={{
-        position: 'fixed',
+        position: 'absolute',
         top: 0,
         right: 0,
         bottom: 0,
@@ -2613,7 +2649,7 @@ function MailWorkspace() {
         bgcolor: ui.panelBg,
         touchAction: 'pan-y',
         pt: 'env(safe-area-inset-top, 0px)',
-        pb: 'env(safe-area-inset-bottom, 0px)',
+        // The inline action bar already reserves the bottom inset.
         overscrollBehaviorY: 'contain',
         transform: `translateX(${Math.max(0, Number(mobilePreviewSwipeOffset || 0))}px)`,
         transition: mobilePreviewSwipeTransition
@@ -2644,17 +2680,6 @@ function MailWorkspace() {
       {mobilePreviewScreen}
     </Box>
   ) : desktopMailArea;
-  const mailCredentialsPanel = (
-    <MailCredentialsGate
-      ui={ui}
-      requiresRelogin={mailRequiresRelogin}
-      canSaveForAllDevices={canSaveMailForAllDevices}
-      reason={mailCredentialsReason}
-      login={mailCredentialsLogin || mailboxInfo?.effective_mailbox_login}
-      email={mailCredentialsEmail || mailboxInfo?.mailbox_email}
-      onEnterPassword={() => openMailCredentialsDialog(mailboxInfo, { reason: canSaveMailForAllDevices ? 'shared' : 'missing' })}
-    />
-  );
   const hasHydratedMailScreen = Boolean(
     mailboxInfo
     || (Array.isArray(folderTree) && folderTree.length > 0)
@@ -2736,6 +2761,7 @@ function MailWorkspace() {
           position: 'relative',
           overflow: 'hidden',
           bgcolor: isMobileFullscreenPreview ? ui.panelBg : 'transparent',
+          pt: isMobile && showPageChrome ? 'env(safe-area-inset-top, 0px)' : 0,
           '--mail-shell-bg': ui.shellBg,
           '--mail-panel-bg': ui.panelBg,
           '--mail-panel-solid': ui.panelSolid,
@@ -2781,7 +2807,6 @@ function MailWorkspace() {
             sx: {
               width: { xs: '80vw', sm: 360 },
               maxWidth: { xs: '80vw', sm: 360 },
-              p: 0,
               bgcolor: ui.panelBg,
               backgroundImage: 'none',
               overflow: 'hidden',
@@ -2835,7 +2860,7 @@ function MailWorkspace() {
                 {hasActiveFilters ? <Chip size="small" color="primary" variant="outlined" label="Есть фильтры" /> : null}
               </Stack>
             </Box>
-            <Box sx={{ flex: 1, minHeight: 0, p: 1, pb: 'calc(8px + env(safe-area-inset-bottom, 0px))' }}>
+            <Box sx={{ flex: 1, minHeight: 0, p: 1 }}>
               {renderFolderRail}
             </Box>
           </Box>

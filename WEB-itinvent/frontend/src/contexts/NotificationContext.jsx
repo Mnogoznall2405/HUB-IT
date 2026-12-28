@@ -114,7 +114,10 @@ function extractApiDetail(error) {
 
 function buildToastPayload(severity, message, options = {}) {
   const nowIso = new Date().toISOString();
-  const normalizedMessage = normalizeNotificationText(message).trim() || 'Событие';
+  const text = normalizeNotificationText(message).trim();
+  const normalizedMessage = /^internal server error$/i.test(text)
+    ? 'Ошибка сервера. Повторите попытку позже.'
+    : (text || 'Событие');
   const normalizedTitle = normalizeNotificationText(options.title).trim();
   const source = String(options.source || 'system').trim() || 'system';
   const statusCode = Number(options.statusCode || 0) || undefined;
@@ -504,11 +507,11 @@ export function NotificationProvider({ children }) {
         data-toast-position="bottom-right"
         sx={{
           position: 'fixed',
-          left: { xs: 12, sm: 'auto' },
-          right: { xs: 12, sm: 24 },
+          left: { xs: 'calc(12px + env(safe-area-inset-left, 0px))', sm: 'auto' },
+          right: { xs: 'calc(12px + env(safe-area-inset-right, 0px))', sm: 'max(24px, env(safe-area-inset-right, 0px))' },
           bottom: {
-            xs: 'calc(var(--app-shell-mobile-bottom-nav-height, 0px) + 12px)',
-            sm: 24,
+            xs: 'calc(var(--app-shell-mobile-bottom-nav-height, env(safe-area-inset-bottom, 0px)) + 12px)',
+            sm: 'max(24px, env(safe-area-inset-bottom, 0px))',
           },
           zIndex: (theme) => theme.zIndex.snackbar,
           pointerEvents: 'none',

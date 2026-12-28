@@ -52,7 +52,7 @@ import apiClient, { chatAPI, mailAPI, settingsAPI } from '../../api/client';
 import { databaseAPI } from '../../api/database';
 import { safeLocalGetItem, safeLocalSetItem } from '../../lib/safeStorage';
 import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
-import { canUseWebAssistant } from '../../lib/assistantAccess';
+import { canUseWebAssistant, isOpenCodePwa } from '../../lib/assistantAccess';
 import { buildOfficeUiTokens, getOfficeEmptyStateSx, getOfficePanelSx, getOfficeQuietActionSx } from '../../theme/officeUiTokens';
 import BrandedRouteLoader from './BrandedRouteLoader';
 import DesktopShellSync from './DesktopShellSync';
@@ -339,7 +339,7 @@ export function MainLayoutInner({
   const hasDashboardPermission = hasPermission('dashboard.read');
   const hasTasksPermission = hasPermission('tasks.read');
   const hasChatPermission = hasPermission('chat.read');
-  const webAssistantAllowed = canUseWebAssistant(hasPermission);
+  const webAssistantAllowed = !isOpenCodePwa() && canUseWebAssistant(hasPermission);
   const hasMailPermission = hasPermission('mail.access');
   const hasHubNotificationPermission = hasDashboardPermission || hasTasksPermission || hasChatPermission;
   const isAdmin = String(user?.role || '').trim().toLowerCase() === 'admin';
@@ -2410,6 +2410,8 @@ useEffect(() => {
           minHeight: isFixedHeightRoute ? 0 : '100dvh',
           height: isFixedHeightRoute ? '100dvh' : undefined,
           overflow: isFixedHeightRoute ? 'hidden' : 'visible',
+          pl: 'env(safe-area-inset-left, 0px)',
+          pr: 'env(safe-area-inset-right, 0px)',
           bgcolor: ui.pageBg,
           '--app-shell-header-offset': {
             xs: isStandaloneShell ? '52px' : '56px',
@@ -2428,6 +2430,8 @@ useEffect(() => {
         sx={{
           position: 'fixed',
           top: 'var(--app-shell-safe-top-offset)',
+          pl: 'env(safe-area-inset-left, 0px)',
+          pr: 'env(safe-area-inset-right, 0px)',
           // Same offset as the AppBar: on sm+ the permanent Drawer sits above
           // this layer and would otherwise cover the banner's start.
           left: { xs: 0, sm: bareShell ? 0 : (effectiveSidebarCollapsed ? `${DRAWER_RAIL_WIDTH}px` : DRAWER_WIDTH_CSS_VAR) },
@@ -2444,6 +2448,7 @@ useEffect(() => {
       >
         {showNotificationPermissionBanner ? (
           <Alert
+            icon={isPhone ? false : undefined}
             severity="info"
             variant="filled"
             action={(
@@ -2469,9 +2474,14 @@ useEffect(() => {
             sx={{
               borderRadius: 0,
               alignItems: 'center',
+              ...(isPhone && {
+                px: 1, py: 0.25, flexShrink: 0,
+                '& .MuiAlert-action': { p: 0, ml: 'auto', mr: 0 },
+                '& .MuiAlert-message': { py: 0.5, pr: 0.5 },
+              }),
             }}
           >
-            Разрешите уведомления браузера, чтобы получать новые задачи, сообщения и почту.
+            {isPhone ? 'Уведомления' : 'Разрешите уведомления браузера, чтобы получать новые задачи, сообщения и почту.'}
           </Alert>
         ) : null}
 
@@ -2599,6 +2609,8 @@ useEffect(() => {
               borderColor: ui.borderSoft,
               backdropFilter: 'blur(18px)',
               pt: isWindowControlsOverlay ? 'env(titlebar-area-height, 0px)' : 0,
+              pl: 'env(safe-area-inset-left, 0px)',
+              pr: 'env(safe-area-inset-right, 0px)',
               width: { sm: effectiveSidebarCollapsed ? `calc(100% - ${DRAWER_RAIL_WIDTH}px)` : `calc(100% - ${DRAWER_WIDTH_CSS_VAR})` },
               ml: { sm: effectiveSidebarCollapsed ? `${DRAWER_RAIL_WIDTH}px` : DRAWER_WIDTH_CSS_VAR },
               transition: (theme) => theme.transitions.create(['width', 'margin'], {
@@ -2917,6 +2929,8 @@ useEffect(() => {
                 '--dialog-safe-top': '0px',
                 boxSizing: 'border-box',
                 width: effectiveSidebarCollapsed ? DRAWER_RAIL_WIDTH : DRAWER_WIDTH_CSS_VAR,
+                left: 'env(safe-area-inset-left, 0px)',
+                pb: 'env(safe-area-inset-bottom, 0px)',
                 overflowX: 'hidden',
                 bgcolor: ui.navBg,
                 borderRightColor: ui.borderSoft,
@@ -2980,7 +2994,8 @@ useEffect(() => {
             xs: (isChatRoute || isEdgeToEdgeContent) ? 0 : 2,
             sm: (isChatRoute || isEdgeToEdgeContent) ? 0 : 'var(--app-density-page-padding)',
           },
-          pb: bare ? 0 : {
+          // The mobile chat list uses its own header but still shares the fixed bottom bar.
+          pb: isDesktopChatRoute ? 'env(safe-area-inset-bottom, 0px)' : bare && !isMobileChatRoute ? 0 : {
             xs: hasMobileBottomNavigation
               ? (mobileBottomNavHidden ? 0 : 'var(--app-shell-mobile-bottom-nav-height)')
               : ((isChatRoute || isEdgeToEdgeContent) ? 0 : 2),
@@ -3034,8 +3049,8 @@ useEffect(() => {
           data-mobile-bottom-nav-hidden={mobileBottomNavHidden ? 'true' : 'false'}
           sx={{
             position: 'fixed',
-            left: 0,
-            right: 0,
+            left: 'env(safe-area-inset-left, 0px)',
+            right: 'env(safe-area-inset-right, 0px)',
             bottom: 0,
             zIndex: theme.zIndex.appBar + 2,
             bgcolor: alpha(ui.navBg, theme.palette.mode === 'dark' ? 0.82 : 0.86),

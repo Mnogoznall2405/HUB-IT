@@ -502,7 +502,9 @@ function Mfu() {
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       const detail = err?.response?.data?.detail;
-      setError(typeof detail === 'string' ? detail : (err?.message || 'Ошибка загрузки страницы МФУ'));
+      setError(err?.response?.status >= 500
+        ? 'Не удалось загрузить список МФУ. Повторите попытку позже.'
+        : (typeof detail === 'string' ? detail : (err?.message || 'Ошибка загрузки страницы МФУ')));
     } finally {
       if (requestId === requestIdRef.current) {
         if (withLoader) setLoading(false);

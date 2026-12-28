@@ -28,12 +28,12 @@ const APP_SHELL_URLS = [
 function extractBuildAssetUrls(html) {
   const text = String(html || '');
   const urls = new Set();
-  const assetPattern = /\b(?:src|href)=["']([^"']+\/assets\/[^"']+\.(?:js|css))["']/gi;
+  const assetPattern = /\b(?:src|href)=["']([^"']*\/assets\/[^"']+\.(?:js|css)(?:\?[^"']*)?)["']/gi;
   let match = assetPattern.exec(text);
   while (match) {
     try {
       const url = new URL(match[1], self.location.origin);
-      if (isSameOrigin(url)) {
+      if (isSameOrigin(url) && url.pathname.startsWith('/assets/')) {
         urls.add(`${url.pathname}${url.search}`);
       }
     } catch {
@@ -486,6 +486,7 @@ function buildOfflineShellResponse() {
         font: 16px/1.5 "Segoe UI", Arial, sans-serif;
       }
       .card {
+        box-sizing: border-box;
         width: min(92vw, 520px);
         padding: 28px 24px;
         border-radius: 24px;
@@ -495,13 +496,30 @@ function buildOfflineShellResponse() {
       }
       h1 { margin: 0 0 10px; font-size: 28px; }
       p { margin: 0; color: rgba(226, 232, 240, 0.88); }
+      button { margin-top: 20px; padding: 12px 20px; border: 0; border-radius: 12px; font: inherit; }
     </style>
   </head>
   <body>
     <div class="card">
       <h1>HUB-IT</h1>
-      <p>Нет сети. Оболочка приложения доступна, а данные загрузятся после восстановления подключения.</p>
+      <p>Нет подключения к HUB-IT. Проверьте сеть и повторите попытку.</p>
+      <button onclick="location.reload()">Повторить</button>
     </div>
+    <script>
+      window.addEventListener('online', () => location.reload(), { once: true });
+      // The portal can reconnect without a change in the device's online state.
+      async function retryWhenReachable(delay) {
+        if (document.visibilityState === 'visible' && navigator.onLine) {
+          try {
+            const response = await fetch(location.pathname, { method: 'HEAD', cache: 'no-store' });
+            if (response.status === 401 || response.status === 403) return;
+            if (response.ok) return location.reload();
+          } catch { /* Still offline. Manual retry remains available. */ }
+        }
+        if (delay < 16000) setTimeout(() => retryWhenReachable(delay * 2), delay * 2);
+      }
+      setTimeout(() => retryWhenReachable(2000), 2000);
+    </script>
   </body>
 </html>`,
     {
@@ -584,12 +602,22 @@ async function cacheBuildAssetsFromShell(response) {
   await Promise.allSettled(
     assetUrls.map(async (assetUrl) => {
       const request = new Request(assetUrl, { cache: 'reload' });
+      if (await assetCache.match(request, { ignoreVary: true })) return;
       const assetResponse = await fetch(request);
-      if (assetResponse?.ok) {
+      if (assetResponse?.ok && !assetResponse.headers.get('content-type')?.includes('text/html')) {
         await assetCache.put(request, assetResponse.clone());
       }
     }),
   );
+}
+
+async function hasShellAssets(response) {
+  if (!response) return false;
+  const urls = extractBuildAssetUrls(await response.clone().text());
+  if (!urls.length) return false;
+  const assets = await caches.open(APP_ASSET_CACHE);
+  const entries = await Promise.all(urls.map((url) => assets.match(url, { ignoreVary: true })));
+  return entries.every((entry) => entry?.ok && !entry.headers.get('content-type')?.includes('text/html'));
 }
 
 async function handleNavigationRequest(request, event) {
@@ -599,23 +627,29 @@ async function handleNavigationRequest(request, event) {
     || await cache.match(SHELL_ENTRY_URL, { ignoreSearch: true })
     || await cache.match('/', { ignoreSearch: true })
   );
-  const networkResponse = await fetch(new Request(request, { cache: 'reload' }))
-    .then(async (response) => {
-      await cacheShellResponse(response.clone());
-      return response;
-    })
-    .catch(() => null);
+  const networkResponse = await fetch(new Request(request, { cache: 'reload' })).catch(() => null);
+  if (networkResponse?.ok) {
+    // Let the browser render while the worker refreshes the offline copy.
+    event.waitUntil(cacheShellResponse(networkResponse.clone()).catch(() => {}));
+    return networkResponse;
+  }
 
   if (networkResponse && ![502, 503, 504].includes(networkResponse.status)) return networkResponse;
-  return await cachedResponse() || networkResponse || buildOfflineShellResponse();
+  const shell = await cachedResponse();
+  if (shell && await hasShellAssets(shell)) return shell;
+  return buildOfflineShellResponse();
 }
 
 async function handleStaticAssetRequest(request, event) {
   const cache = await caches.open(APP_ASSET_CACHE);
-  const cachedResponse = await cache.match(request, { ignoreSearch: true });
+  // Module requests can carry Origin while precache requests omit it. Only
+  // public same-origin build files may share that variant, with the exact URL.
+  const url = new URL(request.url);
+  const buildFile = url.pathname.startsWith('/assets/') && /\.(?:js|css)$/i.test(url.pathname);
+  const cachedResponse = await cache.match(request, buildFile ? { ignoreVary: true } : { ignoreSearch: true });
   const networkPromise = fetch(request)
     .then(async (response) => {
-      if (response?.ok) {
+      if (response?.ok && !(buildFile && response.headers.get('content-type')?.includes('text/html'))) {
         await cache.put(request, response.clone());
       }
       return response;
@@ -962,7 +996,7 @@ async function renewPushSubscription(event) {
 
 async function broadcastRuntimeState(reason = 'snapshot') {
   const shellCache = await caches.open(APP_SHELL_CACHE);
-  const shellReady = Boolean(
+  const shellReady = await hasShellAssets(
     await shellCache.match(SHELL_ENTRY_URL, { ignoreSearch: true })
     || await shellCache.match('/', { ignoreSearch: true }),
   );

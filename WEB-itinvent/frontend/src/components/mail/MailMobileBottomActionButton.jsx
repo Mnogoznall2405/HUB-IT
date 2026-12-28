@@ -23,6 +23,13 @@ export default function MailMobileBottomActionButton({
         display: 'flex',
         flexDirection: 'column',
         gap: 0.25,
+        '@media (max-height: 500px) and (min-width: 600px)': {
+          flexDirection: 'row',
+          width: 'auto',
+          minWidth: 44,
+          height: 44,
+          gap: 0.5,
+        },
         color: danger
           ? (tokens.isDark ? '#fecaca' : '#b91c1c')
           : tokens.textPrimary,

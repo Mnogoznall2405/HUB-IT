@@ -189,6 +189,7 @@ class DocflowNotificationService:
                         search="",
                         limit=100,
                         correlation_id=f"docflow-notify-{int(user_id)}",
+                        background=True,
                     ),
                     timeout=self.user_timeout_sec,
                 )

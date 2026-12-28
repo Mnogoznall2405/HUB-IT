@@ -38,6 +38,10 @@ from backend.services.docflow_1c_client import (
 from backend.services.docflow_action_rules import configuration_fingerprint
 
 
+class Docflow1CAccessDeniedError(Docflow1CUnavailableError):
+    """The endpoint refused access without identifying a bad password."""
+
+
 class _UnverifiableDMResponse(Docflow1CUnavailableError):
     """The reply could not be read as a DMService answer (malformed, unsafe or empty).
 
@@ -474,8 +478,18 @@ class DocflowDMServiceClient:
         folded = normalized.casefold()
         if any(marker in folded for marker in ("электронн", "цифров", "подпис", "digital signature", "эцп", "эп ")):
             return Docflow1CDigitalSignatureRequiredError(normalized)
-        if any(marker in folded for marker in ("аутентиф", "authentication", "неверн", "логин", "парол")):
-            return Docflow1CAuthenticationError(normalized)
+        if any(marker in folded for marker in (
+            "неверный пароль", "неверный логин", "неверное имя пользователя", "неверно указан пароль",
+            "неверно указано имя пользователя", "ошибка аутентификации пользователя",
+            "пароль неверен", "пароль указан неверно", "пароль указаны неверно",
+            "имя пользователя или пароль неверны", "логин или пароль неверны",
+            "логин или пароль не принят", "неверное сочетание логина и пароля",
+            "аутентификация не пройдена", "authentication failed", "invalid credentials",
+            "invalid username", "invalid password", "incorrect password", "user name or password is incorrect",
+        )):
+            return Docflow1CAuthenticationError("Логин или пароль 1С не принят")
+        if any(marker in folded for marker in ("доступ запрещен", "доступ запрещён", "access denied")):
+            return Docflow1CAccessDeniedError("1С запретила доступ")
         if any(marker in folded for marker in ("не найден", "not found", "не существует")):
             return Docflow1CNotFoundError(normalized)
         if any(marker in folded for marker in ("изменен", "изменён", "конфликт", "уже выполн")):
@@ -525,7 +539,9 @@ class DocflowDMServiceClient:
                     timeout=timeout,
                 ) as response:
                     response_status = response.status_code
-                    if response.status_code in {401, 403}:
+                    if response.status_code == 403:
+                        raise Docflow1CAccessDeniedError("1С запретила доступ к DMService")
+                    if response.status_code == 401:
                         raise Docflow1CAuthenticationError("Логин или пароль 1С не принят")
                     declared = response.headers.get("Content-Length")
                     if declared and int(declared) > max_response_bytes:
@@ -546,7 +562,7 @@ class DocflowDMServiceClient:
                             raise Docflow1CUnavailableError("Ответ DMService превышает допустимый размер")
                         chunks.append(chunk)
                     response_payload = b"".join(chunks)
-        except (Docflow1CAuthenticationError, Docflow1CFileTooLargeError):
+        except (Docflow1CAccessDeniedError, Docflow1CAuthenticationError, Docflow1CFileTooLargeError):
             raise
         except Docflow1CUnavailableError:
             if write and sent:
@@ -696,13 +712,16 @@ class DocflowDMServiceClient:
         }
 
     async def test_connection(self, *, login: str, password: str) -> dict[str, Any]:
-        version, current_user, settings = await asyncio.gather(
+        # Authenticate once before issuing parallel requests with unverified credentials.
+        current_user = await self.get_current_user(login=login, password=password)
+        if not current_user.get("ref"):
+            raise Docflow1CUnavailableError("DMService не определил текущего пользователя 1С")
+        version, settings = await asyncio.gather(
             self.get_version(login=login, password=password),
-            self.get_current_user(login=login, password=password),
             self.get_settings(login=login, password=password),
         )
-        if not version or not current_user.get("ref"):
-            raise Docflow1CAuthenticationError("DMService не определил текущего пользователя 1С")
+        if not version:
+            raise Docflow1CUnavailableError("DMService не сообщил версию 1С")
         return {
             "connected": True,
             "configuration": str(os.getenv("DOCFLOW_1C_REF", "docflow") or "docflow"),
@@ -1000,6 +1019,8 @@ class DocflowDMServiceClient:
                         password=password,
                         object_ids=((task_ref, candidate),),
                     )
+                except Docflow1CAccessDeniedError:
+                    raise
                 except (Docflow1CNotFoundError, Docflow1CMappingError, Docflow1CUnavailableError):
                     continue
                 if not probed:

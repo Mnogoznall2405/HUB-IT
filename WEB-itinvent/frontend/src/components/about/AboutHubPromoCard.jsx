@@ -27,7 +27,7 @@ export default function AboutHubPromoCard({ userId }) {
     <Paper
       data-testid="about-hub-promo"
       sx={{
-        p: { xs: 1.1, sm: 1.3 },
+        p: { xs: 0.5, sm: 1.3 },
         borderRadius: { xs: '16px', sm: '19px' },
         border: '1px solid',
         borderColor: alpha(theme.palette.primary.main, 0.35),
@@ -35,11 +35,11 @@ export default function AboutHubPromoCard({ userId }) {
         boxShadow: 'none',
       }}
     >
-      <Stack direction="row" spacing={1.25} alignItems="center">
-        <AutoAwesomeOutlinedIcon color="primary" sx={{ flexShrink: 0 }} />
+      <Stack direction="row" spacing={{ xs: 0.5, sm: 1.25 }} alignItems="center">
+        <AutoAwesomeOutlinedIcon color="primary" sx={{ flexShrink: 0, display: { xs: 'none', sm: 'block' } }} />
         <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ fontWeight: 800, lineHeight: 1.25 }}>Что умеет HUB</Typography>
-          <Typography variant="body2" color="text.secondary">
+          <Typography sx={{ fontWeight: 800, lineHeight: 1.25, pl: { xs: 0.75, sm: 0 } }}>Что умеет HUB</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ display: { xs: 'none', sm: 'block' } }}>
             Чаты, задачи, почта, файлы, приложения для Windows и Android — за пару минут.
           </Typography>
         </Box>

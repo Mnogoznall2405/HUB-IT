@@ -406,8 +406,9 @@ select {
     height: auto;
   }
 
-  body {
-    padding-bottom: env(safe-area-inset-bottom);
+  /* The shell owns the bottom inset. Its sibling toast stack also needs the visible bar height. */
+  body:has([data-mobile-bottom-nav-hidden="false"]) {
+    --app-shell-mobile-bottom-nav-height: calc(64px + env(safe-area-inset-bottom, 0px));
   }
 }
 

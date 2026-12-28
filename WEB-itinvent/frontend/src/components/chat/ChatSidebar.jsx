@@ -1511,7 +1511,7 @@ function ChatSidebar({
           {composeMode === 'group' ? (
             <ChatGroupCreateFlow
               ui={ui}
-              compactMobile={compactMobile}
+              compactMobile={compactMobile || isMobile}
               step={compose.step}
               onStepChange={compose.onStepChange}
               query={compose.query}

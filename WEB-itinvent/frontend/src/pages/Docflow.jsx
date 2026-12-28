@@ -197,6 +197,20 @@ export function resolveDocflowError(error, fallback = 'Не удалось вы�
   };
 }
 
+async function resolveDocflowFileError(error, fallback) {
+  // Axios also wraps JSON errors in Blob for binary downloads.
+  const data = error?.response?.data;
+  if (data instanceof Blob && data.size <= 64 * 1024) {
+    try {
+      const body = JSON.parse(await data.text());
+      return resolveDocflowError({ response: { ...error.response, data: body } }, fallback);
+    } catch {
+      // Non-JSON gateway response. Use the normal HTTP fallback.
+    }
+  }
+  return resolveDocflowError(error, fallback);
+}
+
 const ASSIGNMENT_DOC_SEARCH_MIN = 3;
 
 function buildDocflowLoginFromFullName(fullName) {
@@ -342,7 +356,7 @@ function CredentialDialog({ open, profile, mobile, onClose, onSaved }) {
       fullWidth
       maxWidth="sm"
       fullScreen={mobile}
-      PaperProps={{ sx: { '--dialog-safe-top': '0px', borderRadius: mobile ? 0 : 3, overscrollBehavior: 'contain' } }}
+      PaperProps={{ sx: { '--dialog-safe-top': '0px', '--dialog-safe-bottom': '0px', borderRadius: mobile ? 0 : 3, overscrollBehavior: 'contain' } }}
     >
       <Box
         component="form"
@@ -559,7 +573,7 @@ function TaskActionDialog({ action, task, working, error, progressLabel = '', mo
         )}
       </DialogContent>
       {working ? null : (
-        <DialogActions sx={{ px: 3, pb: { xs: 'calc(env(safe-area-inset-bottom, 0px) + 16px)', sm: 2.5 } }}>
+        <DialogActions sx={{ px: 3, pb: { xs: 2, sm: 2.5 } }}>
           <Button onClick={onClose}>Отмена</Button>
           <Button
             variant="contained"
@@ -582,7 +596,7 @@ function DisconnectDialog({ open, mobile, working, onClose, onConfirm }) {
       fullWidth
       maxWidth="xs"
       fullScreen={mobile}
-      PaperProps={{ sx: { '--dialog-safe-top': '0px', borderRadius: mobile ? 0 : 3, overscrollBehavior: 'contain' } }}
+      PaperProps={{ sx: { '--dialog-safe-top': '0px', '--dialog-safe-bottom': '0px', borderRadius: mobile ? 0 : 3, overscrollBehavior: 'contain' } }}
     >
       <DialogTitle sx={{ px: { xs: 2, sm: 3 }, pt: { xs: 'calc(env(safe-area-inset-top, 0px) + 28px)', sm: 3 } }}>
         Отключить 1С?
@@ -867,7 +881,7 @@ function AssignmentDialog({ open, mobile, capability, onClose, onCreated }) {
       fullScreen={mobile}
       PaperProps={{
         sx: {
-          '--dialog-safe-top': '0px',
+          '--dialog-safe-top': '0px', '--dialog-safe-bottom': '0px',
           borderRadius: mobile ? 0 : 3,
           overscrollBehavior: 'contain',
           minHeight: mobile ? '100dvh' : undefined,
@@ -1226,6 +1240,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
   const [attachmentPreview, setAttachmentPreview] = useState(createEmptyAttachmentPreview);
   const [credentialsRevision, setCredentialsRevision] = useState(0);
   const requestSequence = useRef(0);
+  const profileSequence = useRef(0);
   const loadedRequestKey = useRef('');
   const inFlightRequest = useRef(null);
   const tasksLengthRef = useRef(0);
@@ -1242,19 +1257,92 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
   const previewObjectUrl = useRef('');
   tasksLengthRef.current = tasks.length;
 
+  const invalidateAllTaskDetails = useCallback(() => {
+    detailEpoch.current += 1;
+    detailInFlight.current.clear();
+  }, []);
+
+  const revokePreviewObjectUrl = useCallback(() => {
+    if (previewObjectUrl.current && typeof window.URL?.revokeObjectURL === 'function') {
+      window.URL.revokeObjectURL(previewObjectUrl.current);
+    }
+    previewObjectUrl.current = '';
+  }, []);
+
+  const closeAttachmentPreview = useCallback(() => {
+    previewSequence.current += 1;
+    revokePreviewObjectUrl();
+    setAttachmentPreview(createEmptyAttachmentPreview());
+  }, [revokePreviewObjectUrl]);
+
+  const clearPrivateTasks = useCallback(() => {
+    requestSequence.current += 1;
+    inFlightRequest.current = null;
+    loadedRequestKey.current = '';
+    selectedTaskRef.current = '';
+    invalidateAllTaskDetails();
+    detailCache.current.clear();
+    closeAttachmentPreview();
+    setTasks([]);
+    setTasksLoading(false);
+    setTruncated(false);
+    setLastUpdatedAt('');
+    setSelectedTask(null);
+    setTaskDetailLoading(false);
+    setTaskFilesLoading(false);
+    setTaskAction(null);
+    setCommandState(null);
+  }, [closeAttachmentPreview, invalidateAllTaskDetails]);
+
+  const handleConnectionError = useCallback((error, listLogin) => {
+    if (error.code === 'DOCFLOW_1C_UNAVAILABLE' || error.code === 'docflow_timeout') {
+      setProfile((current) => current?.configured && current.status !== 'invalid'
+        ? { ...current, status: 'unavailable', last_error_code: error.code } : current);
+      return false;
+    }
+    const missing = error.code === 'DOCFLOW_CREDENTIALS_REQUIRED';
+    const listDenied = error.code === 'DOCFLOW_ACCESS_DENIED' && listLogin !== undefined;
+    if (!missing && !listDenied && !['DOCFLOW_AUTH_INVALID', 'DOCFLOW_AUTH_FAILED',
+      'DOCFLOW_CREDENTIALS_INVALID', 'DOCFLOW_UNAUTHORIZED'].includes(error.code)) return false;
+    if (listLogin) clearDocflowTasksCacheByLogin(listLogin);
+    else clearAllDocflowTasksCache();
+    clearPrivateTasks();
+    setProfile((current) => missing
+      ? { configured: false, login: null, status: 'not_configured' }
+      : { ...current, status: 'invalid', last_error_code: error.code });
+    setTasksError(error);
+    return true;
+  }, [clearPrivateTasks]);
+
   const loadProfile = useCallback(async () => {
+    const sequence = ++profileSequence.current;
     setProfileLoading(true);
     setProfileError(null);
     try {
-      setProfile(await docflowAPI.getProfile());
+      const next = await docflowAPI.getProfile();
+      if (sequence !== profileSequence.current) return;
+      if (!next?.configured || next.status === 'invalid') {
+        if (next?.login) clearDocflowTasksCacheByLogin(next.login);
+        else clearAllDocflowTasksCache();
+        clearPrivateTasks();
+        if (next?.configured) setTasksError({
+          code: next.last_error_code,
+          message: '1С отклонила подключение. Проверьте доступ и данные учётной записи.',
+        });
+      }
+      setProfile(next);
     } catch (error) {
-      setProfileError(resolveDocflowError(error, 'Не удалось загрузить состояние подключения 1С.'));
+      if (sequence === profileSequence.current) {
+        setProfileError(resolveDocflowError(error, 'Не удалось загрузить состояние подключения 1С.'));
+      }
     } finally {
-      setProfileLoading(false);
+      if (sequence === profileSequence.current) setProfileLoading(false);
     }
-  }, []);
+  }, [clearPrivateTasks]);
 
+  const authBlocked = profile?.status === 'invalid';
   const loadTasks = useCallback((options = {}) => {
+    if (authBlocked && !options.manual) return Promise.resolve();
     const force = Boolean(options?.force);
     if (embedded) return Promise.resolve();
     if (!profile?.configured) {
@@ -1314,6 +1402,8 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       try {
         const result = await docflowAPI.listTasks({ scope, q: search, limit: 50 });
         if (requestSequence.current !== requestId) return;
+        setProfile((current) => current?.configured
+          ? { ...current, status: 'valid', last_error_code: null } : current);
         loadedRequestKey.current = requestKey;
         const items = Array.isArray(result?.items) ? result.items : [];
         const nextTruncated = Boolean(result?.truncated);
@@ -1333,15 +1423,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
         if (requestSequence.current !== requestId) return;
         const resolved = resolveDocflowError(error, 'Не удалось загрузить задания из 1С.');
         if (!usedCache && !sameParameters && !tasksLengthRef.current) setTasks([]);
-        if (
-          resolved.code === 'DOCFLOW_AUTH_FAILED'
-          || resolved.code === 'DOCFLOW_CREDENTIALS_INVALID'
-          || resolved.code === 'DOCFLOW_UNAUTHORIZED'
-        ) {
-          clearDocflowTasksCacheByLogin(login);
-        }
-        // При soft-revalidate сохраняем кэш на экране и не пугаем ошибкой сети.
-        if (force || !usedCache) setTasksError(resolved);
+        if (!handleConnectionError(resolved, login)) setTasksError(resolved);
       } finally {
         if (inFlightRequest.current?.promise === promise) inFlightRequest.current = null;
         if (requestSequence.current === requestId) setTasksLoading(false);
@@ -1349,16 +1431,11 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     })();
     inFlightRequest.current = { key: requestKey, promise };
     return promise;
-  }, [embedded, credentialsRevision, profile?.configured, profile?.login, scope, search]);
+  }, [embedded, authBlocked, credentialsRevision, handleConnectionError, profile?.configured, profile?.login, scope, search]);
 
   const invalidateTaskDetail = useCallback((taskRef) => {
     detailGeneration.current.set(taskRef, (detailGeneration.current.get(taskRef) || 0) + 1);
     detailInFlight.current.delete(taskRef);
-  }, []);
-
-  const invalidateAllTaskDetails = useCallback(() => {
-    detailEpoch.current += 1;
-    detailInFlight.current.clear();
   }, []);
 
   const loadTaskDetail = useCallback((task, { force = false } = {}) => {
@@ -1428,6 +1505,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
           return detail;
         } catch (enrichError) {
           if (!isCurrent()) return detailCache.current.get(taskRef) || core;
+          if (handleConnectionError(resolveDocflowError(enrichError))) return null;
           rememberDetail(detailCache.current, taskRef, core);
           if (selectedTaskRef.current === taskRef) {
             setFileActionError(resolveDocflowError(
@@ -1438,6 +1516,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
           return core;
         }
       } catch (error) {
+        if (isCurrent() && handleConnectionError(resolveDocflowError(error))) return null;
         if (isCurrent() && selectedTaskRef.current === taskRef) {
           setTaskDetailError(resolveDocflowError(error, 'Не удалось загрузить подробную карточку задания.'));
         }
@@ -1453,7 +1532,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     })();
     detailInFlight.current.set(taskRef, promise);
     return promise;
-  }, []);
+  }, [handleConnectionError]);
 
   const openTask = useCallback((task) => {
     const taskRef = String(task?.ref || '').trim();
@@ -1469,10 +1548,11 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
   // race and the read permission are re-checked here because the picker hands only
   // an opaque ref — never task data — into this page.
   useEffect(() => {
-    if (!embedded) return;
+    if (!embedded || profileLoading || profileError || !profile?.configured || authBlocked) return;
     if (!assistantAccount?.isCurrent?.() || !canReadDocflow) return;
     openTask({ ref: String(assistantTaskRef).trim() });
-  }, [embedded, assistantTaskRef, openTask, assistantAccount, canReadDocflow]);
+  }, [embedded, assistantTaskRef, openTask, assistantAccount, canReadDocflow,
+    authBlocked, profileLoading, profileError, profile?.configured]);
 
   const closeTask = useCallback(() => {
     selectedTaskRef.current = '';
@@ -1490,7 +1570,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
   }, [embedded, onAssistantClose]);
 
   useEffect(() => {
-    if (!profile?.configured) return undefined;
+    if (!profile?.configured || authBlocked) return undefined;
     let timer = null;
     const refresh = (event) => {
       if (timer) return;
@@ -1514,7 +1594,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       window.removeEventListener(HUB_REALTIME_DOCFLOW_EVENT, refresh);
       release();
     };
-  }, [loadTaskDetail, loadTasks, profile?.configured, scope]);
+  }, [authBlocked, loadTaskDetail, loadTasks, profile?.configured, scope]);
 
   const applySelectedTaskAction = useCallback(async (comment) => {
     if (!taskAction || actionInFlight.current) return;
@@ -1602,6 +1682,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       }
     } catch (error) {
       const resolved = resolveDocflowError(error, 'Не удалось выполнить действие в 1С.');
+      if (handleConnectionError(resolved)) return;
       if (resolved.code === 'DOCFLOW_DIGITAL_SIGNATURE_REQUIRED') {
         const nextTask = {
           ...selectedTask,
@@ -1621,7 +1702,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       actionInFlight.current = false;
       setTaskActionWorking(false);
     }
-  }, [invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search, selectedTask, taskAction,
+  }, [handleConnectionError, invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search, selectedTask, taskAction,
     taskDetailLoading, taskDetailError,
     canAct, canReadDocflow, embedded, assistantAccount, assistantTaskRef]);
 
@@ -1692,12 +1773,13 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       }
     } catch (error) {
       const resolved = resolveDocflowError(error, 'Не удалось проверить состояние команды в 1С.');
+      if (handleConnectionError(resolved)) return;
       setTaskActionNotice({ severity: 'error', message: resolved.message });
     } finally {
       commandCheckInFlight.current = false;
       setTaskActionWorking(false);
     }
-  }, [invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search]);
+  }, [handleConnectionError, invalidateTaskDetail, loadTaskDetail, profile?.login, scope, search]);
 
   useEffect(() => {
     const status = String(commandState?.status || '');
@@ -1736,19 +1818,6 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       window.clearTimeout(timer);
     };
   }, [checkTaskCommand, commandState?.command_id, commandState?.status]);
-
-  const revokePreviewObjectUrl = useCallback(() => {
-    if (previewObjectUrl.current && typeof window.URL?.revokeObjectURL === 'function') {
-      window.URL.revokeObjectURL(previewObjectUrl.current);
-    }
-    previewObjectUrl.current = '';
-  }, []);
-
-  const closeAttachmentPreview = useCallback(() => {
-    previewSequence.current += 1;
-    revokePreviewObjectUrl();
-    setAttachmentPreview(createEmptyAttachmentPreview());
-  }, [revokePreviewObjectUrl]);
 
   const openAttachmentPreview = useCallback(async (task, file) => {
     const taskRef = String(task?.ref || '').trim();
@@ -1832,12 +1901,15 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       }
     } catch (error) {
       if (previewSequence.current !== sequence) return;
-      const resolved = resolveDocflowError(error, 'Не удалось открыть предпросмотр файла из 1С.');
+      const resolved = await resolveDocflowFileError(error, 'Не удалось открыть предпросмотр файла из 1С.');
+      if (previewSequence.current !== sequence) return;
+      if (handleConnectionError(resolved)) return;
       setAttachmentPreview((current) => ({ ...current, loading: false, error: resolved.message }));
     }
-  }, [revokePreviewObjectUrl]);
+  }, [handleConnectionError, revokePreviewObjectUrl]);
 
   const downloadTaskFile = useCallback(async (task, file, existingBlob = null) => {
+    const epoch = detailEpoch.current;
     const taskRef = String(task?.ref || '').trim();
     const fileRef = String(file?.ref || '').trim();
     if (!taskRef || !fileRef) return;
@@ -1848,15 +1920,18 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
         return;
       }
       const response = await docflowAPI.downloadFile(taskRef, fileRef, { disposition: 'attachment' });
+      if (epoch !== detailEpoch.current) return;
       const { blob, filename } = buildAttachmentBlobPayload({
         response,
         attachment: { name: file?.name || 'document.bin', content_type: file?.content_type },
       });
       downloadBlobFile(blob, filename, { preferOpenFallback: true });
     } catch (error) {
-      setFileActionError(resolveDocflowError(error, 'Не удалось скачать файл из 1С.'));
+      const resolved = await resolveDocflowFileError(error, 'Не удалось скачать файл из 1С.');
+      if (epoch !== detailEpoch.current) return;
+      if (!handleConnectionError(resolved)) setFileActionError(resolved);
     }
-  }, []);
+  }, [handleConnectionError]);
 
   useEffect(() => () => revokePreviewObjectUrl(), [revokePreviewObjectUrl]);
 
@@ -1872,6 +1947,11 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     if (!profile?.configured) return undefined;
     const onVisibility = () => {
       if (document.visibilityState !== 'visible') return;
+      if (authBlocked) {
+        // A background check may have restored access. Read HUB's profile only.
+        void loadProfile();
+        return;
+      }
       // Inbox must stay fresh; completed/all are on-demand and expensive in 1С.
       if (isHeavyDocflowTasksScope(scope)) {
         return;
@@ -1880,7 +1960,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [loadTasks, profile?.configured, scope]);
+  }, [authBlocked, loadProfile, loadTasks, profile?.configured, scope]);
 
   useEffect(() => {
     let active = true;
@@ -1912,13 +1992,12 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     setDisconnectWorking(true);
     try {
       await docflowAPI.deleteCredentials();
+      profileSequence.current += 1;
+      setProfileLoading(false);
+      setProfileError(null);
       clearAllDocflowTasksCache();
-      setTasks([]);
+      clearPrivateTasks();
       closeTask();
-      closeAttachmentPreview();
-      detailCache.current.clear();
-      invalidateAllTaskDetails();
-      loadedRequestKey.current = '';
       setProfile({ configured: false, login: null, status: 'not_configured' });
       setDisconnectOpen(false);
     } catch (error) {
@@ -1928,7 +2007,9 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     }
   };
 
-  const profileStatus = PROFILE_STATUS[profile?.status] || PROFILE_STATUS.configured;
+  const profileStatus = profile?.last_error_code === 'DOCFLOW_ACCESS_DENIED'
+    ? { label: 'Доступ запрещён', color: 'error' }
+    : PROFILE_STATUS[profile?.status] || PROFILE_STATUS.configured;
   const visibleTasks = useMemo(
     () => filterDocflowTasks(tasks, searchDraft || search),
     [tasks, searchDraft, search],
@@ -2068,17 +2149,24 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
     </>
   );
 
+  if (embedded && profileLoading) return <Typography role="status">Проверяю подключение к 1С…</Typography>;
+  if (embedded && (profileError || authBlocked || !profile?.configured)) {
+    return (
+      <Alert severity="error" action={
+        <>
+          <Button size="small" color="inherit" onClick={() => void loadProfile()}>Повторить</Button>
+          <Button size="small" color="inherit" onClick={onAssistantClose}>Закрыть</Button>
+        </>
+      }>
+        {profileError?.message || tasksError?.message || 'Проверьте подключение в разделе «Документооборот».'}
+      </Alert>
+    );
+  }
   if (embedded) return taskDialogs;
 
   return (
     <MainLayout headerMode="integrated">
       <PageShell fullHeight sx={{ gap: { xs: 1, sm: 1.5 }, pb: { xs: 1, sm: 1.5 } }}>
-        {isMobile ? (
-          <MobileShellPageHeader
-            title="1С · Документооборот"
-            sx={{ mb: 0, flexShrink: 0, minHeight: 40 }}
-          />
-        ) : null}
         <Stack spacing={{ xs: 1, sm: 1.5 }} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           {isMobile ? null : (
             <PageTopBar title="Документооборот" sx={{ mb: 0, flexShrink: 0 }} />
@@ -2107,7 +2195,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
           <Paper
             elevation={0}
             sx={{
-              borderRadius: { xs: 2, sm: 3 },
+              borderRadius: { xs: 1.5, sm: 3 },
               overflow: 'hidden',
               minWidth: 0,
               flex: 1,
@@ -2125,7 +2213,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
               alignItems="center"
               sx={{
                 px: { xs: 1.1, sm: 1.75 },
-                py: { xs: 0.85, sm: 1.15 },
+                py: { xs: 0.5, sm: 1.15 },
                 flexShrink: 0,
                 borderBottom: 1,
                 borderColor: 'divider',
@@ -2143,7 +2231,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                   borderRadius: 1.5,
                   bgcolor: profile?.configured ? 'primary.main' : 'action.disabledBackground',
                   color: profile?.configured ? 'primary.contrastText' : 'text.disabled',
-                  display: 'grid',
+                  display: { xs: 'none', sm: 'grid' },
                   placeItems: 'center',
                   flexShrink: 0,
                 }}
@@ -2151,8 +2239,14 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                 <AssignmentTurnedInOutlinedIcon sx={{ fontSize: { xs: 16, sm: 18 } }} />
               </Box>
               <Box sx={{ flex: 1, minWidth: 0 }}>
+                {isMobile && (
+                  <MobileShellPageHeader
+                    title="1С · Документооборот"
+                    sx={{ mb: 0.5, '& .MuiTypography-root': { flexShrink: 1, overflowWrap: 'anywhere' } }}
+                  />
+                )}
                 <Stack direction="row" spacing={0.65} alignItems="center" useFlexGap flexWrap="wrap">
-                  <Typography variant="subtitle2" fontWeight={800} sx={{ lineHeight: 1.15, fontSize: { xs: '0.8125rem', sm: '0.875rem' } }}>
+                  <Typography variant="subtitle2" fontWeight={isMobile ? 600 : 800} sx={{ lineHeight: 1.15, fontSize: { xs: '0.75rem', sm: '0.875rem' } }}>
                     Мои задания
                   </Typography>
                   {!profileLoading ? (
@@ -2191,11 +2285,11 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                   <Tooltip title="Обновить задания">
                     <span>
                       <IconButton
-                        onClick={() => void loadTasks({ force: true })}
+                        onClick={() => void loadTasks({ force: true, manual: true })}
                         disabled={tasksLoading}
                         aria-label="Обновить задания"
                         size="small"
-                        sx={{ width: 30, height: 30, border: 1, borderColor: 'divider' }}
+                        sx={{ width: 30, height: 30, border: isMobile ? 0 : 1, borderColor: 'divider' }}
                       >
                         <RefreshOutlinedIcon sx={{ fontSize: 17 }} />
                       </IconButton>
@@ -2210,7 +2304,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                       aria-haspopup="menu"
                       aria-expanded={Boolean(profileMenuAnchor) ? 'true' : undefined}
                       onClick={(event) => setProfileMenuAnchor(event.currentTarget)}
-                      sx={{ width: 30, height: 30, border: 1, borderColor: 'divider' }}
+                      sx={{ width: 30, height: 30, border: isMobile ? 0 : 1, borderColor: 'divider' }}
                     >
                       <MoreVertOutlinedIcon sx={{ fontSize: 17 }} />
                     </IconButton>
@@ -2280,34 +2374,33 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
 
             {!profileLoading && profile?.configured ? (
               <>
-                <Stack spacing={{ xs: 0.75, sm: 1 }} sx={{ px: { xs: 1.1, sm: 1.75 }, pt: { xs: 1, sm: 1.25 }, pb: { xs: 0.85, sm: 1 }, flexShrink: 0 }}>
-                  {assignmentCapability ? (
-                    assignmentCapability.enabled ? (
-                      <Button
-                        size="small"
-                        startIcon={<AddTaskOutlinedIcon />}
-                        variant="outlined"
-                        onClick={() => setAssignmentDialogOpen(true)}
-                        sx={{ alignSelf: 'flex-start', minHeight: 36 }}
-                      >
-                        Создать поручение
-                      </Button>
-                    ) : (
-                      <Tooltip title={assignmentCapability.reason || 'Создание поручений недоступно.'}>
-                        <span>
-                          <Button
-                            size="small"
-                            startIcon={<AddTaskOutlinedIcon />}
-                            variant="outlined"
-                            disabled
-                            sx={{ alignSelf: 'flex-start', minHeight: 36 }}
-                          >
-                            Создать поручение
-                          </Button>
-                        </span>
-                      </Tooltip>
-                    )
-                  ) : null}
+                <Stack
+                  spacing={isMobile ? 0 : 1}
+                  sx={{
+                    px: { xs: 1, sm: 1.75 }, pt: { xs: 0.75, sm: 1.25 }, pb: { xs: 0.75, sm: 1 }, flexShrink: 0,
+                    ...(isMobile && {
+                      display: 'grid', gap: 0.75, alignItems: 'center',
+                      gridTemplateColumns: assignmentCapability ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)',
+                    }),
+                  }}
+                >
+                  {assignmentCapability && (
+                    <Tooltip title={assignmentCapability.enabled ? '' : (assignmentCapability.reason || 'Создание поручений недоступно.')}>
+                      <Box component="span" sx={isMobile ? { gridRow: 2, gridColumn: 2 } : { alignSelf: 'flex-start' }}>
+                        <Button
+                          size="small"
+                          aria-label="Создать поручение"
+                          startIcon={<AddTaskOutlinedIcon />}
+                          variant={isMobile ? 'contained' : 'outlined'}
+                          disabled={!assignmentCapability.enabled}
+                          onClick={() => setAssignmentDialogOpen(true)}
+                          sx={{ minHeight: isMobile ? 44 : 36, whiteSpace: 'nowrap' }}
+                        >
+                          {isMobile ? 'Поручение' : 'Создать поручение'}
+                        </Button>
+                      </Box>
+                    </Tooltip>
+                  )}
                   <ToggleButtonGroup
                     exclusive
                     size="small"
@@ -2326,6 +2419,8 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                       const radius = 10;
                       return {
                         alignSelf: { xs: 'stretch', sm: 'flex-start' },
+                        gridColumn: '1 / -1',
+                        gridRow: 1,
                         maxWidth: '100%',
                         p: 0,
                         gap: 0,
@@ -2354,11 +2449,12 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                           borderBottomRightRadius: `${radius}px !important`,
                         },
                         '& .MuiToggleButton-root': {
-                          minHeight: { xs: 30, sm: 32 },
+                          minHeight: { xs: 38, sm: 32 },
+                          ...(isMobile && { width: 'auto', flex: '1 1 auto' }),
                           px: { xs: 0.5, sm: 1.15 },
                           py: { xs: 0.25, sm: 0.35 },
                           whiteSpace: 'nowrap',
-                          fontSize: { xs: '0.7rem', sm: '0.8125rem' },
+                          fontSize: { xs: '0.75rem', sm: '0.8125rem' },
                           lineHeight: 1.15,
                           fontWeight: 600,
                           textTransform: 'none',
@@ -2393,26 +2489,34 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                       </ToggleButton>
                     ))}
                   </ToggleButtonGroup>
-                  <Box component="form" onSubmit={applySearch} sx={{ display: 'flex', gap: 0.65, minWidth: 0 }}>
+                  <Box component="form" onSubmit={applySearch} sx={{ display: 'flex', gap: 0.65, minWidth: 0, gridRow: 2, gridColumn: 1 }}>
                     <TextField
                       size="small"
                       fullWidth
-                      label="Поиск"
+                      label={isMobile ? undefined : 'Поиск'}
+                      placeholder={isMobile ? 'Поиск' : undefined}
                       value={searchDraft}
                       onChange={(event) => setSearchDraft(event.target.value)}
                       inputProps={{ maxLength: 200, 'aria-label': 'Поиск по моим заданиям' }}
                       InputProps={{
-                        startAdornment: (
+                        startAdornment: !isMobile && (
                           <InputAdornment position="start"><SearchOutlinedIcon sx={{ fontSize: 16 }} /></InputAdornment>
+                        ),
+                        endAdornment: isMobile && (
+                          <InputAdornment position="end">
+                            <IconButton type="submit" disabled={tasksLoading} aria-label="Найти">
+                              <SearchOutlinedIcon fontSize="small" />
+                            </IconButton>
+                          </InputAdornment>
                         ),
                       }}
                       sx={{
-                        '& .MuiInputBase-root': { minHeight: { xs: 32, sm: 34 } },
-                        '& .MuiInputBase-input': { py: 0.65, fontSize: '0.8125rem' },
+                        '& .MuiInputBase-root': { minHeight: { xs: 44, sm: 34 }, ...(isMobile && { pr: 0, height: 44 }) },
+                        '& .MuiInputBase-input': { py: 0.65, fontSize: isMobile ? '1rem' : '0.8125rem' },
                         '& .MuiInputLabel-root': { fontSize: { xs: '0.8125rem', sm: undefined } },
                       }}
                     />
-                    <IconButton
+                    {!isMobile && <IconButton
                       type="submit"
                       color="primary"
                       disabled={tasksLoading}
@@ -2429,7 +2533,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                       }}
                     >
                       <SearchOutlinedIcon sx={{ fontSize: 18 }} />
-                    </IconButton>
+                    </IconButton>}
                   </Box>
                 </Stack>
                 <Divider sx={{ flexShrink: 0 }} />
@@ -2461,7 +2565,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                   {tasksError ? (
                     <Alert
                       severity={tasksError.code === 'DOCFLOW_MAPPING_REQUIRED' ? 'warning' : 'error'}
-                      action={<Button color="inherit" size="small" onClick={() => void loadTasks({ force: true })}>Повторить</Button>}
+                      action={<Button color="inherit" size="small" onClick={() => void loadTasks({ force: true, manual: true })}>Повторить</Button>}
                       sx={{ m: 1.5 }}
                     >
                       {tasksError.message}
@@ -2487,7 +2591,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                   ) : null}
 
                   {!tasksLoading && !tasksError && visibleTasks.length === 0 ? (
-                    <Stack alignItems="center" spacing={1} sx={{ px: 2, py: 6, textAlign: 'center' }}>
+                    <Stack alignItems="center" spacing={1} sx={{ px: 2, py: { xs: 2, sm: 6 }, textAlign: 'center', ...(isMobile && { minHeight: '100%', justifyContent: 'center' }) }}>
                       <AssignmentTurnedInOutlinedIcon color="disabled" sx={{ fontSize: 40 }} />
                       <Typography fontWeight={700}>
                         {hasActiveSearch ? 'Ничего не найдено' : 'Заданий нет'}
@@ -2522,11 +2626,12 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
         mobile={isMobile}
         onClose={() => setDialogOpen(false)}
         onSaved={(nextProfile) => {
+          profileSequence.current += 1;
+          setProfileLoading(false);
+          setProfileError(null);
           clearAllDocflowTasksCache();
+          clearPrivateTasks();
           setProfile(nextProfile);
-          detailCache.current.clear();
-          invalidateAllTaskDetails();
-          loadedRequestKey.current = '';
           setCredentialsRevision((value) => value + 1);
           setDialogOpen(false);
         }}

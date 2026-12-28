@@ -161,7 +161,7 @@ export function TaskPrimaryActions({
     if (workflowButtons.length === 0) return null;
 
     return (
-      <Stack direction="row" spacing={0.8} sx={{ flexWrap: 'nowrap' }}>
+      <Stack direction="row" spacing={0.8} useFlexGap sx={{ flexWrap: 'wrap' }}>
         {workflowButtons.map((action) => (
           <Button
             key={action.key}
@@ -176,9 +176,11 @@ export function TaskPrimaryActions({
               borderRadius: mobileRail ? 999 : '10px',
               boxShadow: 'none',
               minHeight: mobileRail ? 40 : undefined,
-              px: mobileRail ? 1.7 : undefined,
+              px: mobileRail ? 1 : undefined,
+              flex: mobileRail ? '1 1 auto' : undefined,
               fontSize: mobileRail ? '0.86rem' : undefined,
-              whiteSpace: 'nowrap',
+              whiteSpace: 'normal',
+              overflowWrap: 'anywhere',
             }}
           >
             {action.label}

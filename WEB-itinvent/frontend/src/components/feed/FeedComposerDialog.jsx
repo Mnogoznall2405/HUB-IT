@@ -800,7 +800,7 @@ export default function FeedComposerDialog({
           ) : null}
         </Stack>
       </DialogContent>
-      <DialogActions sx={{ position: { xs: 'sticky', sm: 'static' }, bottom: 0, zIndex: 3, px: { xs: 2, sm: 3 }, py: 1.5, pb: { xs: 'max(12px, env(safe-area-inset-bottom))', sm: 1.5 }, bgcolor: ui.panelSolid, borderTop: '1px solid', borderColor: ui.borderSoft }}>
+      <DialogActions sx={{ position: { xs: 'sticky', sm: 'static' }, bottom: 0, zIndex: 3, px: { xs: 2, sm: 3 }, py: 1.5, bgcolor: ui.panelSolid, borderTop: '1px solid', borderColor: ui.borderSoft }}>
         <Button color="inherit" onClick={onClose} disabled={saving}>Отмена</Button>
         <Button variant="contained" onClick={submit} disabled={saving} startIcon={saving ? <CircularProgress size={18} color="inherit" /> : null}>
           {editing ? 'Сохранить' : 'Опубликовать'}

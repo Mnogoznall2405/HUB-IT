@@ -3245,7 +3245,9 @@ export default function MyFiles() {
                   try { window.localStorage.setItem('my-files-retention-notice-dismissed', '1'); } catch { /* noop */ }
                 }}
               >
-                Файлы хранятся до 30 дней или бессрочно при выборе «Навсегда». Папки открываются как на диске — файлы внутри можно скачивать, делиться и перемещать.
+                {isBelowLg
+                  ? 'Срок хранения — до 30 дней. Выберите «Навсегда» для бессрочного хранения.'
+                  : 'Файлы хранятся до 30 дней или бессрочно при выборе «Навсегда». Папки открываются как на диске — файлы внутри можно скачивать, делиться и перемещать.'}
               </Alert>
             ) : null}
 
@@ -3255,9 +3257,9 @@ export default function MyFiles() {
                 data-testid="my-files-upload-card"
                 sx={{
                   position: 'fixed',
-                  right: { xs: 12, sm: 24 },
-                  bottom: { xs: 12, sm: 24 },
-                  left: { xs: 12, sm: 'auto' },
+                  right: { xs: 'calc(12px + env(safe-area-inset-right, 0px))', sm: 'max(24px, env(safe-area-inset-right, 0px))' },
+                  bottom: { xs: 'calc(var(--app-shell-mobile-bottom-nav-height, 0px) + 12px)', sm: 'max(24px, env(safe-area-inset-bottom, 0px))' },
+                  left: { xs: 'calc(12px + env(safe-area-inset-left, 0px))', sm: 'auto' },
                   width: { sm: 360 },
                   maxHeight: '50vh',
                   overflowY: 'auto',
