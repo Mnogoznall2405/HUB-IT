@@ -1,5 +1,5 @@
 import { createTheme } from '@mui/material/styles';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -250,6 +250,7 @@ describe('pinned report mail cards', () => {
     });
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     URL.createObjectURL = vi.fn(() => 'blob:pinned-test');
     URL.revokeObjectURL = vi.fn();
     try {
@@ -260,13 +261,17 @@ describe('pinned report mail cards', () => {
       expect(screen.getByText(/Филиал: North/)).toBeTruthy();
       expect(screen.getByText(/30 дн/)).toBeTruthy();
       trustedClick(screen.getByRole('button', { name: 'Скачать fleet.xlsx' }));
-      await flush();
+      // Web Crypto finishes outside the fixed microtask loop used by flush().
+      await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+      expect(download.mock.contexts[0].download).toBe('fleet.xlsx');
+      expect(download.mock.contexts[0].href).toBe('blob:pinned-test');
       expect(getSpy).toHaveBeenCalledTimes(1);
       expect(getSpy.mock.calls[0][0]).toBe('/assistant/reports/mail/action-hist-1/fleet.xlsx');
       expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
       // Never a confirm side effect from a download.
       expect(screen.getByRole('button', { name: /Подтвердить и отправить/ })).toBeTruthy();
     } finally {
+      download.mockRestore();
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
       getSpy.mockRestore();
@@ -281,10 +286,9 @@ describe('pinned report mail cards', () => {
     try {
       renderCard(reportCard());
       trustedClick(screen.getByRole('button', { name: 'Скачать cleaning.xlsx' }));
-      await flush();
+      expect(await screen.findByText(/Не удалось получить cleaning\.xlsx/)).toBeTruthy();
       expect(getSpy).toHaveBeenCalledTimes(1);
       expect(URL.createObjectURL).not.toHaveBeenCalled();
-      expect(await screen.findByText(/Не удалось получить cleaning\.xlsx/)).toBeTruthy();
       // Retry stays available after a definite pre-download failure.
       expect(screen.getByRole('button', { name: 'Скачать cleaning.xlsx' }).disabled).toBe(false);
     } finally {
