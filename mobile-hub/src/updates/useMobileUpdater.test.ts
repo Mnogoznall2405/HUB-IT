@@ -12,6 +12,8 @@ const mockStartBackground = jest.fn();
 const mockInspectBackground = jest.fn();
 const mockHasBackgroundSupport = jest.fn();
 
+jest.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 1 }, offlineMode: false }) }));
+
 jest.mock('expo-application', () => ({
   applicationId: 'ru.zsgp.hubit.mobile',
   nativeApplicationVersion: '1.1.3',
@@ -41,6 +43,8 @@ jest.mock('./mobileUpdateInstaller', () => ({
 import { MobileUpdateError, parseMobileUpdateManifest } from './mobileUpdate';
 import {
   MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS,
+  MobileUpdateProvider,
+  useMobileUpdater,
   shouldAutoCheckMobileUpdate,
   useMobileUpdaterController,
 } from './useMobileUpdater';
@@ -126,6 +130,37 @@ describe('useMobileUpdater', () => {
       offline: true,
       status: 'current',
     })).toBe(false);
+  });
+
+  it('checks again during a long foreground session and skips the background', async () => {
+    jest.useFakeTimers();
+    const original = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    try {
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+      const { unmount } = await renderHook(() => useMobileUpdater(), { wrapper: MobileUpdateProvider });
+      expect(mockFetchMobileUpdateFeed).toHaveBeenCalledTimes(1);
+      await act(async () => { await jest.advanceTimersByTimeAsync(MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS); });
+      expect(mockFetchMobileUpdateFeed).toHaveBeenCalledTimes(2);
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'background' });
+      await act(async () => { await jest.advanceTimersByTimeAsync(MOBILE_UPDATE_AUTO_CHECK_INTERVAL_MS); });
+      expect(mockFetchMobileUpdateFeed).toHaveBeenCalledTimes(2);
+      await unmount();
+    } finally {
+      if (original) Object.defineProperty(AppState, 'currentState', original);
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not get stuck installing when Android resumes before the installer promise resolves', async () => {
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => { await result.current.checkForUpdate(); });
+    mockDownloadAndInstall.mockImplementationOnce(async (_feed, progress) => {
+      progress({ phase: 'installing', progress: 1, bytesWritten: feed.sizeBytes, totalBytes: feed.sizeBytes });
+      await result.current.handleAppBecameActive();
+    });
+    await act(async () => { await result.current.installUpdate(); });
+    expect(result.current.state.status).toBe('ready');
+    expect(result.current.state.message).toContain('Установка не завершена');
   });
 
   it('keeps a partial APK available for an explicit resume after a network interruption', async () => {
@@ -248,14 +283,17 @@ describe('useMobileUpdater', () => {
       });
       expect(result.current.state.status).toBe('downloading');
 
-      mockInspectBackground.mockResolvedValue({
-        kind: 'ready',
-        bytesWritten: feed.sizeBytes,
-        totalBytes: feed.sizeBytes,
+      let finishVerification!: () => void;
+      mockInspectBackground.mockImplementationOnce((_feed, verifying) => {
+        verifying();
+        return new Promise(resolve => {
+          finishVerification = () => resolve({ kind: 'ready', bytesWritten: feed.sizeBytes, totalBytes: feed.sizeBytes });
+        });
       });
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(1_600);
-      });
+      await act(async () => { await jest.advanceTimersByTimeAsync(1_600); });
+      expect(result.current.state.status).toBe('verifying');
+      expect(mockInstallPrepared).not.toHaveBeenCalled();
+      await act(async () => { finishVerification(); });
 
       expect(result.current.state.status).toBe('ready');
       expect(result.current.state.message).toContain('Нажмите «Установить»');
@@ -345,6 +383,19 @@ describe('useMobileUpdater', () => {
     expect(result.current.state.bytesWritten).toBe(40);
     expect(mockStartBackground).not.toHaveBeenCalled();
     expect(mockDownloadAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('checks again instead of downloading a cached version after a failed refresh', async () => {
+    mockHasBackgroundSupport.mockReturnValue(true);
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    await act(async () => { await result.current.checkForUpdate(); });
+    mockFetchMobileUpdateFeed.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await result.current.checkForUpdate(); });
+    expect(result.current.state.checkFailed).toBe(true);
+    await act(async () => { await result.current.installUpdate(); });
+    expect(mockFetchMobileUpdateFeed).toHaveBeenCalledTimes(3);
+    expect(mockStartBackground).not.toHaveBeenCalled();
+    expect(result.current.state.status).toBe('available');
   });
 
   it('leaves an explicit retryable state when background work cannot start', async () => {

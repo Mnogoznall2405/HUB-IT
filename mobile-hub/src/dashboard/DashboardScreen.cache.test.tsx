@@ -1,4 +1,4 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { Dimensions, StyleSheet } from 'react-native';
 import { router } from 'expo-router';
 import * as chatApi from '../api/chatApi';
@@ -53,7 +53,7 @@ const emptyDashboard = () => ({
 
 jest.mock('../api/chatApi', () => ({ getUnreadSummary: jest.fn() }));
 jest.mock('../api/docflowApi', () => ({ getInboxSummary: jest.fn(), listDocflowAbsences: jest.fn() }));
-jest.mock('../api/hubApi', () => ({ getHubDashboard: jest.fn() }));
+jest.mock('../api/hubApi', () => ({ getHubDashboard: jest.fn(), getHubAbsences: jest.fn() }));
 jest.mock('../api/notificationApi', () => ({ getMailUnreadSnapshot: jest.fn() }));
 jest.mock('../notifications/nativeUnreadSnapshot', () => ({
   getNativeUnreadSnapshot: jest.fn(),
@@ -121,6 +121,69 @@ describe('DashboardScreen cache', () => {
       mockThemeMode = 'system';
       await act(async () => { Dimensions.set({ window: original }); });
     }
+  });
+
+  it('keeps overdue tasks visible while opening individual acts from the folded group', async () => {
+    const acts = ['act/21', 'act/22', 'act/23'].map(id => ({
+      id, title: 'Загрузить подписанный акт', integration_kind: 'transfer_act_upload',
+      integration_payload: { pending_groups_total: 1 },
+    }));
+    const items = [{ ...acts[0], is_overdue: true, title: 'Срочный акт' }, ...acts.slice(1)];
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({ ...emptyDashboard(), my_tasks: { items } });
+    const view = await render(<DashboardScreen />);
+    const group = await view.findByRole('button', { name: 'Акты перемещения, задач: 2' });
+    expect(view.getByText('Срочный акт')).toBeTruthy();
+    expect(view.queryByText('Загрузить подписанный акт')).toBeNull();
+    await fireEvent.press(group);
+    expect(view.getAllByText('Загрузить подписанный акт')).toHaveLength(2);
+    await fireEvent.press(view.getAllByTestId('dashboard-task-row')[2]);
+    expect(openPortalPath).toHaveBeenCalledWith('/tasks?task=act%2F23');
+    await fireEvent.press(group);
+    expect(view.queryByText('Загрузить подписанный акт')).toBeNull();
+  });
+
+  it('loads the full day only when opened and searches beyond the dashboard preview', async () => {
+    const first = { id: 1, display_name: 'Ирина Волкова', kind_label: 'Отпуск', returns_on: '2026-12-29' };
+    const last = { id: 9, display_name: 'Артём Котов', department: 'Отдел закупок', kind_label: 'Командировка' };
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({
+      ...emptyDashboard(), absences_today: { count: 2, on: '2026-12-27', items: [first] },
+    });
+    jest.mocked(hubApi.getHubAbsences).mockResolvedValue([first, last]);
+    const view = await render(<DashboardScreen />);
+    expect(await view.findByText(/Выход 29 дек/)).toBeTruthy();
+    expect(hubApi.getHubAbsences).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByLabelText('Все отсутствующие'));
+    const sheet = within(await view.findByTestId('dashboard-absence-list'));
+    expect(await sheet.findByText(last.display_name)).toBeTruthy();
+    expect(hubApi.getHubAbsences).toHaveBeenCalledWith('2026-12-27', expect.anything());
+    for (const term of ['артем', 'закупок', 'командировка']) {
+      await fireEvent.changeText(view.getByLabelText('Поиск отсутствующих'), term);
+      expect(sheet.getByText(last.display_name)).toBeTruthy();
+      expect(sheet.queryByText(first.display_name)).toBeNull();
+    }
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    expect(sheet.getByText(first.display_name)).toBeTruthy();
+    mockDeniedPermissions = ['dashboard.read'];
+    await view.rerender(<DashboardScreen />);
+    expect(view.queryByTestId('dashboard-absence-list')).toBeNull();
+  });
+
+  it('keeps the preview searchable when loading fails, then retries from the same list', async () => {
+    const preview = { id: 1, display_name: 'Волкова Анна' };
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({
+      ...emptyDashboard(), absences_today: { count: 10, items: [preview] },
+    });
+    jest.mocked(hubApi.getHubAbsences).mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce([preview, { id: 10, display_name: 'Павлов Дмитрий' }]);
+    const view = await render(<DashboardScreen />);
+    await fireEvent.press(await view.findByLabelText('Отсутствуют сегодня: 10'));
+    const retry = await view.findByText('Повторить');
+    const list = within(view.getByTestId('dashboard-absence-list'));
+    expect(list.getByText('Волкова Анна')).toBeTruthy();
+    await fireEvent.press(retry);
+    expect(await list.findByText('Павлов Дмитрий')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Закрыть'));
+    expect(view.queryByTestId('dashboard-absence-list')).toBeNull();
   });
 
   it('opens a pending act from the personal dashboard and shows its author only with task access', async () => {

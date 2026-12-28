@@ -53,6 +53,14 @@ describe('dashboard model', () => {
     expect(items.map((item) => item.kind)).toEqual(['overdue', 'review', 'comments', 'ack']);
   });
 
+  it('keeps the entire group and leaves room for review when acts exceed the slot limit', () => {
+    const acts = Array.from({ length: 10 }, (_, index) => ({
+      id: `act-${index}`, integration_kind: 'transfer_act_upload', integration_payload: { pending_groups_total: 1 },
+    }));
+    const items = buildAttentionItems([overdue, ...acts, review, comments], [], { id: 7, username: 'user', role: 'user', permissions: [] }, 3);
+    expect(items.map(item => item.id)).toEqual(['1', ...acts.map(task => task.id), '2']);
+  });
+
   it('returns the five nearest open tasks', () => {
     const nearest = nearestOpenTasks([
       { id: 'done', status: 'done', due_at: '2026-08-01' },
