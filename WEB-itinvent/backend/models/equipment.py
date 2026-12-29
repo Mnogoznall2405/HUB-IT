@@ -26,6 +26,7 @@ class EquipmentBase(BaseModel):
     employee_dept: Optional[str] = Field(None, description="Employee department")
     employee_email: Optional[str] = Field(None, description="Employee email")
     branch_no: Optional[int | str] = Field(None, description="Branch ID")
+    one_c_source: Optional[str] = Field(None, description="Inventory comparison source for assigned items")
     branch_name: Optional[str] = Field(None, description="Branch name")
     loc_no: Optional[int | str] = Field(None, description="Location ID")
     location_name: Optional[str] = Field(None, description="Location name")
@@ -106,6 +107,7 @@ class EquipmentListRow(BaseModel):
 
     ID: Optional[Any] = None
     INV_NO: Optional[Any] = None
+    revision: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
     SERIAL_NO: Optional[Any] = None
     HW_SERIAL_NO: Optional[Any] = None
     part_no: Optional[Any] = None
@@ -367,6 +369,7 @@ class EquipmentActSearchItem(BaseModel):
 
 class EquipmentActSearchResult(BaseModel):
     """One act/document row in inventory act search."""
+    db_id: Optional[str] = None
     doc_no: int = Field(..., description="Internal document id (DOC_NO)")
     doc_number: str = Field("", description="Human-readable document number")
     doc_date: Optional[datetime] = Field(None, description="Document date")

@@ -1,4 +1,8 @@
 import os
+from collections import Counter
+
+from sqlalchemy import text
+from backend.database.equipment_pg_context import equipment_backend
 import asyncio
 import logging
 from typing import List, Dict, Optional
@@ -101,12 +105,84 @@ def fetch_ad_users() -> List[Dict]:
     return users
 
 
+def _sync_postgres(ad_users, db_id, force_update):
+    from backend.database.equipment_runtime import _open_engine
+    from backend.services.database_catalog import get_all_db_configs
+
+    if db_id not in {row["id"] for row in get_all_db_configs()}:
+        raise ValueError("Каталог недоступен")
+    fields = ("lname", "fname", "mname", "display_name", "department", "mail", "title", "phone")
+    logins = [str(user.get("login") or "").strip() for user in ad_users]
+    counts = Counter(login.casefold() for login in logins)
+    inserts, updates = [], []
+    ambiguous = 0
+    engine = _open_engine(True)
+    try:
+        with engine.begin() as conn:
+            # Use the same catalog lock as manual owner creation, including MAX(owner_no).
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:catalog, 712561))"),
+                         {"catalog": db_id})
+            owners = {}
+            last = 0
+            for row in conn.execute(text("""
+                SELECT owner_no,owner_login,owner_lname,owner_fname,owner_mname,owner_display_name,
+                       owner_dept,owner_email,owner_position,owner_phone
+                FROM pilot_import.owners WHERE db_id=:catalog
+            """), {"catalog": db_id}):
+                last = max(last, row.owner_no)
+                key = (row.owner_login or "").strip().casefold()
+                if key:
+                    owners[key] = None if key in owners else row
+            for login, user in zip(logins, ad_users):
+                if not login:
+                    continue
+                key = login.casefold()
+                if counts[key] != 1 or (key in owners and owners[key] is None):
+                    ambiguous += 1
+                    continue
+                values = [str(user.get(field) or "").strip()[:255] for field in fields]
+                if key in owners:
+                    if not force_update:
+                        continue
+                    owner = owners[key]
+                    # Absent LDAP attributes must not erase the inventory's existing data.
+                    values = [new or old for new, old in zip(values, owner[2:])]
+                    if tuple(values) != tuple(owner[2:]):
+                        updates.append(dict(zip(fields, values), catalog=db_id, no=owner.owner_no))
+                else:
+                    last += 1
+                    inserts.append(dict(zip(fields, values), catalog=db_id, no=last, login=login))
+            if inserts:
+                conn.execute(text("""
+                    INSERT INTO pilot_import.owners
+                        (db_id,owner_no,owner_login,owner_dismiss,owner_lname,owner_fname,owner_mname,
+                         owner_display_name,owner_dept,owner_email,owner_position,owner_phone)
+                    VALUES (:catalog,:no,:login,0,:lname,:fname,:mname,:display_name,
+                            :department,:mail,:title,:phone)
+                """), inserts)
+            if updates:
+                conn.execute(text("""
+                    UPDATE pilot_import.owners SET owner_lname=:lname,owner_fname=:fname,
+                        owner_mname=:mname,owner_display_name=:display_name,owner_dept=:department,
+                        owner_email=:mail,owner_position=:title,owner_phone=:phone
+                    WHERE db_id=:catalog AND owner_no=:no
+                """), updates)
+    finally:
+        engine.dispose()
+    return {"added": len(inserts), "updated": len(updates), "errors": 0, "ambiguous": ambiguous}
+
+
 def sync_users_to_db(ad_users: List[Dict], db_id: str, force_update: bool = False) -> dict:
     """
     Sync AD users into a specific IT-Invent database.
     Does NOT delete any existing users. Only performs INSERTs for new users.
     Optionally updates existing users if force_update=True.
     """
+    mode = equipment_backend()
+    if mode == "postgresql-readonly":
+        raise RuntimeError("Каталог доступен только для чтения")
+    if mode == "postgresql":
+        return _sync_postgres(ad_users, db_id, force_update)
     db = get_db(db_id)
     stats = {"added": 0, "updated": 0, "errors": 0}
     
@@ -205,9 +281,20 @@ def run_ad_sync(force_update: bool = False) -> dict:
             
         logger.info(f"Found {len(users)} active users in AD. Syncing to databases...")
         results = {}
-        for db_id in AVAILABLE_DATABASES.keys():
+        catalogs = AVAILABLE_DATABASES.keys()
+        if equipment_backend() != "sqlserver":
+            from backend.services.database_catalog import get_all_db_configs
+            catalogs = [row["id"] for row in get_all_db_configs()]
+        for db_id in catalogs:
             logger.info(f"Syncing to database: {db_id}...")
-            results[db_id] = sync_users_to_db(users, db_id, force_update=force_update)
+            try:
+                results[db_id] = sync_users_to_db(users, db_id, force_update=force_update)
+                logger.info("AD sync catalog=%s counts=%s", db_id, results[db_id])
+            except Exception as exc:
+                logger.error("AD sync catalog=%s failed=%s", db_id, type(exc).__name__)
+                results[db_id] = {"added": 0, "updated": 0, "errors": len(users)}
+        if any(result["errors"] for result in results.values()):
+            return {"status": "error", "results": results, "message": "Ошибка синхронизации справочника"}
             
         return {"status": "success", "results": results, "total_ad_users": len(users)}
     except Exception as e:

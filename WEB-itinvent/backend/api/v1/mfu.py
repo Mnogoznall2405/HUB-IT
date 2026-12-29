@@ -15,6 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 
 from backend.api.deps import get_current_database_id, require_permission
+from backend.api.v1.equipment import runtime_catalog_scope
+from backend.database.equipment_pg_context import current
 from backend.database.equipment_db import get_all_equipment_flat, get_equipment_grouped
 from backend.json_db.works import WorksManager
 from backend.models.auth import User
@@ -287,7 +289,7 @@ def _mfu_devices_cache_key(
     return (db_id or "", int(period_days), int(recent_limit), int(limit), scope_tag)
 
 
-@router.get("/devices")
+@router.get("/devices", dependencies=[Depends(runtime_catalog_scope)])
 async def get_mfu_devices(
     period_days: int = Query(365, ge=1, le=3650),
     recent_limit: int = Query(5, ge=0, le=50),
@@ -415,7 +417,7 @@ async def get_mfu_devices(
     })
 
 
-@router.get("/pages/monthly")
+@router.get("/pages/monthly", dependencies=[Depends(runtime_catalog_scope)])
 async def get_mfu_pages_monthly(
     device_key: str = Query(..., min_length=3, max_length=255),
     months: int = Query(12, ge=1, le=36),
@@ -428,6 +430,9 @@ async def get_mfu_pages_monthly(
     # The key is "<db>|<item id>": an IT owner may ask only for devices of his branches.
     key_db, _sep, _item = normalized_key.partition("|")
     key_db_id = None if key_db == "default" else key_db
+    binding = current()
+    if binding and key_db_id != binding[0].db_id:
+        raise HTTPException(403, "Каталог недоступен")
     scope = await run_in_threadpool(it_object_branch_scope.branch_scope, current_user, key_db_id)
     if scope is not None:
         rows = it_object_branch_scope.filter_rows(

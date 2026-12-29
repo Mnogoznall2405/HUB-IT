@@ -9,7 +9,7 @@ that are shared with the Telegram bot.
 
 import logging
 from typing import Any, Dict, Optional, List
-from fastapi import APIRouter, HTTPException, Depends, Query, status
+from fastapi import APIRouter, HTTPException, Depends, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -62,6 +62,8 @@ from backend.services.excel_export_service import build_statistics_excel
 from backend.services.authorization_service import PERM_DATABASE_READ, PERM_DATABASE_WRITE, PERM_MFU_READ
 from backend.services.equipment_recent_cards_service import equipment_recent_cards_service
 from backend.models.auth import User
+from backend.services.equipment_pg_worklog import journal_manager, record_work
+from backend.database.equipment_pg_writes import EquipmentError
 
 from backend.api.deps import get_current_active_user, get_request_scoped_database_id, require_permission
 
@@ -90,6 +92,17 @@ def _touch_recent_card_safely(
     if user_id <= 0:
         return
     try:
+        from backend.database.equipment_pg_context import equipment_backend
+        if equipment_backend() == "postgresql":
+            from dataclasses import replace
+            from backend.database.equipment_runtime import runtime_reader
+            from backend.services.it_object_branch_scope import branch_scope
+            from backend.services.equipment_pg_service import auxiliary
+
+            pg = replace(runtime_reader(db_id, branch_scope(current_user, db_id)), writable=True)
+            auxiliary(pg, current_user, "cards", "touch", inv_no=inv_no,
+                      action_type=action_type, snapshot=snapshot)
+            return
         equipment_recent_cards_service.touch(
             user_id=user_id,
             db_id=db_id,
@@ -104,9 +117,12 @@ def get_transfer_manager():
     """Dependency injection for TransferManager."""
     return TransferManager()
 
-def get_works_manager():
-    """Dependency injection for WorksManager."""
-    return WorksManager()
+def get_works_manager(
+    db_name: Optional[str] = None,
+    db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    current_user: User = Depends(get_current_active_user),
+):
+    return journal_manager(WorksManager(), current_user, _resolve_scoped_db_name(db_name, db_id, current_user))
 
 def get_cartridge_database():
     """Dependency injection for CartridgeDatabase."""
@@ -256,7 +272,7 @@ async def add_cartridge_replacement(
 ):
     """Add a cartridge replacement record."""
     try:
-        record = await run_in_threadpool(manager.add_cartridge_replacement,
+        record = await run_in_threadpool(record_work, current_user, manager.add_cartridge_replacement,
             printer_model=data.printer_model,
             cartridge_color=data.cartridge_color,
             component_type=data.component_type,
@@ -285,6 +301,8 @@ async def add_cartridge_replacement(
             snapshot=record,
         )
         return CartridgeReplacementResponse(**record)
+    except EquipmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -358,7 +376,7 @@ async def add_battery_replacement(
 ):
     """Add a battery replacement record."""
     try:
-        record = await run_in_threadpool(manager.add_battery_replacement,
+        record = await run_in_threadpool(record_work, current_user, manager.add_battery_replacement,
             serial_number=data.serial_number,
             branch=data.branch,
             location=data.location,
@@ -380,6 +398,8 @@ async def add_battery_replacement(
             snapshot=record,
         )
         return BatteryReplacementResponse(**record)
+    except EquipmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -447,7 +467,7 @@ async def add_component_replacement(
 ):
     """Add a component replacement record."""
     try:
-        record = await run_in_threadpool(manager.add_component_replacement,
+        record = await run_in_threadpool(record_work, current_user, manager.add_component_replacement,
             serial_number=data.serial_number,
             component_type=data.component_type,
             component_model=data.component_model,
@@ -473,6 +493,8 @@ async def add_component_replacement(
             snapshot=record,
         )
         return ComponentReplacementResponse(**record)
+    except EquipmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -546,7 +568,7 @@ async def add_pc_cleaning(
 ):
     """Add a PC cleaning record."""
     try:
-        record = await run_in_threadpool(manager.add_pc_cleaning,
+        record = await run_in_threadpool(record_work, current_user, manager.add_pc_cleaning,
             serial_number=data.serial_number,
             employee=data.employee,
             branch=data.branch,
@@ -568,6 +590,8 @@ async def add_pc_cleaning(
             snapshot=record,
         )
         return PcCleaningResponse(**record)
+    except EquipmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
@@ -605,7 +629,31 @@ async def get_pc_cleanings(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 
 
-@router.get("/works/cleaning/statistics", response_model=PcCleaningStatisticsResponse)
+async def _cleaning_inventory_scope(
+    request: Request,
+    db_name: Optional[str] = None,
+    db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+):
+    from contextlib import asynccontextmanager
+    from backend.api.v1.equipment import postgres_catalog_scope
+    from backend.database.equipment_pg_context import equipment_backend
+    from backend.services.database_catalog import get_all_db_configs
+
+    if equipment_backend() == "sqlserver":
+        yield
+        return
+    if not db_id and current_user.role != "admin":
+        raise HTTPException(400, "Не выбрана база оборудования")
+    catalog = _resolve_scoped_db_name(db_name, db_id, current_user)
+    if catalog not in {row["id"] for row in get_all_db_configs()}:
+        raise HTTPException(403, "Каталог недоступен")
+    async with asynccontextmanager(postgres_catalog_scope)(request, catalog, current_user):
+        yield
+
+
+@router.get("/works/cleaning/statistics", response_model=PcCleaningStatisticsResponse,
+            dependencies=[Depends(_cleaning_inventory_scope)])
 async def get_pc_cleaning_statistics(
     period_days: int = Query(90, ge=1, le=3650),
     db_name: Optional[str] = None,
@@ -626,7 +674,8 @@ async def get_pc_cleaning_statistics(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
 
 
-@router.get("/works/cleaning/statistics/remaining", response_model=PcCleaningRemainingResponse)
+@router.get("/works/cleaning/statistics/remaining", response_model=PcCleaningRemainingResponse,
+            dependencies=[Depends(_cleaning_inventory_scope)])
 async def get_pc_cleaning_remaining(
     period_days: int = Query(90, ge=1, le=3650),
     branch: str = Query(..., min_length=1),
@@ -823,7 +872,7 @@ async def bulk_work(
         try:
             if data.work_type == 'cartridge':
                 printer_model = item.get('model_name', item.get('printer_model', ''))
-                await run_in_threadpool(manager.add_cartridge_replacement,
+                await run_in_threadpool(record_work, current_user, manager.add_cartridge_replacement,
                     printer_model=printer_model,
                     cartridge_color=data.cartridge_color or '',
                     component_type=item.get('component_type', 'cartridge'),
@@ -844,7 +893,7 @@ async def bulk_work(
                     employee=item.get('employee'),
                 )
             elif data.work_type == 'battery':
-                await run_in_threadpool(manager.add_battery_replacement,
+                await run_in_threadpool(record_work, current_user, manager.add_battery_replacement,
                     serial_number=item.get('serial_number') or item.get('serial_no', ''),
                     branch=data.branch,
                     location=data.location,
@@ -858,7 +907,7 @@ async def bulk_work(
                     employee=item.get('employee'),
                 )
             elif data.work_type == 'component':
-                await run_in_threadpool(manager.add_component_replacement,
+                await run_in_threadpool(record_work, current_user, manager.add_component_replacement,
                     serial_number=item.get('serial_number') or item.get('serial_no', ''),
                     component_type=data.component_type or '',
                     component_model=data.component_model or '',
@@ -876,7 +925,7 @@ async def bulk_work(
                     equipment_kind=item.get('equipment_kind'),
                 )
             elif data.work_type == 'cleaning':
-                await run_in_threadpool(manager.add_pc_cleaning,
+                await run_in_threadpool(record_work, current_user, manager.add_pc_cleaning,
                     serial_number=item.get('serial_number') or item.get('serial_no', ''),
                     employee=data.employee or item.get('employee', ''),
                     branch=data.branch,

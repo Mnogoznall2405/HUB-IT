@@ -75,6 +75,15 @@ class DatabaseManager:
         
         Ищет основную базу данных (SQL_SERVER_*) и дополнительные базы (DB_*_*)
         """
+        if os.getenv("HUBIT_EQUIPMENT_BACKEND", "sqlserver").strip().lower() != "sqlserver":
+            from bot.postgres_inventory import catalogs
+
+            for name in catalogs():
+                config = DatabaseConfig(server="postgresql", database=name, username="", password="")
+                label = "🏢 ITINVENT (Основная)" if name == "ITINVENT" else f"🗄️ {name}"
+                self.databases[name] = DatabaseInfo(name=name, config=config, display_name=label)
+            return
+
         # Загружаем основную базу данных ITINVENT
         main_config = DatabaseConfig(
             server=os.getenv('SQL_SERVER_HOST', ''),

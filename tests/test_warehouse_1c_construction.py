@@ -163,7 +163,7 @@ def test_managed_object_merges_multiple_1c_groups_before_pagination():
     )
     definitions = [
         {
-            "id": "construction-easi",
+            "id": "bsbf-easi",
             "name": "ЕАСИ — единый объект",
             "is_active": True,
             "groups": [
@@ -190,7 +190,7 @@ def test_managed_object_merges_multiple_1c_groups_before_pagination():
 
     assert signature
     assert len(merged) == 1
-    assert merged[0]["object_ref"] == "managed:construction-easi"
+    assert merged[0]["object_ref"] == "managed:bsbf-easi"
     assert merged[0]["request_count"] == 2
     assert set(merged[0]["warehouse_names"]) == {"Склад ЕАСИ", "Склад объекта 2"}
     assert result["summary"]["project_count"] == 1
@@ -294,7 +294,7 @@ def test_construction_api_requires_dedicated_permission(monkeypatch):
         raise AssertionError("1C must not be queried without construction.read")
 
     monkeypatch.setattr(
-        construction_api.warehouse_1c_service,
+        construction_api.construction_bsbf,
         "get_construction_objects",
         must_not_run,
     )
@@ -325,7 +325,7 @@ def test_construction_management_write_accepts_individual_permission(monkeypatch
         def save_object(self, **kwargs):
             calls.append(kwargs)
             return {
-                "id": "construction-easi",
+                "id": "bsbf-easi",
                 "name": kwargs["name"],
                 "is_active": True,
                 "groups": kwargs["groups"],
@@ -337,6 +337,10 @@ def test_construction_management_write_accepts_individual_permission(monkeypatch
         return {"project_lead": None, "pto_manager": None, "umto_coordinator": None}
 
     monkeypatch.setattr(construction_api, "_management_service", lambda: FakeManagementService())
+    monkeypatch.setattr(construction_api, "current_sites", lambda: {
+        "bsbf-easi": {"object_ref": "bsbf-easi", "name": "ЕАСИ",
+                      "source_groups": [{"group_ref": GROUP_ONE, "group_name": "ЕАСИ"}]}
+    })
     monkeypatch.setattr(construction_api, "_resolve_role_candidates", fake_resolve)
     client = _api_client(permissions=["construction.write"])
 
@@ -350,7 +354,7 @@ def test_construction_management_write_accepts_individual_permission(monkeypatch
     )
 
     assert response.status_code == 201
-    assert response.json()["id"] == "construction-easi"
+    assert response.json()["id"] == "bsbf-easi"
     assert calls[0]["actor_user_id"] == 43
 
 
@@ -418,7 +422,7 @@ def test_construction_api_allows_individual_permission_and_admin(monkeypatch, ro
         }
 
     monkeypatch.setattr(
-        construction_api.warehouse_1c_service,
+        construction_api.construction_bsbf,
         "get_construction_objects",
         fake_list,
     )
@@ -428,3 +432,78 @@ def test_construction_api_allows_individual_permission_and_admin(monkeypatch, ro
 
     assert response.status_code == 200
     assert response.json()["items"] == []
+
+def test_bsbf_sites_use_projects_only_and_isolate_old_cards(monkeypatch):
+    from backend.services import construction_bsbf as source
+
+    rows = [
+        request_row(request_ref=str(i), group_ref=project, group_name=name, parent=parent)
+        for i, (project, name, parent) in enumerate([
+            (GROUP_ONE, "МФЦ", "child"), (GROUP_ONE, "МФЦ", ""),
+            (GROUP_TWO, "База", "С00005337"), ("", "", "child"),
+            ("33333333-3333-3333-3333-333333333333", "Новый", "new"),
+        ])
+    ]
+    snapshot = source.build_sites(rows, {"child": ("С00005336", "Вложенный"), "new": ("", "Новая площадка")})
+    monkeypatch.setattr(source, "portfolio", ConstructionSnapshotStore(loader=lambda _: snapshot))
+
+    class Management:
+        def get_snapshot_definitions(self):
+            return [{"id": "construction-old", "name": "Камчатка", "groups": [{"group_ref": GROUP_ONE}]}]
+
+        def get_object(self, *args, **kwargs):
+            raise ValueError("Объект не найден")
+
+    monkeypatch.setattr(construction_api, "get_construction_management_service", Management)
+    client = _api_client(permissions=["construction.read", "construction.write"])
+    root = "/construction/objects"
+    page = client.get(root).json()
+    assert {i["name"] for i in page["items"] if i["kind"] == "project"} == {"Сеяха", "Новая площадка"}
+    assert client.get(root, params={"cursor": "W10"}).status_code == 400
+    assert page["summary"]["unassigned_request_count"] == 1
+    site, = client.get(root, params={"q": "МФЦ"}).json()["items"]
+    assert site["request_count"] == 3
+    assert {g["group_ref"] for g in client.get(root + "/bsbf-25").json()["groups"]} == {GROUP_ONE, GROUP_TWO}
+    assert client.get(root + "/construction-old").status_code == 404
+    assert client.get(root + "/" + GROUP_ONE).status_code == 404
+    assert client.get(root + "/construction-old/work-progress").status_code == 404
+    assert client.get(root + "/bsbf-25/directions/33333333-3333-3333-3333-333333333333").status_code == 404
+    assert client.post("/construction/management/objects", json={
+        "name": "Сеяха", "groups": [{"group_ref": GROUP_ONE}],
+    }).status_code == 409
+
+
+def test_bsbf_keeps_history_and_enables_work_only_for_saved_projects(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from backend.services import construction_bsbf as source
+    from backend.services.construction_management_service import ConstructionManagementService
+
+    management = ConstructionManagementService(database_url=f"sqlite+pysqlite:///{tmp_path / 'sites.db'}")
+    monkeypatch.setattr(construction_api, "get_construction_management_service", lambda: management)
+    old = request_row(group_ref=GROUP_ONE, group_name="Автопарк", parent="С00005795")
+    new = request_row(group_ref=GROUP_TWO, group_name="База", parent="С00005795")
+    snapshot = source.build_sites([], {}, history=[old])
+    monkeypatch.setattr(source, "portfolio", ConstructionSnapshotStore(loader=lambda _: snapshot))
+    client = _api_client(permissions=["construction.read", "construction.write"])
+    root = "/construction/objects/bsbf-10"
+    site = client.get(root).json()
+    assert site["groups"][0]["request_count"] == 0
+    payload = {"name": site["name"], "groups": site["groups"]}
+    gate = Barrier(2)
+
+    def configure(_):
+        gate.wait(timeout=5)
+        return client.post("/construction/management/objects", json=payload).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(configure, range(2))) == [201, 409]
+    assert len(management.list_objects()) == 1
+    snapshot = source.build_sites([new], {}, history=[old])
+    monkeypatch.setattr(source, "portfolio", ConstructionSnapshotStore(loader=lambda _: snapshot))
+    assert client.get(root + "/directions/" + GROUP_ONE).json()["managed"]
+    assert not client.get(root + "/directions/" + GROUP_TWO).json()["managed"]
+    updated = client.get(root).json()
+    payload.update(groups=updated["groups"], expected_updated_at=updated["updated_at"])
+    assert client.put("/construction/management/objects/bsbf-10", json=payload).status_code == 200
+    assert client.get(root + "/directions/" + GROUP_TWO).json()["managed"]

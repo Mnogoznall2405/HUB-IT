@@ -99,11 +99,21 @@ def permitted_branches(user, database_id: str) -> set[str] | None:
     from backend.database import queries
     from backend.services import it_object_branch_scope
 
-    scope = it_object_branch_scope.branch_scope(user, database_id)
-    if scope is None:
-        return None
-    # The journals store names, not IDs. An ambiguous name cannot establish ownership.
-    directory = queries.get_all_branches(database_id)
+    from backend.database.equipment_pg_context import current, equipment_backend
+    if equipment_backend() == "sqlserver":
+        scope = it_object_branch_scope.branch_scope(user, database_id)
+        if scope is None:
+            return None
+        directory = queries.get_all_branches(database_id)
+    else:
+        # Count collisions across the directory before applying the vetted catalog's scope.
+        pg, _ = current()
+        if pg.db_id != database_id:
+            raise PermissionError("Недоступная база журнала.")
+        scope = pg.scope
+        if scope is None:
+            return None
+        directory = pg._rows("SELECT branch_no AS id, branch_name AS name FROM pilot_import.branches WHERE db_id=:db")
     names = Counter(_normalize_text(row.get("name")).casefold() for row in directory)
     return {
         name for row in it_object_branch_scope.filter_branch_directory(directory, scope)
@@ -208,7 +218,8 @@ class WorksStatisticsTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к полной статистике по всем базам инвентаризации.")
         kind = args.kind if isinstance(args, WorksStatisticsArgs) else "mfu"
         context.raise_if_cancelled()
-        manager = WorksManager(strict_inventory=True)
+        from backend.database.equipment_pg_context import equipment_backend
+        manager = WorksManager(strict_inventory=True) if equipment_backend() == "sqlserver" else None
         now = datetime.now()
 
         def period(first, last):

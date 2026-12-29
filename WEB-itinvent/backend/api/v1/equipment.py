@@ -1,7 +1,8 @@
 ﻿"""
 Equipment API endpoints - search, retrieve and update equipment information.
 """
-from typing import Optional, Any, List, Literal
+from contextlib import asynccontextmanager
+from typing import Annotated, AsyncIterator, Optional, Any, List, Literal
 from datetime import date
 from urllib.parse import quote
 
@@ -9,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException, R
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 import asyncio
 import mimetypes
 import os
@@ -19,12 +21,18 @@ from backend.api.deps import (
     ensure_user_permission,
     get_current_active_user,
     get_current_admin_user,
+    get_current_database_id,
     get_request_scoped_database_id,
     require_any_permission,
     require_permission,
 )
 from backend.database import queries
-from backend.database import equipment_photos
+from backend.database import equipment_photos, equipment_pg_documents as pg_docs
+from backend.database.equipment_pg_reads import PostgresEquipmentReads
+from backend.services import equipment_pg_photos as pg_photos, equipment_pg_service as pg_service
+from backend.services import equipment_pg_quality as pg_quality, equipment_pg_acts as pg_acts
+from backend.services import equipment_pg_followup as pg_followup, equipment_pg_ocr as pg_ocr
+from backend.services import equipment_pg_transfer as pg_transfer, equipment_pg_tasks as pg_tasks
 from backend.database.employee_history_reads import get_employee_history as read_employee_history
 from backend.database.connection import get_db
 from backend.database.equipment_db import get_equipment_data_version, invalidate_equipment_cache
@@ -144,8 +152,97 @@ _DATABASE_ACCESS_PERMISSIONS = (
     PERM_DATABASE_DELETE_EQUIPMENT,
 )
 
+# Deny new routes by default in the isolated app, before any legacy dependencies run.
+_PG_READS = {
+    "get_transfer_act_job",
+    "get_quality_summary", "list_quality_issues", "export_quality_issues",
+    "get_employee_equipment",
+    "get_all_consumables_grouped",
+    "get_consumables_lookup",
+    "get_consumable_by_id",
+    "download_transfer_act",
+    "search_by_serial",
+    "search_universal",
+    "search_by_employee",
+    "get_employee_history",
+    "get_all_equipment",
+    "get_equipment_by_inv_nos",
+    "get_equipment_current_acts",
+    "get_branches",
+    "get_all_locations",
+    "get_locations",
+    "get_equipment_types",
+    "get_models_by_type",
+    "get_equipment_types_raw",
+    "get_statuses",
+    "search_owners",
+    "get_owner_departments",
+    "get_all_equipment_grouped",
+    "get_branches_list",
+    "list_latest_equipment_acts",
+    "search_equipment_acts",
+    "download_equipment_act_file",
+    "inspect_equipment_act_file",
+    "get_equipment_acts",
+    "get_equipment_history",
+    "list_equipment_photos",
+    "get_equipment_photo_content",
+    "get_equipment_by_inv",
+}
+_PG_WRITES = {
+    "create_equipment", "update_equipment_by_inv", "transfer_equipment_location",
+    "create_consumable",
+    "consume_consumable",
+    "update_consumable_qty",
+    "transfer_equipment",
+    "create_transfer_act_without_move",
+    "verify_equipment_photo", "reject_equipment_photo", "update_equipment_photo_reject_reason",
+    "unverify_equipment_photo", "rotate_equipment_photo", "upload_equipment_photo",
+    "list_one_c_marks",
+    "set_one_c_mark",
+    "clear_one_c_mark",
+    "get_recent_equipment_cards",
+    "touch_recent_equipment_card",
+    "remove_recent_equipment_card",
+    "clear_recent_equipment_cards",
+    "get_recent_equipment_acts",
+    "touch_recent_equipment_act",
+    "remove_recent_equipment_act",
+    "clear_recent_equipment_acts",
+    "create_equipment_photo_upload", "get_equipment_photo_upload", "put_equipment_photo_upload_chunk",
+    "complete_equipment_photo_upload", "abort_equipment_photo_upload",
+    "list_photo_review", "get_photo_review_summary", "get_photo_ocr_summary",
+    "delete_equipment_by_inv", "delete_consumable", "delete_equipment_photo",
+    "parse_uploaded_act", "get_uploaded_act_parse_draft", "commit_uploaded_act",
+    "run_photo_ocr", "send_transfer_acts", "get_transfer_act_reminder", "send_uploaded_act_email",
+    "transfer_equipment_to_db", "download_db_transfer_file", "email_db_transfer_file",
+}
+
+
+async def _guard_equipment_backend(request: Request):
+    from backend.database.equipment_pg_context import equipment_backend
+
+    reader = getattr(request.app.state, "equipment_read_engine", None)
+    writer = getattr(request.app.state, "equipment_write_engine", None)
+    mode = equipment_backend()
+    if (mode != "sqlserver" and reader is None
+            or mode == "postgresql" and writer is None
+            or mode == "postgresql-readonly" and writer is not None
+            or writer is not None and writer is not reader):
+        raise HTTPException(503, "Конфигурация базы оборудования не согласована")
+    if reader is None:
+        return
+    endpoint = request.scope["endpoint"].__name__
+    if endpoint in _PG_READS:
+        return
+    if endpoint not in _PG_WRITES:
+        raise HTTPException(501, "Операция пока недоступна на PostgreSQL")
+    if writer is None:
+        raise HTTPException(403, "Копия оборудования доступна только для чтения")
+
+
 router = APIRouter(
-    dependencies=[Depends(require_any_permission(_DATABASE_ACCESS_PERMISSIONS))]
+    dependencies=[Depends(require_any_permission(_DATABASE_ACCESS_PERMISSIONS)), Depends(_guard_equipment_backend)]
 )
 logger = logging.getLogger(__name__)
 
@@ -959,6 +1056,92 @@ async def _branch_scope(user: User, db_id: Optional[str]) -> Optional[frozenset[
     return await run_in_threadpool(it_object_branch_scope.branch_scope, user, db_id)
 
 
+async def _postgres_reads(
+    request: Request,
+    db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    user: User = Depends(get_current_active_user),
+) -> AsyncIterator[Optional[PostgresEquipmentReads]]:
+    """Only an isolated application's composition root can supply the snapshot engine."""
+    engine = getattr(request.app.state, "equipment_read_engine", None)
+    if engine is None:
+        yield None
+        return
+    if not db_id:
+        from backend.config import config
+        db_id = config.database.database
+    if not db_id:
+        raise HTTPException(status_code=400, detail="Не выбрана база оборудования")
+    scope = await _branch_scope(user, db_id)
+    if request.scope["endpoint"].__name__ in {
+        "get_transfer_act_reminder", "parse_uploaded_act", "get_uploaded_act_parse_draft",
+        "commit_uploaded_act", "send_uploaded_act_email",
+    }:
+        # Recheck the portal branch cache against active assignments before
+        # exposing a reminder or touching the signed document. Keep the
+        # engine and write policy provided by the application's lifespan.
+        from backend.ai_chat.inventory_scope import _branches
+        ensure_user_permission(user, PERM_DATABASE_WRITE)
+        try:
+            verified = await run_in_threadpool(_branches, user, db_id)
+        except PermissionError:
+            raise HTTPException(403, "Не удалось подтвердить доступ к филиалам") from None
+        except Exception:
+            raise HTTPException(503, "Не удалось проверить доступ к филиалам") from None
+        if scope != verified:
+            raise HTTPException(403, "Изменились права на филиалы")
+    try:
+        writable = getattr(request.app.state, "equipment_write_engine", None) is engine
+        pg = PostgresEquipmentReads(engine, db_id, scope, writable, request.headers.get("Idempotency-Key"),
+                                    request.headers.get("If-Match"), getattr(request.app.state, "equipment_chunk_root", None),
+                                    getattr(request.app.state, "equipment_mail_sender", None),
+                                    getattr(request.app.state, "equipment_photo_recognizer", None),
+                                    getattr(request.app.state, "equipment_tasks", None),
+                                    getattr(request.app.state, "equipment_task_controller", None))
+        yield pg
+    except pg_service.EquipmentError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="База оборудования недоступна") from None
+
+
+SnapshotReads = Annotated[Optional[PostgresEquipmentReads], Depends(_postgres_reads)]
+
+
+async def postgres_catalog_scope(
+    request: Request,
+    db_id: Optional[str] = Depends(get_current_database_id),
+    user: User = Depends(get_current_active_user),
+) -> AsyncIterator[None]:
+    """Opt in on isolated, single-catalog partner routes only. Keep their permission checks."""
+    from backend.database.equipment_pg_context import bind
+
+    if not db_id:
+        raise HTTPException(400, "Не выбрана база оборудования")
+    if any(value.strip() and value.strip() != db_id for value in request.query_params.getlist("db_id")):
+        raise HTTPException(403, "Каталог недоступен")
+    async with asynccontextmanager(_postgres_reads)(request, db_id, user) as pg:
+        if pg is None:
+            raise HTTPException(503, "База оборудования недоступна")
+        with bind(pg, user):
+            yield
+
+
+async def runtime_catalog_scope(
+    request: Request,
+    user: User = Depends(get_current_active_user),
+) -> AsyncIterator[None]:
+    """Route single-catalog integrations only when configured for PostgreSQL."""
+    from backend.database.equipment_pg_context import equipment_backend
+
+    if equipment_backend() == "sqlserver":
+        yield
+        return
+    db_id = await get_current_database_id(
+        request.headers.get("X-Database-ID"), request.cookies.get("selected_database"), user)
+    async with asynccontextmanager(postgres_catalog_scope)(request, db_id, user):
+        yield
+
+
 def _scope_kwargs(scope: Optional[frozenset[int]]) -> dict[str, Any]:
     return {} if scope is None else {"branch_nos": sorted(scope)}
 
@@ -1009,9 +1192,28 @@ async def _ensure_photo_item_in_scope(
     item_id: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ) -> None:
     """Route dependency of the photo endpoints: an IT owner reaches photos of his branches only."""
+    if pg:
+        # The writer checks item scope inside the same transaction as the mutation.
+        return
     await _ensure_item_in_scope(item_id, db_id, await _branch_scope(current_user, db_id))
+
+
+async def _photo_reads(
+    item_id: int,
+    db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
+) -> Optional[PostgresEquipmentReads]:
+    if not pg:
+        await _ensure_photo_item_in_scope(item_id, db_id, current_user)
+    # Snapshot SELECTs enforce catalog, branch and photo ownership in the same statement.
+    return pg
+
+
+PhotoReads = Annotated[Optional[PostgresEquipmentReads], Depends(_photo_reads)]
 
 
 async def _ensure_doc_in_scope(doc_no: Any, db_id: Optional[str], scope: Optional[frozenset[int]]) -> None:
@@ -1051,7 +1253,8 @@ async def _ensure_consumable_in_scope(
 async def search_by_serial(
     q: str = Query(..., min_length=1, description="Serial number or inventory number to search"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Search equipment by serial number, hardware serial, or inventory number.
@@ -1065,10 +1268,13 @@ async def search_by_serial(
     if not q or len(q.strip()) == 0:
         return EquipmentSearchResponse(found=False, equipment=[])
 
-    scope = await _branch_scope(current_user, db_id)
-    results = await run_in_threadpool(
-        lambda: queries.search_equipment_by_serial(q, db_id, **_scope_kwargs(scope))
-    )
+    if pg:
+        results = await run_in_threadpool(pg.serial, q)
+    else:
+        scope = await _branch_scope(current_user, db_id)
+        results = await run_in_threadpool(
+            lambda: queries.search_equipment_by_serial(q, db_id, **_scope_kwargs(scope))
+        )
 
     # The query selects INV_NO/SERIAL_NO/HW_SERIAL_NO/PART_NO in upper case
     # (other consumers rely on that); the response model wants lower case.
@@ -1102,7 +1308,8 @@ async def search_universal(
     type_no: Optional[int] = Query(None, description="Optional CI_TYPES.TYPE_NO filter"),
     field: Optional[str] = Query(None, description="Optional single-field search scope"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Universal search across all equipment fields.
@@ -1120,6 +1327,11 @@ async def search_universal(
     if (not q or len(q.strip()) == 0) and type_no is None:
         return {"equipment": [], "total": 0, "page": 1, "pages": 0}
 
+    if pg:
+        version = await run_in_threadpool(pg.version)
+        result = await run_in_threadpool(pg.universal, q, page, limit, type_no, field)
+        return {**result, "data_version": version}
+
     scope = await _branch_scope(current_user, db_id)
     result = await run_in_threadpool(
         lambda: queries.search_equipment_universal(q, page, limit, db_id, type_no, field, **_scope_kwargs(scope))
@@ -1135,7 +1347,8 @@ async def search_by_employee(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(50, ge=1, le=200, description="Results per page"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Search employees by name or department.
@@ -1151,7 +1364,10 @@ async def search_by_employee(
     if not q or len(q.strip()) == 0:
         return EmployeeSearchResponse(employees=[], total=0, page=page, pages=0)
 
-    results = await run_in_threadpool(queries.search_employees, q, page, limit, db_id)
+    results = (
+        await run_in_threadpool(pg.employees, q, page, limit) if pg
+        else await run_in_threadpool(queries.search_employees, q, page, limit, db_id)
+    )
 
     return EmployeeSearchResponse(**results)
 
@@ -1167,6 +1383,7 @@ async def get_employee_history(
     limit: int = Query(50, ge=1, le=200),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     if owner_no <= 0:
         raise HTTPException(status_code=422, detail="owner_no must be positive")
@@ -1174,6 +1391,10 @@ async def get_employee_history(
         raise HTTPException(status_code=422, detail="Дата начала должна быть не позже даты окончания")
     if date_to == date.max:
         raise HTTPException(status_code=422, detail="Дата окончания выходит за допустимый диапазон")
+    if pg:
+        return await run_in_threadpool(
+            pg_docs.employee_history, pg, owner_no, date_from, date_to, direction, q, page, limit
+        )
     return await run_in_threadpool(
         read_employee_history, owner_no, db_id,
         date_from=date_from, date_to=date_to, direction=direction, q=q, page=page, limit=limit,
@@ -1186,7 +1407,8 @@ async def get_employee_equipment(
     all_databases: bool = Query(False, description="Search across all configured Hub databases"),
     employee_name: str = Query("", max_length=200, description="FIO used to resolve owner in other DBs"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment assigned to a specific employee.
@@ -1199,6 +1421,31 @@ async def get_employee_equipment(
     Returns:
         EquipmentSearchResponse with employee's equipment
     """
+    if pg:
+        if not all_databases:
+            rows = await run_in_threadpool(pg_service.assigned, pg, owner_no)
+            return EquipmentSearchResponse(found=bool(rows), equipment=rows)
+        if str(current_user.role or "").strip().lower() != "admin":
+            raise HTTPException(403, "Поиск по всем базам доступен только администраторам")
+        from backend.api.v1.database import get_all_db_configs
+        configs = await run_in_threadpool(get_all_db_configs)
+        rows = []
+        for cfg in configs or [{"id": pg.db_id}]:
+            catalog = cfg["id"]
+            current = catalog == pg.db_id
+            if not current and not employee_name.strip():
+                continue
+            scope = await _branch_scope(current_user, catalog)
+            other = PostgresEquipmentReads(pg.engine, catalog, scope)
+            matched = await run_in_threadpool(
+                pg_service.assigned, other, owner_no, None if current else employee_name.strip()
+            )
+            for row in matched:
+                row.update(hub_db_id=catalog, hub_db_name=cfg.get("name") or catalog,
+                           is_current_db=current, hub_owner_no=row["empl_no"])
+            rows.extend(matched)
+        return EquipmentSearchResponse(found=bool(rows), equipment=rows)
+
     db_errors: list[str] = []
     if all_databases:
         if str(current_user.role or "").strip().lower() != "admin":
@@ -1238,7 +1485,8 @@ async def get_all_equipment(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(50, ge=1, le=200, description="Results per page"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment from database with pagination.
@@ -1250,6 +1498,9 @@ async def get_all_equipment(
     Returns:
         EquipmentListResponse with paginated equipment list
     """
+    if pg:
+        return EquipmentListResponse(**await run_in_threadpool(pg.equipment, page, limit))
+
     scope = await _branch_scope(current_user, db_id)
     result = await run_in_threadpool(queries.get_all_equipment, page, limit, db_id)
     if scope is not None:
@@ -1264,6 +1515,7 @@ async def get_equipment_by_inv_nos(
     payload: EquipmentByInvNosRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Batch load equipment cards by inventory numbers.
@@ -1278,13 +1530,12 @@ async def get_equipment_by_inv_nos(
     if not normalized_inv_nos:
         return {"equipment": [], "not_found": [], "requested": 0}
 
-    rows = await run_in_threadpool(
-        queries.get_equipment_items_by_inv_nos,
-        normalized_inv_nos,
-        db_id,
-    )
-    # Items outside an IT owner's branches are reported as not found, like missing ones.
-    rows = it_object_branch_scope.filter_rows(rows, await _branch_scope(current_user, db_id))
+    if pg:
+        version = await run_in_threadpool(pg.version)
+        rows = await run_in_threadpool(pg.cards, normalized_inv_nos)
+    else:
+        rows = await run_in_threadpool(queries.get_equipment_items_by_inv_nos, normalized_inv_nos, db_id)
+        rows = it_object_branch_scope.filter_rows(rows, await _branch_scope(current_user, db_id))
 
     def _match_key(value: object) -> str:
         token = queries._normalize_inv_no_token(value)
@@ -1309,7 +1560,7 @@ async def get_equipment_by_inv_nos(
         "equipment": equipment,
         "not_found": not_found,
         "requested": len(normalized_inv_nos),
-        "data_version": await run_in_threadpool(get_equipment_data_version, db_id),
+        "data_version": version if pg else await run_in_threadpool(get_equipment_data_version, db_id),
     }
 
 
@@ -1322,8 +1573,14 @@ async def list_photo_review(
     q: str = Query("", max_length=100),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """Queue of rejected / not yet checked photos of the current database."""
+    if pg:
+        return await run_in_threadpool(
+            pg_quality.review_queue, pg, current_user, _photo_user_aliases(current_user),
+            since_days, status_filter, q, limit, offset,
+        )
     try:
         payload = await run_in_threadpool(
             lambda: equipment_photo_review_service.list_review(
@@ -1352,8 +1609,13 @@ async def get_photo_review_summary(
     refresh: bool = Query(False, description="Bypass the 60 s summary cache (after own actions)"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """Counters for the review-queue badge."""
+    if pg:
+        return await run_in_threadpool(
+            pg_quality.review_queue, pg, current_user, _photo_user_aliases(current_user), since_days,
+        )
     try:
         payload = await run_in_threadpool(
             lambda: equipment_photo_review_service.review_summary(
@@ -1377,8 +1639,13 @@ async def get_photo_review_summary(
 async def get_photo_ocr_summary(
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """Coverage of the serial-number recognition on photos (current database)."""
+    if pg:
+        return await run_in_threadpool(
+            pg_ocr.summary, pg,
+        )
     payload = await run_in_threadpool(
         lambda: equipment_photo_ocr_service.summary(db_id=db_id, get_db_fn=queries.get_db)
     )
@@ -1391,8 +1658,15 @@ async def run_photo_ocr(
     background_tasks: BackgroundTasks,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_admin_user),
+    pg: SnapshotReads = None,
 ):
     """Start recognising the next batch of photos in the background (administrator, paid)."""
+    if pg:
+        key = await run_in_threadpool(pg_ocr.reserve, pg)
+        if not key:
+            return EquipmentPhotoOcrRunResponse(started=False, reason="already_running")
+        background_tasks.add_task(pg_ocr.run, pg, key, payload.limit)
+        return EquipmentPhotoOcrRunResponse(started=True)
     try:
         await run_in_threadpool(equipment_photo_ocr_service.ensure_ready)
     except equipment_photo_ocr_service.PhotoOcrDisabledError:
@@ -1428,8 +1702,13 @@ async def get_quality_summary(
     refresh: bool = Query(False, description="Bypass the 5 min cache"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """Per-rule counters of the data-quality panel (current database, read-only)."""
+    if pg:
+        return await run_in_threadpool(
+            pg_quality.summary, pg,
+        )
     try:
         payload = await run_in_threadpool(
             lambda: equipment_quality_service.quality_summary(
@@ -1449,8 +1728,13 @@ async def list_quality_issues(
     q: str = Query("", max_length=100),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """Items that break one data-quality rule."""
+    if pg:
+        return await run_in_threadpool(
+            pg_quality.issues, pg, rule, limit, offset, q,
+        )
     try:
         payload = await run_in_threadpool(
             lambda: equipment_quality_service.list_issues(
@@ -1488,26 +1772,32 @@ async def export_quality_issues(
     q: str = Query("", max_length=100),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """CSV (UTF-8 with BOM, ';' separated) of all rows of one rule, capped at EXPORT_LIMIT."""
     import csv
     import io
 
-    try:
-        payload = await run_in_threadpool(
-            lambda: equipment_quality_service.list_issues(
-                db_id=db_id,
-                rule=rule,
-                limit=equipment_quality_service.EXPORT_LIMIT,
-                offset=0,
-                query=q,
-                get_db_fn=queries.get_db,
+    if pg:
+        payload = await run_in_threadpool(pg_quality.issues, pg, rule, equipment_quality_service.EXPORT_LIMIT, 0, q)
+        if payload["status"] == "unknown":
+            raise _quality_unavailable()
+    else:
+        try:
+            payload = await run_in_threadpool(
+                lambda: equipment_quality_service.list_issues(
+                    db_id=db_id,
+                    rule=rule,
+                    limit=equipment_quality_service.EXPORT_LIMIT,
+                    offset=0,
+                    query=q,
+                    get_db_fn=queries.get_db,
+                )
             )
-        )
-    except equipment_quality_service.UnknownRuleError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Неизвестное правило качества")
-    except equipment_quality_service.QualityUnavailableError:
-        raise _quality_unavailable()
+        except equipment_quality_service.UnknownRuleError:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Неизвестное правило качества")
+        except equipment_quality_service.QualityUnavailableError:
+            raise _quality_unavailable()
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
     writer.writerow([title for _key, title in _QUALITY_CSV_COLUMNS])
@@ -1537,8 +1827,13 @@ def _one_c_mark_unavailable() -> HTTPException:
 async def list_one_c_marks(
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """Manual 1C marks of the current database: {inv_no: {kind, marked_by, marked_at, note}}."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "marks", "list",
+        )
     marks = await run_in_threadpool(equipment_one_c_mark_service.list_marks, db_id)
     return {"marks": marks}
 
@@ -1549,8 +1844,13 @@ async def set_one_c_mark(
     payload: EquipmentOneCMarkRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_ONE_C_MARK)),
+    pg: SnapshotReads = None,
 ):
     """Set the manual «reconciled with 1C» mark (idempotent)."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "marks", "set", inv_no=inv_no, **payload.model_dump(),
+        )
     equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
     if not equipment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Equipment not found")
@@ -1582,8 +1882,13 @@ async def clear_one_c_mark(
     inv_no: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_ONE_C_MARK)),
+    pg: SnapshotReads = None,
 ):
     """Remove the manual mark; the automatic comparison status applies again."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "marks", "remove", inv_no=inv_no,
+        )
     try:
         removed = await run_in_threadpool(equipment_one_c_mark_service.clear_mark, db_id, inv_no)
     except equipment_one_c_mark_service.OneCMarkUnavailableError:
@@ -1600,12 +1905,17 @@ async def get_equipment_current_acts(
     payload: EquipmentCurrentActsRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Lazy batch lookup of the current downloadable act for visible list rows.
 
     Kept off the list-page hot path: the grouped list returns rows without
     act enrich, and the UI calls this once per loaded batch.
     """
+    if pg:
+        rows = await run_in_threadpool(pg_docs.current_acts, pg, payload.item_ids)
+        return EquipmentCurrentActsResponse(items=rows)
+
     item_ids = await _allowed_item_ids(list(payload.item_ids or []), db_id, await _branch_scope(current_user, db_id))
     if not item_ids:
         return EquipmentCurrentActsResponse(items=[])
@@ -1664,8 +1974,13 @@ async def get_recent_equipment_cards(
     limit: int = Query(8, ge=1, le=50),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Get the current user's recent equipment cards for the selected ITINVENT database."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "cards", "list", limit=limit,
+        )
     items = await run_in_threadpool(
         equipment_recent_cards_service.list_recent,
         user_id=current_user.id,
@@ -1680,8 +1995,13 @@ async def touch_recent_equipment_card(
     payload: EquipmentRecentCardTouchRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Upsert a current-user recent equipment card event."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "cards", "touch", **payload.model_dump(),
+        )
     try:
         item = await run_in_threadpool(
             equipment_recent_cards_service.touch,
@@ -1701,8 +2021,13 @@ async def remove_recent_equipment_card(
     inv_no: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Remove one recent equipment card from the current user's selected database scope."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "cards", "remove", inv_no=inv_no,
+        )
     return await run_in_threadpool(
         equipment_recent_cards_service.remove,
         user_id=current_user.id,
@@ -1715,8 +2040,13 @@ async def remove_recent_equipment_card(
 async def clear_recent_equipment_cards(
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Clear all current-user recent equipment cards for the selected database."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "cards", "clear",
+        )
     return await run_in_threadpool(
         equipment_recent_cards_service.clear,
         user_id=current_user.id,
@@ -1729,8 +2059,13 @@ async def get_recent_equipment_acts(
     limit: int = Query(8, ge=1, le=50),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Get the current user's recent act documents for the selected ITINVENT database."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "acts", "list", limit=limit,
+        )
     items = await run_in_threadpool(
         equipment_recent_acts_service.list_recent,
         user_id=current_user.id,
@@ -1745,8 +2080,21 @@ async def touch_recent_equipment_act(
     payload: EquipmentRecentActTouchRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Upsert a current-user recent act document event."""
+    if pg:
+        source = str((payload.snapshot or {}).get("db_id") or "").strip()
+        if source and source != pg.db_id:
+            from dataclasses import replace
+            from backend.api.v1.database import normalize_database_id
+
+            if current_user.role != "admin" or not normalize_database_id(source):
+                raise HTTPException(404, "Акт недоступен в выбранном каталоге")
+            pg = replace(pg, db_id=source, scope=await _branch_scope(current_user, source))
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "acts", "touch", **payload.model_dump(),
+        )
     try:
         item = await run_in_threadpool(
             equipment_recent_acts_service.touch,
@@ -1767,8 +2115,13 @@ async def remove_recent_equipment_act(
     doc_no: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Remove one recent act from the current user's selected database scope."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "acts", "remove", doc_no=doc_no,
+        )
     return await run_in_threadpool(
         equipment_recent_acts_service.remove,
         user_id=current_user.id,
@@ -1781,8 +2134,13 @@ async def remove_recent_equipment_act(
 async def clear_recent_equipment_acts(
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Clear all current-user recent acts for the selected database."""
+    if pg:
+        return await run_in_threadpool(
+            pg_service.auxiliary, pg, current_user, "acts", "clear",
+        )
     return await run_in_threadpool(
         equipment_recent_acts_service.clear,
         user_id=current_user.id,
@@ -1794,7 +2152,8 @@ async def clear_recent_equipment_acts(
 async def get_branches(
     response: Response,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all available branches.
@@ -1804,8 +2163,8 @@ async def get_branches(
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_all_branches_cached
-    branches = await run_in_threadpool(get_all_branches_cached, db_id)
-    scope = await _branch_scope(current_user, db_id)
+    branches = await run_in_threadpool(pg.branches) if pg else await run_in_threadpool(get_all_branches_cached, db_id)
+    scope = pg.scope if pg else await _branch_scope(current_user, db_id)
     if scope is not None:
         # Per-user result: keep it out of shared caches.
         response.headers["Cache-Control"] = "private, no-store"
@@ -1819,7 +2178,8 @@ async def get_all_locations(
     branch_no: Optional[str] = Query(None, description="Optional branch number to prioritize used locations"),
     only_branch: bool = Query(False, description="Return only rooms of branch_no (LOC_BRANCH or used by its items)"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get the full location directory from LOCATIONS.
@@ -1829,6 +2189,10 @@ async def get_all_locations(
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_all_locations_cached
+    if pg:
+        if pg.scope is not None:
+            response.headers["Cache-Control"] = "private, no-store"
+        return await run_in_threadpool(pg.rooms, branch_no, only_branch)
     if only_branch is True and branch_no:
         return await run_in_threadpool(get_all_locations_cached, db_id, branch_no=branch_no, only_branch=True)
     return await run_in_threadpool(get_all_locations_cached, db_id, branch_no=branch_no)
@@ -1839,7 +2203,8 @@ async def get_locations(
     branch_id: str,
     response: Response,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Deprecated compatibility endpoint.
@@ -1852,6 +2217,10 @@ async def get_locations(
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_all_locations_cached
+    if pg:
+        if pg.scope is not None:
+            response.headers["Cache-Control"] = "private, no-store"
+        return await run_in_threadpool(pg.rooms, branch_id)
     return await run_in_threadpool(get_all_locations_cached, db_id, branch_no=branch_id)
 
 
@@ -1860,7 +2229,8 @@ async def get_equipment_types(
     response: Response,
     ci_type: Optional[int] = Query(None, ge=1, le=20, description="Filter by CI_TYPE"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment types.
@@ -1870,7 +2240,7 @@ async def get_equipment_types(
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_all_equipment_types
-    types = await run_in_threadpool(get_all_equipment_types, db_id)
+    types = await run_in_threadpool(pg.types) if pg else await run_in_threadpool(get_all_equipment_types, db_id)
     if ci_type is not None:
         filtered = []
         for entry in types or []:
@@ -1890,19 +2260,23 @@ async def get_models_by_type(
     ci_type: int = Query(1, ge=1, le=20, description="CI_TYPE category"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get equipment models for a selected type.
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_models_by_type_cached
+    if pg:
+        return {"models": await run_in_threadpool(pg.models, type_no, ci_type)}
     return {"models": await run_in_threadpool(get_models_by_type_cached, type_no, db_id, ci_type=ci_type)}
 
 
 @router.get("/types-raw")
 async def get_equipment_types_raw(
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment types using direct SQL query.
@@ -1913,9 +2287,6 @@ async def get_equipment_types_raw(
         FROM CI_TYPES
         ORDER BY TYPE_NAME
     """
-    from backend.database.connection import get_db
-    db = get_db(db_id)
-
     # Прямой SQL запрос для получения типов оборудования
     query = """
         SELECT
@@ -1926,6 +2297,12 @@ async def get_equipment_types_raw(
         ORDER BY TYPE_NAME
     """
 
+    if pg:
+        results = await run_in_threadpool(pg.types)
+        return {"success": True, "query": query.strip(), "count": len(results), "types": results}
+
+    from backend.database.connection import get_db
+    db = get_db(db_id)
     try:
         results = await run_in_threadpool(db.execute_query, query, ())
         return {
@@ -1948,7 +2325,8 @@ async def get_equipment_types_raw(
 async def get_statuses(
     response: Response,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    _: User = Depends(get_current_active_user)
+    _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment statuses.
@@ -1958,6 +2336,8 @@ async def get_statuses(
     """
     _set_dict_cache_headers(response)
     from backend.database.equipment_db import get_all_statuses_cached
+    if pg:
+        return await run_in_threadpool(pg.statuses)
     return await run_in_threadpool(get_all_statuses_cached, db_id)
 
 
@@ -1967,6 +2347,7 @@ async def search_owners(
     limit: int = Query(20, ge=1, le=100, description="Results per page"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Search owners for equipment reassignment/autocomplete.
@@ -1974,6 +2355,8 @@ async def search_owners(
     term = (q or "").strip()
     if not term:
         return {"owners": []}
+    if pg:
+        return {"owners": await run_in_threadpool(pg.owners, term, limit)}
     return {"owners": await run_in_threadpool(queries.search_owners, term, limit, db_id)}
 
 
@@ -1982,10 +2365,13 @@ async def get_owner_departments(
     limit: int = Query(500, ge=1, le=2000, description="Maximum number of departments"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get distinct owner departments for dropdown controls.
     """
+    if pg:
+        return {"departments": await run_in_threadpool(pg.departments, limit)}
     return {"departments": await run_in_threadpool(queries.get_owner_departments, limit, db_id)}
 
 
@@ -1995,7 +2381,8 @@ async def get_all_equipment_grouped(
     limit: int = Query(1000, ge=1, le=10000),
     branch: Optional[str] = Query(None),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get all equipment grouped by branch and location.
@@ -2011,6 +2398,8 @@ async def get_all_equipment_grouped(
     import logging
     logger = logging.getLogger(__name__)
     logger.debug("get_all_equipment_grouped branch=%s db_id=%s", branch, db_id)
+    if pg:
+        return await run_in_threadpool(pg.grouped, page, limit, branch)
 
     from backend.database.equipment_db import get_equipment_grouped, get_equipment_by_branch, get_all_branches
 
@@ -2081,11 +2470,14 @@ async def get_all_consumables_grouped(
     page: int = Query(1, ge=1),
     limit: int = Query(1000, ge=1, le=10000),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get consumables (CI_TYPE = 4) grouped by branch and location.
     """
+    if pg:
+        return await run_in_threadpool(pg.grouped, page, limit, None, stock=True)
     import logging
     logger = logging.getLogger(__name__)
     logger.debug("get_all_consumables_grouped db_id=%s", db_id)
@@ -2120,8 +2512,14 @@ async def get_consumables_lookup(
     limit: int = Query(300, ge=1, le=1000),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Lookup consumables with branch and location metadata."""
+    if pg:
+        return await run_in_threadpool(
+            pg.consumables, type_no=type_no, model=model_name, branch=branch_no,
+            location=loc_no, positive=only_positive_qty, limit=limit,
+        )
     import logging
     logger = logging.getLogger(__name__)
 
@@ -2254,6 +2652,7 @@ async def create_consumable(
     payload: ConsumableCreateRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Create new consumable item (CI_TYPE=4)."""
     branch_no = payload.branch_no
@@ -2270,6 +2669,9 @@ async def create_consumable(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="qty must be greater than 0")
     if model_no is None and not model_name:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="model_name is required when model_no is not provided")
+    if pg:
+        return await run_in_threadpool(pg_service.create_stock, pg, current_user, payload.model_dump())
+
 
     scope = await _branch_scope(current_user, db_id)
     if scope is not None and _to_int(branch_no) not in scope:
@@ -2326,6 +2728,7 @@ async def consume_consumable(
     payload: ConsumableConsumeRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Decrease consumable stock by qty."""
     item_id = _to_int(payload.item_id)
@@ -2335,6 +2738,11 @@ async def consume_consumable(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="qty must be greater than 0")
     if item_id is None and not inv_no:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="item_id or inv_no is required")
+    if pg:
+        try:
+            return await run_in_threadpool(pg_service.stock_qty, pg, current_user, payload.model_dump(), consume=True)
+        except pg_service.StockRejected as exc:
+            raise HTTPException(exc.status, str(exc), headers={"X-Consumable-Outcome": "rejected"}) from None
     await _ensure_consumable_in_scope(item_id, db_id, await _branch_scope(current_user, db_id))
 
     # Durable path: a supplied operation_id (and optionally a bundled works
@@ -2409,6 +2817,7 @@ async def update_consumable_qty(
     payload: ConsumableQtyUpdateRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Set exact consumable quantity."""
     item_id = _to_int(payload.item_id)
@@ -2418,6 +2827,8 @@ async def update_consumable_qty(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="qty must be 0 or greater")
     if item_id is None and not inv_no:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="item_id or inv_no is required")
+    if pg:
+        return await run_in_threadpool(pg_service.stock_qty, pg, current_user, payload.model_dump(), consume=False)
     await _ensure_consumable_in_scope(item_id, db_id, await _branch_scope(current_user, db_id))
 
     changed_by = current_user.username if current_user else "IT-WEB"
@@ -2444,8 +2855,11 @@ async def delete_consumable(
     item_id: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_DELETE)),
+    pg: SnapshotReads = None,
 ):
     """Hard-delete one consumable card from ITEMS (CI_TYPE=4)."""
+    if pg:
+        return await run_in_threadpool(pg_service.remove, pg, current_user, item=item_id)
     await _ensure_consumable_in_scope(item_id, db_id, await _branch_scope(current_user, db_id))
     result = await run_in_threadpool(queries.delete_consumable_by_id, item_id, db_id=db_id)
     if result.get("success"):
@@ -2468,8 +2882,14 @@ async def get_consumable_by_id(
     item_id: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Get one consumable card (CI_TYPE=4) by ITEMS.ID — used by QR deep links."""
+    if pg:
+        rows = await run_in_threadpool(pg.consumables, item=item_id)
+        if not rows:
+            raise HTTPException(404, "Расходник не найден")
+        return rows[0]
     row = await run_in_threadpool(queries.get_consumable_by_id, item_id, db_id)
     if row and not it_object_branch_scope.row_allowed(row, await _branch_scope(current_user, db_id)):
         row = None
@@ -2485,7 +2905,8 @@ async def get_consumable_by_id(
 async def get_branches_list(
     response: Response,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get list of all branches.
@@ -2498,8 +2919,8 @@ async def get_branches_list(
     logger = logging.getLogger(__name__)
     logger.debug("Fetching branches for db_id=%s", db_id)
     from backend.database.equipment_db import get_all_branches
-    branches = await run_in_threadpool(get_all_branches, db_id)
-    scope = await _branch_scope(current_user, db_id)
+    branches = await run_in_threadpool(pg.branches, True) if pg else await run_in_threadpool(get_all_branches, db_id)
+    scope = pg.scope if pg else await _branch_scope(current_user, db_id)
     if scope is not None:
         response.headers["Cache-Control"] = "private, no-store"
         branches = it_object_branch_scope.filter_branch_directory(branches, scope)
@@ -2511,6 +2932,7 @@ async def create_equipment(
     payload: EquipmentCreateRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Create new equipment in ITEMS with automatic inventory number generation.
@@ -2541,6 +2963,11 @@ async def create_equipment(
         mac_address = equipment_quality_service.normalize_mac_address(payload.mac_address)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Некорректный MAC-адрес: нужно 12 шестнадцатеричных символов")
+
+    if pg:
+        data = payload.model_dump()
+        data["mac_address"] = mac_address
+        return await run_in_threadpool(pg_service.create, pg, current_user, data)
 
     scope = await _branch_scope(current_user, db_id)
     if scope is not None and _to_int(branch_no) not in scope:
@@ -2611,6 +3038,7 @@ async def update_equipment_by_inv(
     payload: EquipmentUpdateRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Partially update equipment card fields by inventory number.
@@ -2637,6 +3065,9 @@ async def update_equipment_by_inv(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Некорректный MAC-адрес: нужно 12 шестнадцатеричных символов",
             )
+
+    if pg:
+        return await run_in_threadpool(pg_service.update, pg, current_user, inv_no, updates)
 
     equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
     scope = await _branch_scope(current_user, db_id)
@@ -2770,10 +3201,13 @@ async def delete_equipment_by_inv(
     with_history: bool = Query(False, description="Also delete act links and CI_HISTORY rows"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_DELETE_EQUIPMENT)),
+    pg: SnapshotReads = None,
 ):
     """Hard-delete one equipment card from ITEMS (blocked when acts or history exist unless with_history)."""
     if with_history:
         ensure_user_permission(current_user, PERM_DATABASE_DELETE_EQUIPMENT_HISTORY)
+    if pg:
+        return await run_in_threadpool(pg_service.remove, pg, current_user, inv_no=inv_no, force=with_history)
     await _ensure_inv_nos_in_scope([inv_no], db_id, await _branch_scope(current_user, db_id))
     result = await run_in_threadpool(
         queries.delete_equipment_by_inv, inv_no, db_id=db_id, force=with_history
@@ -2813,6 +3247,7 @@ async def transfer_equipment(
     background_tasks: BackgroundTasks,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Transfer one or multiple equipment items to another employee with CI_HISTORY logging.
@@ -2821,6 +3256,8 @@ async def transfer_equipment(
     inv_nos = _normalize_inv_nos(payload.inv_nos)
     if not inv_nos:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No inventory numbers provided")
+    if pg:
+        return await run_in_threadpool(pg_service.move, pg, current_user, payload.model_dump(), mode="transfer")
     await _ensure_inv_nos_in_scope(
         inv_nos, db_id, await _branch_scope(current_user, db_id), target_branch=getattr(payload, "branch_no", None)
     )
@@ -2851,6 +3288,7 @@ async def transfer_equipment_location(
     background_tasks: BackgroundTasks,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Move one or multiple equipment items to another branch/location only.
@@ -2861,6 +3299,8 @@ async def transfer_equipment_location(
     inv_nos = _normalize_inv_nos(payload.inv_nos)
     if not inv_nos:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No inventory numbers provided")
+    if pg:
+        return await run_in_threadpool(pg_service.move, pg, current_user, payload.model_dump())
     await _ensure_inv_nos_in_scope(
         inv_nos, db_id, await _branch_scope(current_user, db_id), target_branch=getattr(payload, "branch_no", None)
     )
@@ -2906,6 +3346,7 @@ async def create_transfer_act_without_move(
     background_tasks: BackgroundTasks,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Generate handover acts for selected equipment without changing ITEMS or CI_HISTORY.
@@ -2919,6 +3360,8 @@ async def create_transfer_act_without_move(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No inventory numbers provided",
         )
+    if pg:
+        return await run_in_threadpool(pg_service.move, pg, current_user, payload.model_dump(), mode="act_only")
     await _ensure_inv_nos_in_scope(
         inv_nos, db_id, await _branch_scope(current_user, db_id), target_branch=getattr(payload, "branch_no", None)
     )
@@ -2948,7 +3391,10 @@ async def get_transfer_act_job(
     job_id: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
+    if pg:
+        return await run_in_threadpool(pg_service.job, pg, current_user, job_id)
     job = await run_in_threadpool(transfer_act_job_service.get_job, job_id)
     if job is None or not _can_read_transfer_job(job=job, current_user=current_user, db_id=db_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transfer act job not found")
@@ -2963,10 +3409,11 @@ async def send_transfer_acts(
     payload: TransferEmailRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
-    """
-    Send generated transfer acts by email.
-    """
+    """Send generated transfer acts by email."""
+    if pg:
+        return await pg_followup.generated(pg, current_user, payload)
     for act_id in payload.act_ids:
         record = get_act_record(act_id)
         if record is not None and not _is_owner_or_admin(current_user, record.get("created_by_user_id")):
@@ -2995,11 +3442,20 @@ async def send_transfer_acts(
     return TransferEmailResult(**result)
 
 
+async def _pg_transfer_target(user, target):
+    from backend.api.v1.database import normalize_database_id
+
+    if not target or target != await run_in_threadpool(normalize_database_id, target):
+        raise HTTPException(400, "Неизвестный каталог")
+    return await _branch_scope(user, target)
+
+
 @router.post("/transfer/to-db")
 async def transfer_equipment_to_db(
     payload: TransferToDbRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Move equipment to another ITINVENT database: the item gets a fresh INV_NO
@@ -3007,6 +3463,9 @@ async def transfer_equipment_to_db(
     is copied over, a receipt act is created there and the row is removed from
     the source DB.
     """
+    if pg:
+        target_scope = await _pg_transfer_target(current_user, payload.target_db)
+        return await run_in_threadpool(pg_transfer.transfer, pg, current_user, payload.model_dump(), target_scope)
     inv_nos = _normalize_inv_nos(payload.inv_nos)
     if not inv_nos:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No inventory numbers provided")
@@ -3152,11 +3611,16 @@ async def download_db_transfer_file(
     file_no: int,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
     current_db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    pg: SnapshotReads = None,
 ):
     # The transfer explicitly names its destination; a fixed source assignment
     # must not redirect this download into the wrong database.
     try:
-        file = await run_in_threadpool(get_transfer_file, target_db, file_no, current_user, current_db_id)
+        if pg:
+            scope = await _pg_transfer_target(current_user, target_db)
+            file = await run_in_threadpool(pg_transfer.receipt, pg, current_user, target_db, file_no, scope)
+        else:
+            file = await run_in_threadpool(get_transfer_file, target_db, file_no, current_user, current_db_id)
     except DbTransferAccessError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except DbTransferValidationError as exc:
@@ -3174,7 +3638,15 @@ async def email_db_transfer_file(
     payload: DbTransferFileEmailRequest,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
     current_db_id: Optional[str] = Depends(get_request_scoped_database_id),
+    pg: SnapshotReads = None,
 ):
+    if pg:
+        scope = await _pg_transfer_target(current_user, target_db)
+        file = await run_in_threadpool(pg_transfer.receipt, pg, current_user, target_db, file_no, scope)
+        if not await pg_followup.deliver(pg, payload.recipient_email, file["FILE_NAME"], file["FILE_DATA"],
+                                         "Акт переноса техники", "Во вложении акт переноса техники."):
+            raise HTTPException(502, "Не удалось отправить PDF акта")
+        return {"sent": True}
     try:
         file = await run_in_threadpool(get_transfer_file, target_db, file_no, current_user, current_db_id)
     except DbTransferAccessError as exc:
@@ -3195,7 +3667,10 @@ async def email_db_transfer_file(
 async def get_transfer_act_reminder(
     reminder_id: str,
     _: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
+    if pg:
+        return await run_in_threadpool(pg_followup.reminder, pg, _, reminder_id)
     payload = await run_in_threadpool(
         transfer_act_reminder_service.get_reminder,
         reminder_id=reminder_id,
@@ -3214,6 +3689,7 @@ async def parse_uploaded_act(
     ),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Upload signed transfer act PDF and build parse draft.
@@ -3247,6 +3723,8 @@ async def parse_uploaded_act(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Файл пустой",
         )
+    if pg:
+        return await run_in_threadpool(pg_acts.parse, pg, current_user, file_name, file_bytes, manual_mode)
 
     created_by = current_user.username if current_user else "IT-WEB"
     payload = await run_in_threadpool(
@@ -3266,10 +3744,13 @@ async def get_uploaded_act_parse_draft(
     draft_id: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get current parse draft payload.
     """
+    if pg:
+        return await run_in_threadpool(pg_acts.draft, pg, current_user, draft_id)
     try:
         if not _is_owner_or_admin(current_user, get_uploaded_act_draft_owner_id(draft_id)):
             raise DraftNotFoundError("Черновик не найден или срок его действия истек.")
@@ -3290,10 +3771,16 @@ async def commit_uploaded_act(
     payload: UploadedActCommitRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Commit uploaded act draft into DOCS + DOCS_LIST + FILES.
     """
+    if pg:
+        data = payload.model_dump()
+        if pg.tasks is None:
+            pg = await run_in_threadpool(pg_tasks.for_signed_act, pg, current_user, data)
+        return await run_in_threadpool(pg_acts.commit, pg, current_user, data)
     committed_by = current_user.username if current_user else "IT-WEB"
     if hasattr(payload, "model_dump"):
         payload_data = payload.model_dump()
@@ -3393,6 +3880,7 @@ async def send_uploaded_act_email(
     payload: UploadedActEmailSendRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Send uploaded act PDF by email.
@@ -3401,6 +3889,8 @@ async def send_uploaded_act_email(
       - auto: recipients resolved by from_employee/to_employee
       - selected: recipients resolved by owner_nos list
     """
+    if pg:
+        return await pg_followup.uploaded(pg, payload, user=_)
     doc_no = int(payload.doc_no)
     act_file_payload = await run_in_threadpool(
         queries.get_equipment_act_file,
@@ -3593,8 +4083,11 @@ async def list_latest_equipment_acts(
     limit: int = Query(50, ge=1, le=100, description="Maximum number of newest documents to return"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """List newest act/transfer documents for the inventory Acts tab feed."""
+    if pg:
+        return EquipmentActSearchResponse(**await run_in_threadpool(pg_docs.search_acts, pg, "", limit))
     scope = await _branch_scope(current_user, db_id)
     payload = await run_in_threadpool(
         lambda: queries.list_latest_equipment_acts(limit=limit, db_id=db_id, **_scope_kwargs(scope))
@@ -3608,11 +4101,14 @@ async def search_equipment_acts(
     limit: int = Query(50, ge=1, le=50, description="Maximum number of documents to return"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Search act/transfer documents linked to equipment items.
     Empty/short query returns the latest-act feed.
     """
+    if pg:
+        return EquipmentActSearchResponse(**await run_in_threadpool(pg_docs.search_acts, pg, q, limit))
     scope = await _branch_scope(current_user, db_id)
     payload = await run_in_threadpool(
         lambda: queries.search_equipment_acts(q, limit=limit, db_id=db_id, **_scope_kwargs(scope))
@@ -3628,6 +4124,7 @@ async def download_equipment_act_file(
     db_override: Optional[str] = Query(None, alias="db_id", description="Admin-only DB override"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Download/open physical file linked to act/document.
@@ -3635,15 +4132,26 @@ async def download_equipment_act_file(
     effective_db_id = db_id
     if current_user.role == "admin" and db_override and db_override.strip():
         effective_db_id = db_override.strip()
-    await _ensure_doc_in_scope(doc_no, effective_db_id, await _branch_scope(current_user, effective_db_id))
+    if pg:
+        if db_override and db_override.strip() != pg.db_id and current_user.role != "admin":
+            raise HTTPException(404, "Акт недоступен в выбранном каталоге")
+        if current_user.role == "admin" and effective_db_id and effective_db_id != pg.db_id:
+            from backend.api.v1.database import normalize_database_id
 
-    payload = await run_in_threadpool(
-        queries.get_equipment_act_file,
-        doc_no=doc_no,
-        item_id=item_id,
-        inv_no=inv_no,
-        db_id=effective_db_id,
-    )
+            target = await run_in_threadpool(normalize_database_id, effective_db_id)
+            if not target:
+                raise HTTPException(status_code=404, detail="Файл для выбранного акта не найден")
+            pg = PostgresEquipmentReads(pg.engine, target, await _branch_scope(current_user, target))
+        payload = await run_in_threadpool(pg_docs.document_file, pg, doc_no, item_id, inv_no)
+    else:
+        await _ensure_doc_in_scope(doc_no, effective_db_id, await _branch_scope(current_user, effective_db_id))
+        payload = await run_in_threadpool(
+            queries.get_equipment_act_file,
+            doc_no=doc_no,
+            item_id=item_id,
+            inv_no=inv_no,
+            db_id=effective_db_id,
+        )
     if not payload:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -3691,6 +4199,8 @@ async def download_equipment_act_file(
         "X-Act-Source": str(payload.get("source_table") or ""),
         "X-Act-Storage": str(payload.get("storage") or ""),
     }
+    if pg:
+        headers.update({"Vary": "X-Database-ID", "Cache-Control": "private, no-store"})
     return StreamingResponse(iter([file_bytes]), media_type=_act_media_type(content_type), headers=headers)
 
 
@@ -3701,10 +4211,16 @@ async def inspect_equipment_act_file(
     inv_no: Optional[str] = Query(None, description="Optional INV_NO for fallback item lookup"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Debug endpoint: inspect FILES/DOCS storage for act/document.
     """
+    if pg:
+        result = await run_in_threadpool(pg_docs.document_file, pg, doc_no, item_id, inv_no, inspect=True)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Файл для выбранного акта не найден")
+        return result
     await _ensure_doc_in_scope(doc_no, db_id, await _branch_scope(current_user, db_id))
     return await run_in_threadpool(
         queries.inspect_equipment_act_storage,
@@ -3715,29 +4231,44 @@ async def inspect_equipment_act_file(
     )
 
 
+async def _read_card_or_404(inv_no, db_id, current_user, pg):
+    if pg:
+        equipment = await run_in_threadpool(pg.card, inv_no)
+    else:
+        equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
+        if equipment and not it_object_branch_scope.row_allowed(equipment, await _branch_scope(current_user, db_id)):
+            equipment = None
+
+    if not equipment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Equipment with inventory number {inv_no} not found"
+        )
+
+    return equipment
+
+
 @router.get("/{inv_no}/acts")
 async def get_equipment_acts(
     inv_no: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get acts/documents linked to an equipment item by inventory number.
     """
-    equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
-    if equipment and not it_object_branch_scope.row_allowed(equipment, await _branch_scope(current_user, db_id)):
-        equipment = None
-    if not equipment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Equipment with inventory number {inv_no} not found",
-        )
-
-    acts_payload = await run_in_threadpool(queries.get_equipment_acts_by_inv, inv_no, db_id)
-    acts = acts_payload.get("acts") or []
+    equipment = await _read_card_or_404(inv_no, db_id, current_user, pg)
+    if pg:
+        item_id = equipment["id"]
+        acts = await run_in_threadpool(pg_docs.linked_documents, pg, item_id)
+    else:
+        acts_payload = await run_in_threadpool(queries.get_equipment_acts_by_inv, inv_no, db_id)
+        item_id = acts_payload.get("item_id")
+        acts = acts_payload.get("acts") or []
     return {
         "inv_no": str(inv_no),
-        "item_id": acts_payload.get("item_id"),
+        "item_id": item_id,
         "total": len(acts),
         "current_act": acts[0] if acts else None,
         "acts": acts,
@@ -3749,22 +4280,21 @@ async def get_equipment_history(
     inv_no: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """Get transfer history linked to an equipment item by inventory number."""
-    equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
-    if equipment and not it_object_branch_scope.row_allowed(equipment, await _branch_scope(current_user, db_id)):
-        equipment = None
-    if not equipment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Equipment with inventory number {inv_no} not found",
-        )
-
-    history_payload = await run_in_threadpool(queries.get_equipment_history_by_inv, inv_no, db_id)
-    history = history_payload.get("history") or []
+    equipment = await _read_card_or_404(inv_no, db_id, current_user, pg)
+    if pg:
+        item_id = equipment["id"]
+        include_archive = current_user.role == "admin" and not getattr(current_user, "assigned_database", None)
+        history = await run_in_threadpool(pg_docs.history, pg, item_id, include_archive=include_archive)
+    else:
+        history_payload = await run_in_threadpool(queries.get_equipment_history_by_inv, inv_no, db_id)
+        item_id = history_payload.get("item_id")
+        history = history_payload.get("history") or []
     return {
         "inv_no": str(inv_no),
-        "item_id": history_payload.get("item_id"),
+        "item_id": item_id,
         "total": len(history),
         "history": history,
     }
@@ -3774,10 +4304,15 @@ async def get_equipment_history(
 async def download_transfer_act(
     act_id: str,
     current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Download generated transfer act file by act_id.
     """
+    if pg:
+        content = await run_in_threadpool(pg_service.download, pg, current_user, act_id)
+        return Response(content, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="transfer_{act_id}.pdf"'})
     record = get_act_record(act_id) or recover_act_record_from_disk(act_id)
     if not record:
         raise HTTPException(
@@ -3813,38 +4348,48 @@ async def download_transfer_act(
     )
 
 
-@router.get("/{item_id}/photos", response_model=EquipmentPhotoListResponse, dependencies=[Depends(_ensure_photo_item_in_scope)])
+@router.get("/{item_id}/photos", response_model=EquipmentPhotoListResponse)
 async def list_equipment_photos(
     item_id: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(get_current_active_user),
+    pg: PhotoReads = None,
 ):
     """
     List photos attached to an equipment card (FILES FILE_TYPE=0).
     """
-    try:
-        photos = await run_in_threadpool(
-            equipment_photos.list_equipment_photos, item_id, db_id
+    if pg:
+        photos = await run_in_threadpool(pg_docs.photos, pg, item_id)
+        if photos is None:
+            raise HTTPException(status_code=404, detail="Equipment not found")
+        if not pg.writable:
+            return EquipmentPhotoListResponse(item_id=item_id, photos=photos)
+        states, ocr = await run_in_threadpool(pg_photos.read_state, pg, item_id, photos)
+        reject_supported = True
+    else:
+        try:
+            photos = await run_in_threadpool(
+                equipment_photos.list_equipment_photos, item_id, db_id
+            )
+        except equipment_photos.EquipmentNotFoundError:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Equipment not found",
+            )
+        except equipment_photos.PhotoValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        states = await run_in_threadpool(
+            equipment_photo_check_service.list_states, db_id=db_id, item_id=item_id
         )
-    except equipment_photos.EquipmentNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Equipment not found",
+        reject_supported = await run_in_threadpool(equipment_photo_check_service.reject_supported)
+        ocr = await run_in_threadpool(
+            lambda: equipment_photo_ocr_service.describe_item_photos(
+                db_id=db_id, item_id=item_id, photos=photos, get_db_fn=queries.get_db
+            )
         )
-    except equipment_photos.PhotoValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    states = await run_in_threadpool(
-        equipment_photo_check_service.list_states, db_id=db_id, item_id=item_id
-    )
     aliases = _photo_user_aliases(current_user)
     verify_permitted = _user_has_permission(current_user, PERM_DATABASE_PHOTO_VERIFY)
     is_admin = getattr(current_user, "role", "") == "admin"
-    reject_supported = await run_in_threadpool(equipment_photo_check_service.reject_supported)
-    ocr = await run_in_threadpool(
-        lambda: equipment_photo_ocr_service.describe_item_photos(
-            db_id=db_id, item_id=item_id, photos=photos, get_db_fn=queries.get_db
-        )
-    )
     result_photos = []
     for photo in photos:
         state = (states or {}).get(photo["file_no"])
@@ -3896,20 +4441,24 @@ async def list_equipment_photos(
     )
 
 
-@router.get("/{item_id}/photos/{file_no}/content", dependencies=[Depends(_ensure_photo_item_in_scope)])
+@router.get("/{item_id}/photos/{file_no}/content")
 async def get_equipment_photo_content(
     item_id: int,
     file_no: int,
     thumb: bool = Query(False, description="Return FILE_SMALL_IMAGE_DATA preview"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(get_current_active_user),
+    pg: PhotoReads = None,
 ):
     """
     Serve photo bytes for an equipment card (inline image).
     """
-    payload = await run_in_threadpool(
-        equipment_photos.get_equipment_photo, file_no, db_id, item_id=item_id, thumb=thumb
-    )
+    if pg:
+        payload = await run_in_threadpool(pg_docs.photo_content, pg, item_id, file_no, thumb)
+    else:
+        payload = await run_in_threadpool(
+            equipment_photos.get_equipment_photo, file_no, db_id, item_id=item_id, thumb=thumb
+        )
     if not payload or payload.get("data") is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -3925,6 +4474,8 @@ async def get_equipment_photo_content(
         "Content-Disposition": f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded_name}",
         "Cache-Control": "private, max-age=60",
     }
+    if pg:
+        headers.update({"Vary": "X-Database-ID", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
     return StreamingResponse(iter([file_bytes]), media_type=content_type, headers=headers)
 
 
@@ -3952,10 +4503,16 @@ async def verify_equipment_photo(
     file_no: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """
     Mark a photo as verified. The user who uploaded the photo cannot verify it.
     """
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.mark, pg, current_user, item_id, file_no, "verify",
+            _photo_user_aliases(current_user),
+        )
     try:
         state = await run_in_threadpool(
             equipment_photo_check_service.verify_photo,
@@ -3996,11 +4553,17 @@ async def reject_equipment_photo(
     background_tasks: BackgroundTasks,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """
     Reject a photo with a mandatory reason. The user who uploaded the photo cannot reject it.
     The uploader is notified after the response (best effort).
     """
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.mark, pg, current_user, item_id, file_no, "reject",
+            _photo_user_aliases(current_user), payload.reason,
+        )
     try:
         state = await run_in_threadpool(
             equipment_photo_check_service.reject_photo,
@@ -4058,10 +4621,16 @@ async def update_equipment_photo_reject_reason(
     payload: EquipmentPhotoRejectRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """
     Edit the reason of an existing rejection (the one who rejected it or an administrator).
     """
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.mark, pg, current_user, item_id, file_no, "edit",
+            _photo_user_aliases(current_user), payload.reason,
+        )
     try:
         state = await run_in_threadpool(
             equipment_photo_check_service.update_reject_reason,
@@ -4108,10 +4677,16 @@ async def unverify_equipment_photo(
     file_no: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_PHOTO_VERIFY)),
+    pg: SnapshotReads = None,
 ):
     """
     Withdraw a photo verification (the verifier or an administrator).
     """
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.mark, pg, current_user, item_id, file_no, "withdraw",
+            _photo_user_aliases(current_user),
+        )
     try:
         changed = await run_in_threadpool(
             equipment_photo_check_service.unverify_photo,
@@ -4141,6 +4716,7 @@ async def rotate_equipment_photo(
     payload: EquipmentPhotoRotateRequest,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_READ)),
+    pg: SnapshotReads = None,
 ):
     """
     Rotate a photo in place (clockwise). Allowed to whoever may upload photos or check them.
@@ -4152,6 +4728,10 @@ async def rotate_equipment_photo(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Нет права поворачивать фото",
+        )
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.rotate, pg, current_user, item_id, file_no, payload.degrees,
         )
     try:
         result = await run_in_threadpool(
@@ -4216,6 +4796,7 @@ async def upload_equipment_photo(
     description: Optional[str] = Query(None, description="Optional photo description"),
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Upload a photo into FILES for an equipment card (FILE_TYPE=0).
@@ -4227,6 +4808,10 @@ async def upload_equipment_photo(
             status_code=status.HTTP_400_BAD_REQUEST, detail="file exceeds the size limit"
         ),
     )
+    if pg:
+        return await run_in_threadpool(
+            pg_photos.upload, pg, current_user, item_id, file.filename, file_bytes, description,
+        )
     try:
         result = await run_in_threadpool(
             equipment_photos.insert_equipment_photo,
@@ -4271,9 +4856,14 @@ async def create_equipment_photo_upload(
     payload: EquipmentPhotoUploadSessionCreate,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Open a resumable photo upload; repeating the same client_id returns the same session."""
     try:
+        if pg:
+            return await run_in_threadpool(
+                pg_photos.resume, pg, current_user, "create", item=item_id, data=payload.model_dump(),
+            )
         ci_type = await run_in_threadpool(
             equipment_photos.resolve_equipment_ci_type, item_id, db_id, get_db_fn=queries.get_db
         )
@@ -4319,9 +4909,14 @@ async def create_equipment_photo_upload(
 async def get_equipment_photo_upload(
     upload_id: str,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Which chunks the server already has (used to resume after a dropped connection)."""
     try:
+        if pg:
+            return await run_in_threadpool(
+                pg_photos.resume, pg, current_user, "state", upload_id=upload_id,
+            )
         return await run_in_threadpool(
             equipment_photo_upload_service.get_state, upload_id, int(current_user.id)
         )
@@ -4335,10 +4930,15 @@ async def put_equipment_photo_upload_chunk(
     chunk_index: int,
     request: Request,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Store one chunk; re-sending a chunk is safe."""
     payload = await read_body_limited(request, equipment_photo_upload_service.CHUNK_SIZE_BYTES)
     try:
+        if pg:
+            return await run_in_threadpool(
+                pg_photos.resume, pg, current_user, "chunk", upload_id=upload_id, data=payload, index=chunk_index,
+            )
         return await run_in_threadpool(
             equipment_photo_upload_service.put_chunk,
             upload_id,
@@ -4394,12 +4994,17 @@ async def complete_equipment_photo_upload(
     upload_id: str,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Insert the photo once; completing an already completed upload returns the same FILE_NO."""
     user_name = (
         getattr(current_user, "full_name", None) or getattr(current_user, "username", "") or ""
     )
     try:
+        if pg:
+            return await run_in_threadpool(
+                pg_photos.resume, pg, current_user, "complete", upload_id=upload_id,
+            )
         manifest = await run_in_threadpool(
             equipment_photo_upload_service.get_manifest, upload_id, int(current_user.id)
         )
@@ -4452,9 +5057,14 @@ async def complete_equipment_photo_upload(
 async def abort_equipment_photo_upload(
     upload_id: str,
     current_user: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """Drop an unfinished upload and its chunks."""
     try:
+        if pg:
+            return await run_in_threadpool(
+                pg_photos.resume, pg, current_user, "abort", upload_id=upload_id,
+            )
         await run_in_threadpool(
             equipment_photo_upload_service.abort, upload_id, int(current_user.id)
         )
@@ -4469,10 +5079,13 @@ async def delete_equipment_photo(
     file_no: int,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
     _: User = Depends(require_permission(PERM_DATABASE_WRITE)),
+    pg: SnapshotReads = None,
 ):
     """
     Delete a photo from an equipment card.
     """
+    if pg:
+        return await run_in_threadpool(pg_photos.remove, pg, _, item_id, file_no)
     removed = await run_in_threadpool(
         equipment_photos.delete_equipment_photo,
         item_id=item_id,
@@ -4504,7 +5117,8 @@ async def delete_equipment_photo(
 async def get_equipment_by_inv(
     inv_no: str,
     db_id: Optional[str] = Depends(get_request_scoped_database_id),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_active_user),
+    pg: SnapshotReads = None,
 ):
     """
     Get detailed equipment information by inventory number.
@@ -4518,16 +5132,4 @@ async def get_equipment_by_inv(
     Raises:
         HTTPException 404 if equipment not found
     """
-    equipment = await run_in_threadpool(queries.get_equipment_by_inv, inv_no, db_id)
-
-    # An IT owner opens only equipment of his branches; anything else looks like a missing item.
-    if equipment and not it_object_branch_scope.row_allowed(equipment, await _branch_scope(current_user, db_id)):
-        equipment = None
-
-    if not equipment:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Equipment with inventory number {inv_no} not found"
-        )
-
-    return equipment
+    return await _read_card_or_404(inv_no, db_id, current_user, pg)

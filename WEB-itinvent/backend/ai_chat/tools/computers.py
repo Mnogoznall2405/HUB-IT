@@ -222,21 +222,25 @@ def search_computers(
     status: Optional[str] = None,
     limit: int = 10,
 ) -> dict[str, Any]:
+    from backend.ai_chat.report_scope import computer_catalogs
     from backend.api.v1.inventory import _build_computers_search_payload
 
-    return _build_computers_search_payload(
-        current_user=portal_user_model(context.user_payload),
-        db_id_selected=_normalize_text(context.effective_database_id) or None,
-        scope="selected",
-        branch=None,
-        status_filter=_normalize_text(status) or None,
-        outlook_status=None,
-        q=query,
-        search_fields=fields,
-        limit=max(1, min(int(limit or 10), MAX_SEARCH_LIMIT)),
-        offset=0,
-        include_ops_health=True,
-    )
+    user = portal_user_model(context.user_payload)
+    selected = _normalize_text(context.effective_database_id) or None
+    with computer_catalogs(user, selected):
+        return _build_computers_search_payload(
+            current_user=user,
+            db_id_selected=selected,
+            scope="selected",
+            branch=None,
+            status_filter=_normalize_text(status) or None,
+            outlook_status=None,
+            q=query,
+            search_fields=fields,
+            limit=max(1, min(int(limit or 10), MAX_SEARCH_LIMIT)),
+            offset=0,
+            include_ops_health=True,
+        )
 
 
 def load_host(mac_address: str) -> Optional[dict[str, Any]]:
@@ -301,7 +305,7 @@ class ComputersSearchTool(AiTool):
             )
         except Exception as exc:
             logger.warning("ai computers.search failed: %s", type(exc).__name__)
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Поиск компьютеров недоступен: {exc}")
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Поиск компьютеров недоступен.")
         items = []
         for item in list(payload.get("items") or []):
             if not isinstance(item, dict):
@@ -345,7 +349,8 @@ class ComputersGetTool(AiTool):
             try:
                 payload = search_computers(context=context, query=args.hostname or "", fields="identity", limit=10)
             except Exception as exc:
-                return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Поиск компьютеров недоступен: {exc}")
+                logger.warning("ai computers.get failed: %s", type(exc).__name__)
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Поиск компьютеров недоступен.")
             exact = [
                 item
                 for item in list(payload.get("items") or [])
@@ -364,7 +369,8 @@ class ComputersGetTool(AiTool):
             try:
                 payload = search_computers(context=context, query=_normalize_mac_search_query(mac), fields="identity", limit=5)
             except Exception as exc:
-                return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Поиск компьютеров недоступен: {exc}")
+                logger.warning("ai computers.get failed: %s", type(exc).__name__)
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Поиск компьютеров недоступен.")
             from backend.services.inventory_read import normalize_mac as _normalize_mac
 
             visible = {

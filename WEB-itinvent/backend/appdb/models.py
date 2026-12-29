@@ -60,6 +60,23 @@ class AppBase(DeclarativeBase):
     """Declarative base for app-owned internal tables."""
 
 
+class HubTaskDeadlineLog(AppBase):
+    __tablename__ = "hub_task_deadline_log"
+    __table_args__ = _table_args(
+        Index("idx_hub_deadline_task_date", "task_id", "changed_at"),
+        CheckConstraint("(task_id IS NOT NULL AND actor_id IS NOT NULL) OR id = 'coverage'"),
+        schema=APP_SCHEMA,
+    )
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str | None] = mapped_column(Text)
+    previous_due: Mapped[str | None] = mapped_column(Text)
+    next_due: Mapped[str | None] = mapped_column(Text)
+    actor_id: Mapped[int | None] = mapped_column(Integer)
+    actor_name: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    changed_at: Mapped[str] = mapped_column(Text)
+
+
 class AppConstructionWeekPlan(AppBase):
     __tablename__ = "construction_week_plans"
     __table_args__ = _table_args(schema=APP_SCHEMA)
@@ -2699,6 +2716,11 @@ class AppAssistantTurn(AppBase):
         UniqueConstraint('user_id', 'session_id', 'position', name='uq_app_assistant_turn_position'),
         UniqueConstraint('user_id', 'session_id', 'reply_id', name='uq_app_assistant_turn_reply'),
         Index('ix_app_assistant_turn_recent', 'user_id', 'created_ms'),
+        Index(
+            'ix_app_assistant_turn_due', 'next_check_ms',
+            postgresql_where=text('next_check_ms IS NOT NULL'),
+            sqlite_where=text('next_check_ms IS NOT NULL'),
+        ),
         schema=APP_SCHEMA,
     )
     user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
@@ -2710,6 +2732,15 @@ class AppAssistantTurn(AppBase):
     reply_id: Mapped[str | None] = mapped_column(String(64))
     reply: Mapped[str | None] = mapped_column(Text)
     completed_ms: Mapped[int | None] = mapped_column(BigInteger)
+    # Descriptive client progress is never proof of action approval. Only the
+    # server-side action flow may bind the independent continuation id.
+    work_state_json: Mapped[str | None] = mapped_column(Text)
+    resume_card_id: Mapped[str | None] = mapped_column(String(64))
+    server_binding_json: Mapped[str | None] = mapped_column(Text)
+    next_check_ms: Mapped[int | None] = mapped_column(BigInteger)
+    observed_until_ms: Mapped[int | None] = mapped_column(BigInteger)
+    server_status: Mapped[str | None] = mapped_column(String(24))
+    stop_requested_ms: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class AppAssistantWebOperation(AppBase):

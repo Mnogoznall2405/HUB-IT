@@ -171,6 +171,7 @@ def test_ad_connection_failure_returns_ad_none_with_error():
             "backend.ai_chat.tools.itinvent.queries.get_equipment_by_owner",
             return_value=[],
         ),
+        patch("backend.ai_chat.tools.computers.search_computers", return_value={"items": []}),
         patch(
             "backend.services.ad_users_service.get_ad_user_logon_history",
             side_effect=Exception("LDAP connection refused"),
@@ -230,6 +231,7 @@ def test_ad_user_not_found_returns_ad_none_with_error():
             "backend.ai_chat.tools.itinvent.queries.get_equipment_by_owner",
             return_value=[],
         ),
+        patch("backend.ai_chat.tools.computers.search_computers", return_value={"items": []}),
         patch(
             "backend.services.ad_users_service.get_ad_user_logon_history",
             return_value={"status": "not_found"},
@@ -270,11 +272,9 @@ def test_composite_sections_follow_custom_permission_matrix():
         (["database.read", "computers.read"], False, True),
         (["database.read", "ad_users.read", "computers.read"], True, True),
     ]
-    class _Store:
-        def search_host_keys(self, _query, _keys):
-            return {"aa-bb-cc-00-00-01"}
 
     inventory_host = {
+        "database_id": "test-db",
         "hostname": "HOST-1", "ip_primary": "192.0.2.10", "mac_address": "AA-BB-CC-00-00-01",
         "last_seen_at": 1_700_000_000, "current_user": "testov_tt",
     }
@@ -289,8 +289,9 @@ def test_composite_sections_follow_custom_permission_matrix():
             patch("backend.ai_chat.tools.itinvent.queries.get_owner_by_no", return_value=employee_row),
             patch("backend.ai_chat.tools.itinvent.queries.get_owner_email_by_no", return_value=employee_row["OWNER_EMAIL"]),
             patch("backend.ai_chat.tools.itinvent.queries.get_equipment_by_owner", return_value=equipment_rows),
-            patch("backend.services.inventory_read.get_inventory_app_store", return_value=_Store()),
-            patch("backend.services.inventory_read.get_inventory_host", return_value=inventory_host),
+            patch("backend.ai_chat.tools.computers.search_computers",
+                  return_value={"items": [inventory_host]}) as search,
+            patch("backend.services.ad_users_service.get_ad_password_max_age_days", return_value=90),
             patch("backend.services.ad_users_service.get_ad_user_logon_history", return_value={
                 "status": "ok", "login": "testov_tt", "display_name": "Тестов Тест Тестович",
                 "account_type": "user", "last_logon": None, "logon_count": 0,
@@ -305,5 +306,6 @@ def test_composite_sections_follow_custom_permission_matrix():
         assert result.ok is True
         assert (result.data["ad"] is not None) is expect_ad
         assert (result.data["active_sessions"] is not None) is expect_sessions
+        assert search.called is expect_sessions
         assert result.data["section_access"]["ad"] == ("allowed" if expect_ad else "forbidden")
         assert result.data["section_access"]["computer_sessions"] == ("allowed" if expect_sessions else "forbidden")

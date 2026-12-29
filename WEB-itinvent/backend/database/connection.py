@@ -545,6 +545,9 @@ class DatabaseConnectionManager:
                 cursor = conn.cursor()
                 cursor.execute("SELECT * FROM ITEMS")
         """
+        from backend.database.equipment_pg_context import ensure_legacy_allowed
+
+        ensure_legacy_allowed()
         conn = None
         broken = False
         prev_timeout: Optional[float] = None
@@ -715,6 +718,9 @@ def get_db(db_id: Optional[str] = None, *, query_timeout: Optional[float] = None
     Returns:
         DatabaseConnectionManager instance
     """
+    from backend.database.equipment_pg_context import ensure_legacy_allowed
+
+    ensure_legacy_allowed()
     return DatabaseConnectionManager(db_id, query_timeout=query_timeout)
 
 

@@ -27,6 +27,7 @@ from backend.services.authorization_service import (
     PERM_ANNOUNCEMENTS_WRITE,
     PERM_CHAT_READ,
     PERM_DASHBOARD_READ,
+    PERM_DATABASE_WRITE,
     PERM_HUB_ABSENCES_MANAGE,
     PERM_MAIL_ACCESS,
     PERM_TASKS_CREATE,
@@ -42,6 +43,7 @@ from backend.services.access_policy_service import (
     user_is_department_manager,
 )
 from backend.services.hub_service import (
+    ALLOWED_UPLOAD_EXTENSIONS,
     MessageTaskConflict,
     TaskCanvasRevisionConflict,
     TaskCanvasTooLarge,
@@ -78,20 +80,6 @@ logger = logging.getLogger("backend.api.hub")
 MAX_TASK_REPORT_FILE_BYTES = 20 * 1024 * 1024
 MAX_ANNOUNCEMENT_FILE_BYTES = 20 * 1024 * 1024
 MAX_TASK_ATTACHMENT_FILE_BYTES = 20 * 1024 * 1024
-ALLOWED_UPLOAD_EXTENSIONS = {
-    "pdf",
-    "doc",
-    "docx",
-    "xls",
-    "xlsx",
-    "ppt",
-    "pptx",
-    "jpg",
-    "jpeg",
-    "png",
-    "txt",
-    "zip",
-}
 
 
 def _normalize_text(value: object, default: str = "") -> str:
@@ -255,8 +243,23 @@ def _enrich_task_payload(item: Optional[dict]) -> Optional[dict]:
     return transfer_act_reminder_service.enrich_task(item)
 
 
+def _upload_actor(current_user: User):
+    from backend.database.equipment_pg_context import equipment_backend
+
+    if equipment_backend() != "postgresql":
+        return None
+    try:
+        ensure_user_permission(current_user, PERM_DATABASE_WRITE)
+    except HTTPException:
+        return None
+    return current_user
+
+
 def _enrich_task_payload_for_user(item: Optional[dict], current_user: User) -> Optional[dict]:
-    enriched = _enrich_task_payload(item)
+    if not isinstance(item, dict):
+        return item
+    actor_for_upload = _upload_actor(current_user)
+    enriched = transfer_act_reminder_service.enrich_task(item, user=actor_for_upload) if actor_for_upload else _enrich_task_payload(item)
     if not isinstance(enriched, dict):
         return enriched
 
@@ -264,7 +267,13 @@ def _enrich_task_payload_for_user(item: Optional[dict], current_user: User) -> O
     actor_id = int(current_user.id)
     status = _normalize_text(enriched.get("status")).lower()
     is_admin = _is_admin_user(current_user)
-    is_transfer_reminder = _normalize_text(enriched.get("integration_kind")).lower() == "transfer_act_upload"
+    from backend.services.hub_service import inventory_upload_summary
+
+    # A redacted upload has no public integration payload. Keep its workflow restrictions.
+    is_transfer_reminder = (
+        _normalize_text(enriched.get("integration_kind")).lower() == "transfer_act_upload"
+        or bool(inventory_upload_summary(item))
+    )
     is_creator = int(enriched.get("created_by_user_id") or 0) == actor_id
     is_assignee = actor_id in hub_service._task_assignee_user_ids(enriched)
     is_controller = int(enriched.get("controller_user_id") or 0) == actor_id
@@ -310,7 +319,7 @@ def _enrich_task_payload_for_user(item: Optional[dict], current_user: User) -> O
             and status == "review"
             and can_review_task(actor, enriched)
         ),
-        "can_close": bool(can_close_task(actor, enriched)),
+        "can_close": bool(not is_transfer_reminder and can_close_task(actor, enriched)),
         "can_reopen": can_reopen,
         "can_upload_files": bool(
             not is_transfer_reminder
@@ -344,11 +353,13 @@ def _enrich_task_payload_for_user(item: Optional[dict], current_user: User) -> O
     return enriched
 
 
-def _enrich_task_collection(payload: dict) -> dict:
+def _enrich_task_collection(payload: dict, current_user: User) -> dict:
     result = dict(payload or {})
     items = result.get("items")
     if isinstance(items, list):
-        enriched_items = transfer_act_reminder_service.enrich_tasks(items)
+        actor_for_upload = _upload_actor(current_user)
+        enrich = transfer_act_reminder_service.enrich_tasks
+        enriched_items = enrich(items, user=actor_for_upload) if actor_for_upload else enrich(items)
         for item in enriched_items:
             if isinstance(item, dict) and "description" not in item:
                 item["description"] = _normalize_text(item.get("description_preview"))
@@ -394,7 +405,7 @@ async def get_hub_dashboard(
         tasks_limit=int(tasks_limit),
     )
     if isinstance(payload, dict) and isinstance(payload.get("my_tasks"), dict):
-        payload["my_tasks"] = await run_in_threadpool(_enrich_task_collection, payload.get("my_tasks") or {})
+        payload["my_tasks"] = await run_in_threadpool(_enrich_task_collection, payload.get("my_tasks") or {}, current_user)
     return payload
 
 
@@ -1511,7 +1522,12 @@ async def get_tasks(
         parent_task_id=_normalize_text(parent_task_id) or None,
         top_level_only=bool(top_level_only),
     )
-    return await run_in_threadpool(_enrich_task_collection, payload)
+    return await run_in_threadpool(_enrich_task_collection, payload, current_user)
+
+
+@router.get("/tasks/analytics/control")
+async def get_task_control(current_user: User = Depends(require_permission(PERM_TASKS_READ))):
+    return await run_in_threadpool(hub_service.get_task_control, current_user)
 
 
 @router.get("/tasks/analytics")
@@ -1991,6 +2007,7 @@ async def reopen_task(
     if isinstance(payload, dict) and "due_at" in payload:
         reopen_kwargs["due_at"] = _normalize_text(payload.get("due_at")) or None
         reopen_kwargs["due_at_provided"] = True
+        reopen_kwargs["deadline_reason"] = _normalize_text(payload.get("deadline_reason"))
     try:
         updated = await run_in_threadpool(
             hub_service.reopen_task,

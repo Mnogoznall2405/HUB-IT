@@ -10,6 +10,7 @@ import time
 from threading import RLock
 
 from backend.database.connection import get_db
+from backend.database.equipment_pg_context import routed as route_equipment_query
 
 logger = logging.getLogger(__name__)
 _equipment_payload_cache: Dict[str, Dict[str, Any]] = {}
@@ -353,6 +354,7 @@ def get_all_equipment_types(db_id: Optional[str] = None) -> List[Dict[str, Any]]
     return _set_cached_equipment_payload(cache_key, db.execute_query(QUERY_GET_ALL_EQUIPMENT_TYPES, ()))
 
 
+@route_equipment_query
 def get_equipment_grouped(page: int = 1, limit: int = 100, db_id: Optional[str] = None) -> Dict[str, Any]:
     """Get equipment grouped by branch and location (simplified fields)."""
     cache_key = _build_equipment_cache_key("equipment_grouped", db_id, page, limit)
@@ -385,6 +387,7 @@ def get_equipment_grouped(page: int = 1, limit: int = 100, db_id: Optional[str] 
     })
 
 
+@route_equipment_query
 def get_all_equipment_flat(db_id: Optional[str] = None, limit: int = 10000) -> List[Dict[str, Any]]:
     """Fetch all CI_TYPE=1 equipment in a single query without pagination.
 

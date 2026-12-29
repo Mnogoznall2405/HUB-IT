@@ -1,6 +1,6 @@
 """Shared OpenCode relay websocket multiplexing tests.
 
-Fully isolated: no database, no real helper process. The stdio helper is replaced
+Fully isolated: only a temporary SQLite database, no real helper process. The stdio helper is replaced
 by os.pipe pairs the test drives itself, and every auth grant is a fake placeholder
 verified through monkeypatched hooks — scope detection is patched per test exactly
 because the fixture cannot sign real grants.
@@ -1328,3 +1328,226 @@ def test_bind_timeout_is_per_channel_peer_survives(shared_env, monkeypatch):
         answered = json.loads(ws1.receive_text())
         assert answered["requestId"] == "peer-api-1"
         _assert_no_replay_on_pipe(reader, "peer-open-2", seconds=1.0)
+
+
+def test_actions_mail_transfer_bound_channel_only(shared_env, monkeypatch):
+    import base64
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.assistant_gateway.mail_upload import stage_mail_copy
+    from backend.services.authorization_service import PERM_MAIL_ACCESS
+
+    _actions_env(shared_env, monkeypatch)
+    shared_env.state["revalidate_permissions"].append(PERM_MAIL_ACCESS)
+    ctx = SimpleNamespace(tool_settings={"shared_mail_session": "tab1"}, user_id=1, conversation_id="mcp-jti-session-a", deadline_monotonic=None, cancellation_event=None)
+    payload = b"abc" * 23000
+    with _connect(shared_env) as ws:
+        ws.send_text(_open_message())
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        channel = reader.read_json()["channel"]
+        _write_helper_frame(proc, channel, dict(type="opencode.openResult", requestId="openreq1", status="bound", version=1))
+        assert json.loads(ws.receive_text())["status"] == "bound"
+        for uid, conv in ((2, ctx.conversation_id), (1, "mcp-other")):
+            with pytest.raises(ValueError):
+                stage_mail_copy(SimpleNamespace(user_id=uid, conversation_id=conv), "xlsx", payload)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for corrupt in (True, False):
+                pending = pool.submit(stage_mail_copy, ctx, "xlsx", payload)
+                if not corrupt:
+                    duplicate = pool.submit(stage_mail_copy, ctx, "xlsx", payload)
+                chunks = []
+                for i in range(2):
+                    envelope = reader.read_json()
+                    assert envelope["channel"] == channel
+                    req = envelope["message"]
+                    chunks.append(base64.b64decode(req["bodyBase64"]))
+                    assert req["path"].endswith("&ext=xlsx&last=" + str(i))
+                    path = "input/" + req["path"].split("id=")[1].split("&")[0] + ".xlsx"
+
+                    def respond(kind, **kw):
+                        _write_helper_frame(proc, channel, dict(type="opencode.response" + kind, version=1,
+                                                               requestId=req["requestId"], **kw))
+
+                    respond("Start", status=200 if i else 204)
+                    if i:
+                        body = json.dumps({"path": "input/other.xlsx" if corrupt else path}).encode()
+                        respond("Data", dataBase64=base64.b64encode(body).decode())
+                    respond("End")
+                assert b"".join(chunks) == payload
+                if corrupt:
+                    with pytest.raises(ValueError):
+                        pending.result(timeout=3)
+                else:
+                    assert pending.result(timeout=3) == path
+                    assert duplicate.result(timeout=3) == path
+        respond("End")
+        _write_helper_frame(proc, channel, dict(type="opencode.responseEnd", requestId="normal", version=1))
+        assert json.loads(ws.receive_text())["requestId"] == "normal"
+        from concurrent.futures import CancelledError
+
+        original = shared_runtime._authenticate_message_grant
+
+        def rotated(grant):
+            claims, user = original(grant)
+            claims.jti = "rotated"
+            return claims, user
+
+        monkeypatch.setattr(shared_runtime, "_authenticate_message_grant", rotated)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            other = pool.submit(stage_mail_copy, ctx, "xlsx", b"changed")
+            frame = reader.read_json()["message"]
+            assert base64.b64decode(frame["bodyBase64"]) == b"changed"
+            ws.send_text(json.dumps({
+                "type": "opencode.grant", "version": 1, "requestId": "rotate",
+                "instanceId": "a" * 32, "grant": "grant-1-session-a",
+            }))
+            assert reader.read_json()["message"]["type"] == "opencode.grant"
+            with pytest.raises(CancelledError):
+                other.result(timeout=3)
+        with pytest.raises(ValueError):
+            stage_mail_copy(ctx, "xlsx", payload)
+        ctx.conversation_id = "mcp-rotated"
+        shared_env.state["revalidate"] = False
+        with pytest.raises(ValueError):
+            stage_mail_copy(ctx, "xlsx", payload)
+    with pytest.raises(ValueError):
+        stage_mail_copy(ctx, "xlsx", payload)
+
+
+@pytest.fixture
+def disconnected_turn(shared_env, prebuilt_app_db, monkeypatch):
+    from functools import partial
+    from backend.assistant_gateway import history
+    from backend.appdb.db import app_session
+
+    monkeypatch.setattr(history, "app_session", partial(app_session, f"sqlite:///{prebuilt_app_db.as_posix()}"))
+    sid = "ses_" + "q" * 26
+    body = {"id": "msg_first", "text": "Сверь отгрузку"}
+    history.store_turn(1, history.HistoryWrite(
+        session_id=sid, input_id=body["id"], text=body["text"], expected_position=0,
+    ))
+    with _connect(shared_env) as ws:
+        ws.send_text(_open_message())
+        _wait_spawn(shared_env)
+        proc = shared_env.spawns[0][0]
+        reader = PipeReader(proc.test_read)
+        channel = reader.read_json()["channel"]
+        _write_helper_frame(proc, channel, {
+            "type": "opencode.openResult", "version": 1, "requestId": "openreq1", "status": "bound",
+        })
+        assert ws.receive_json()["status"] == "bound"
+        ws.send_json({
+            "type": "opencode.apiRequest", "version": 1, "requestId": "p1", "instanceId": "a" * 32,
+            "method": "POST", "path": f"/api/session/{sid}/prompt",
+            "bodyBase64": base64.b64encode(json.dumps(body).encode()).decode(),
+        })
+        assert reader.read_json()["message"]["method"] == "POST"
+        yield SimpleNamespace(
+            env=shared_env, ws=ws, proc=proc, reader=reader, channel=channel, sid=sid,
+            read=lambda: history.list_session_turns(1, sid, None)[0], user={"type": "user", **body},
+        )
+
+
+def _respond_to_read(turn, rows, *, revoke=False):
+    frame = turn.reader.read_json()
+    assert frame["channel"] == turn.channel
+    message = frame["message"]
+    assert message["method"] == "GET" and message["path"].startswith(f"/api/session/{turn.sid}/message?")
+    if revoke:
+        turn.env.state["revalidate"] = False
+    data = base64.b64encode(json.dumps({"data": rows}).encode()).decode()
+    for item in (dict(type="opencode.responseStart", status=200),
+                 dict(type="opencode.responseData", dataBase64=data), dict(type="opencode.responseEnd")):
+        _write_helper_frame(turn.proc, turn.channel, dict(item, requestId=message["requestId"], version=1))
+
+
+def test_background_disconnect_saves_progress_and_completes_once(disconnected_turn):
+    t = disconnected_turn
+    t.ws.close(1006)
+    partial = {"type": "assistant", "id": "msg_step", "content": [
+        {"type": "reasoning", "text": "private"}, {"type": "text", "text": "hidden", "hidden": True},
+        {"type": "text", "text": "Сверил склад."}, {"type": "tool", "state": {"output": "private"}},
+    ]}
+    _respond_to_read(t, [partial, t.user])
+    deadline = time.monotonic() + 4
+    while not t.read().get("progress") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert t.read()["progress"] == "Сверил склад."
+    # The disconnected GUI may still have a busy event stream on the same
+    # channel. It must not consume the observer's bounded response queue.
+    for _ in range(shared_runtime.CHANNEL_QUEUE_BOUND + 40):
+        _write_helper_frame(t.proc, t.channel, {"type": "opencode.responseData", "requestId": "gui"})
+
+    answer = {"type": "assistant", "id": "msg_final", "content": [{"type": "text", "text": "971"}]}
+    _respond_to_read(t, [{"type": "idle", "outcome": "succeeded", "id": "msg_idle"}, answer, partial, t.user])
+    assert t.reader.read_json()["message"]["type"] == "opencode.revoke"
+    assert t.read()["reply"] == "971" and t.read()["reply_id"] == "msg_final"
+
+
+@pytest.mark.parametrize("reason", ["logout", "normal", "invalid", "mismatch", "revoke_during_read"])
+def test_background_fails_closed(disconnected_turn, reason):
+    t = disconnected_turn
+    if reason == "logout":
+        t.env.state["revalidate"] = False
+    if reason == "invalid":
+        t.ws.send_text("not a frame")
+    else:
+        t.ws.close(1000 if reason == "normal" else 1006)
+    if reason in ("mismatch", "revoke_during_read"):
+        user = {**t.user, "text": "other"} if reason == "mismatch" else t.user
+        _respond_to_read(t, [{"type": "idle", "id": "msg_done", "outcome": "succeeded"},
+                             {"type": "assistant", "id": "msg_answer", "content": [{"type": "text", "text": "x"}]}, user],
+                         revoke=reason == "revoke_during_read")
+    assert t.reader.read_json()["message"]["type"] == "opencode.revoke"
+    assert not t.read().get("progress") and t.read()["reply_id"] is None
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_background_two_sessions_on_one_channel(disconnected_turn, mismatch):
+    from backend.assistant_gateway import history
+
+    t = disconnected_turn
+    second = "ses_" + "r" * 26
+    history.store_turn(1, history.HistoryWrite(
+        session_id=second, input_id=t.user["id"], text=t.user["text"], expected_position=0,
+    ))
+    t.ws.send_json({
+        "type": "opencode.apiRequest", "version": 1, "requestId": "p2", "instanceId": "a" * 32,
+        "method": "POST", "path": f"/api/session/{second}/prompt",
+        "bodyBase64": base64.b64encode(json.dumps({"id": t.user["id"], "text": t.user["text"]}).encode()).decode(),
+    })
+    assert t.reader.read_json()["message"]["method"] == "POST"
+    t.ws.close(1006)
+    for sid, answer in ((t.sid, "first"), (second, "second")):
+        t.sid = sid
+        user = {**t.user, "text": "wrong"} if mismatch and sid != second else t.user
+        _respond_to_read(t, [{"type": "idle", "outcome": "succeeded", "id": "msg_idle"},
+                             {"type": "assistant", "id": "msg_a", "content": [{"type": "text", "text": answer}]},
+                             user])
+    assert t.reader.read_json()["message"]["type"] == "opencode.revoke"
+    assert t.read()["reply"] == (None if mismatch else "first")
+    assert history.list_session_turns(1, second, None)[0]["reply"] == "second"
+
+
+def test_background_document_checkpoint_preserves_receipt_not_tool_data(disconnected_turn):
+    t = disconnected_turn
+    t.ws.close(1006)
+    artifact = {"valid": True, "reopenedOk": True, "path": "output/plan.xlsx",
+                "download": {"type": "file", "name": "plan.xlsx"}, "sha256": "a" * 64, "sizeBytes": 1234}
+    part = {"type": "tool", "name": "docs_edit_xlsx", "id": "tool1", "executed": False, "state": {
+        "status": "completed", "input": {"private": "do not persist"}, "content": [
+            {"type": "text", "text": json.dumps({"valid": True, "committed": True, "artifact": artifact})}]}}
+    oversized = {**artifact, "sizeBytes": 9000000, "sha256": "b" * 64}
+    row = {"type": "assistant", "id": "msg_docs", "content": [
+        part, {**part, "id": "tool2", "hidden": True}, {**part, "id": "tool3", "state": {"status": "error"}},
+        {**part, "id": "tool4", "state": {"status": "completed", "content": [
+            {"type": "text", "text": json.dumps(oversized)}]}},
+    ]}
+    _respond_to_read(t, [row, t.user])
+    _respond_to_read(t, [{"type": "idle", "outcome": "succeeded", "id": "msg_end"}, row, t.user])
+    assert t.reader.read_json()["message"]["type"] == "opencode.revoke"
+    assert t.read()["work"] == {"steps": ["docs_edit_xlsx", "docs_edit_xlsx"], "cards": [],
+                               "files": [{"name": "plan.xlsx", "size": 1234, "sha256": "a" * 64}]}
+    assert "private" not in json.dumps(t.read())

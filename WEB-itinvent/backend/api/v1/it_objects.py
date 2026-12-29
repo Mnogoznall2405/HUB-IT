@@ -22,11 +22,27 @@ from backend.services.it_objects_service import (
     ItObjectError,
     ItObjectSourceError,
     get_it_objects_service,
+    objects_database_id,
 )
 from backend.services.user_service import user_service
 
 
-router = APIRouter()
+async def _object_catalog(request: Request):
+    from backend.database.equipment_pg_context import bind, equipment_backend
+    from backend.database.equipment_pg_reads import PostgresEquipmentReads
+
+    if equipment_backend() == "sqlserver":
+        yield
+        return
+    engine = getattr(request.app.state, "equipment_read_engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="База объектов недоступна")
+    # Catalog-wide PC matching precedes the existing exact DB + branch membership filter.
+    with bind(PostgresEquipmentReads(engine, objects_database_id(), None)):
+        yield
+
+
+router = APIRouter(dependencies=[Depends(_object_catalog)])
 logger = logging.getLogger(__name__)
 
 
@@ -287,10 +303,19 @@ def _load_object_inventory(object_ref: str, *, user_id: int, page: int, limit: i
         branch_no = int(binding["branch_no"])
     except ValueError as exc:
         raise ItObjectError("Объект не найден", 404) from exc
-    result = _read_external(
-        "Инвентарь объекта",
-        lambda: equipment_db.get_equipment_by_branch_no(branch_no, page=page, limit=limit, db_id=binding["database_id"]),
-    )
+    def read_inventory():
+        from backend.database.equipment_pg_context import current, equipment_backend
+
+        if equipment_backend() == "sqlserver":
+            return equipment_db.get_equipment_by_branch_no(
+                branch_no, page=page, limit=limit, db_id=binding["database_id"]
+            )
+        pg, _ = current()
+        if pg.db_id != binding["database_id"]:
+            raise ItObjectSourceError("Каталог объекта недоступен")
+        return pg.object_equipment(branch_no, page, limit)
+
+    result = _read_external("Инвентарь объекта", read_inventory)
     items = [{str(key).lower(): value for key, value in row.items()} for row in result["equipment"]]
     return {
         "object_ref": object_ref,

@@ -1031,10 +1031,12 @@ def _resolve_mac_from_itinvent(identifier: str, context: AiToolExecutionContext)
     Tries to find equipment by hostname or inventory number and extract MAC address.
     Returns dict with mac_address, hostname, inv_no, employee_name, model_name or None.
     """
-    from backend.database import queries
+    from backend.ai_chat import inventory_queries as queries
 
     identifier_stripped = identifier.strip()
-    database_id = context.effective_database_id
+    database_id = context.resolve_tool_database_id()
+    if not database_id:
+        return None
 
     # Try resolving by hostname first
     result = queries.resolve_pc_context_by_mac_or_hostname(
@@ -1098,8 +1100,25 @@ class NetworkWolDraftTool(AiTool):
         broadcast_ip = _normalize_text(args.broadcast_ip) or "255.255.255.255"
         device_details: dict[str, Any] = {}
 
-        # Resolve MAC address
-        if mac and _MAC_PATTERN.match(mac):
+        shared = bool(context.user_payload.get("_shared_actions"))
+        if shared:
+            from backend.ai_chat.inventory_details import wake_target
+            from backend.ai_chat.tool_permissions import user_can_use_tool
+
+            if (mac or broadcast_ip != "255.255.255.255" or not identifier
+                    or not user_can_use_tool("itinvent.equipment.search", context.user_payload)):
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Укажите имя или инвентарный номер доступного ПК.")
+            try:
+                target = wake_target(context.resolve_tool_database_id(), identifier)
+            except Exception:
+                target = None
+            if not target or not target.get("mac_address"):
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось однозначно определить доступный ПК с MAC-адресом.")
+            mac = _normalize_mac(str(target["mac_address"]))
+            if not _MAC_PATTERN.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="У ПК нет подходящего MAC-адреса.")
+            device_details = {"hostname": target.get("netbios_name"), "inv_no": target.get("inv_no")}
+        elif mac and _MAC_PATTERN.match(mac):
             # MAC provided directly
             mac = _normalize_mac(mac)
         elif identifier:
@@ -1107,12 +1126,12 @@ class NetworkWolDraftTool(AiTool):
             try:
                 resolved = _resolve_mac_from_itinvent(identifier, context)
             except Exception as exc:
-                logger.warning("WOL MAC resolution failed identifier=%s error=%s", identifier, exc)
+                logger.warning("WOL MAC resolution failed: %s", type(exc).__name__)
                 return AiToolResult(
                     tool_id=self.tool_id,
                     ok=False,
                     error=(
-                        f"Failed to resolve MAC address for '{identifier}': {exc}. "
+                        "Failed to resolve MAC address in available inventory. "
                         "Please provide the MAC address directly."
                     ),
                 )
@@ -1161,6 +1180,9 @@ class NetworkWolDraftTool(AiTool):
             "identifier": identifier or None,
             **{k: v for k, v in device_details.items() if v},
         }
+        if shared:
+            payload["inventory_item_id"] = target["id"]
+            payload["inventory_branch"] = target["branch_no"]
 
         try:
             from backend.ai_chat.action_cards import ACTION_NETWORK_WOL, create_pending_action
@@ -1187,11 +1209,11 @@ class NetworkWolDraftTool(AiTool):
                 data={"action_card": card, "requires_confirmation": True},
             )
         except Exception as exc:
-            logger.warning("WOL draft creation failed mac=%s error=%s", mac, exc)
+            logger.warning("WOL draft creation failed type=%s", type(exc).__name__)
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,
-                error=f"Failed to create WOL action card: {exc}",
+                error="Не удалось подготовить карточку включения ПК.",
             )
 
 

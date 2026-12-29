@@ -4,11 +4,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from backend.api.deps import get_current_admin_user, require_permission
@@ -834,6 +834,50 @@ async def list_my_file_audit(
         )
     except Exception as exc:
         raise _service_error_to_http(exc) from exc
+
+
+@router.post("/assistant-copy")
+async def assistant_document_copy(
+    request: Request,
+    file_size: int = Query(..., gt=0, le=min(MAX_FILE_SIZE_BYTES, 8 * 1024 * 1024)),
+    retention_days: int = Query(7, ge=7, le=7),
+    probe_only: bool = False,
+    file_name: str = Header(..., alias="X-File-Name", max_length=512),
+    sha256: str = Header(..., alias="X-Content-SHA256", pattern=r"^[a-f0-9]{64}$"),
+    current_user: User = Depends(require_permission(PERM_MY_FILES_WRITE)),
+) -> Response:
+    """Resolve a private assistant output or reserve its verified bytes for scanning."""
+    from backend.assistant_gateway import work_files
+    from backend.assistant_gateway.grants import shared_actions_enabled
+    from backend.utils.upload_limits import read_body_limited
+
+    _enforce_trusted_browser_origin(request)
+    if not shared_actions_enabled(current_user.permissions) or PERM_MY_FILES_READ not in current_user.permissions:
+        raise HTTPException(403, "Недоступно сохранение документа ассистента.")
+    await run_in_threadpool(enforce_upload_limits, request, user_id=int(current_user.id))
+    try:
+        file = work_files.WorkFile(name=unquote(file_name, errors="strict"), sha256=sha256, size=file_size)
+        content = await read_body_limited(request, 0 if probe_only else file_size, idle_timeout_sec=30)
+        match = await run_in_threadpool(
+            work_files.assistant_copy, current_user, file, None if probe_only else content,
+            days=retention_days, meta=_request_meta(request),
+        )
+    except work_files.CopyBusy:
+        raise HTTPException(409, "Сохранение уже выполняется.") from None
+    except PermissionError:
+        raise HTTPException(403, "Нет доступа к файлу.") from None
+    except ValueError:
+        raise HTTPException(422, "Проверьте имя, размер и контрольную сумму файла.") from None
+    except TimeoutError:
+        raise HTTPException(408, "Истекло время загрузки.") from None
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _service_error_to_secure_http(exc) from exc
+    if match is None:
+        return Response(status_code=204, headers=_DOWNLOAD_SECURITY_HEADERS)
+    return JSONResponse({**match, "original_file_name": file.name, "original_size_bytes": file.size,
+                         "sha256": file.sha256}, headers=_DOWNLOAD_SECURITY_HEADERS)
 
 
 @router.post("", response_model=MyFileResponse, status_code=status.HTTP_201_CREATED)

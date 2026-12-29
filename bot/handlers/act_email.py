@@ -8,12 +8,12 @@ import os
 import asyncio
 import re
 from datetime import datetime
+from pathlib import Path
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
 from telegram.ext import ContextTypes
 
 from bot.utils.decorators import handle_errors, require_user_access
 from bot.database_manager import database_manager
-from bot.email_sender import EmailSender
 
 # Импортируем функцию безопасного удаления файлов
 from bot.services.pdf_generator import remove_file_with_retry, remove_word_temp_files
@@ -21,22 +21,55 @@ from bot.services.pdf_generator import remove_file_with_retry, remove_word_temp_
 logger = logging.getLogger(__name__)
 
 
-async def send_multiple_acts_email(
-    recipient_email: str,
-    acts_info: dict,
-    email_sender: EmailSender
-) -> bool:
-    """
-    Отправляет все акты одним письмом
-    
-    Параметры:
-        recipient_email: Email получателя
-        acts_info: Информация о всех актах (структура act_files_info)
-        email_sender: Экземпляр EmailSender
-    
-    Возвращает:
-        bool: Успешность отправки
-    """
+_UNKNOWN = "Почтовый сервер не подтвердил отправку. Перед повтором проверьте отправленные письма HUB-IT."
+
+
+def _send_act_files(*, recipient_email, files, subject, body) -> bool | None:
+    """Use the web portal's sender. None means Exchange may have accepted the message."""
+    from backend.services.task_email_service import EmailDeliveryOutcomeUnknownError, task_email_service
+
+    try:
+        attachments = []
+        for path in files.values():
+            source = Path(path)
+            content = source.read_bytes()
+            if not content:
+                return False
+            attachments.append((source.name, content))
+        if not attachments:
+            return False
+        return task_email_service.send_outgoing_email(
+            recipient_email=recipient_email, subject=subject, body_text=body,
+            attachments=attachments, raise_on_error=True,
+        )
+    except EmailDeliveryOutcomeUnknownError:
+        logger.warning("Подтверждение отправки актов не получено")
+        return None
+    except Exception as exc:
+        logger.error("Ошибка отправки актов через HUB-IT (%s)", type(exc).__name__)
+        return False
+
+
+async def _finish_sent_files(paths):
+    # A cleanup failure must not make an accepted message retryable.
+    for path in paths:
+        try:
+            await asyncio.to_thread(remove_file_with_retry, path, max_attempts=3, delay=0.3)
+            if str(path).lower().endswith(".docx"):
+                await asyncio.to_thread(remove_word_temp_files, path)
+        except Exception as exc:
+            logger.warning("Не удалось убрать временный файл акта (%s)", type(exc).__name__)
+
+
+async def _confirm_sent(message, text, **kwargs):
+    try:
+        await message.edit_text(text, **kwargs)
+    except Exception as exc:
+        logger.warning("Письмо отправлено, подтверждение Telegram недоступно (%s)", type(exc).__name__)
+
+
+async def send_multiple_acts_email(recipient_email: str, acts_info: dict) -> bool | None:
+    """Отправить все акты одним письмом через ящик HUB-IT."""
     try:
         acts_list = acts_info.get('acts', [])
         new_employee = acts_info.get('new_employee', 'Неизвестный')
@@ -75,39 +108,12 @@ async def send_multiple_acts_email(
         ])
         
         body = "\n".join(line for line in body_lines if line is not None)
-        
-        # Собираем файлы для отправки
-        files = {}
-        for idx, act in enumerate(acts_list):
-            pdf_path = act.get('pdf_path')  # Исправлено: было 'path', должно быть 'pdf_path'
-            if pdf_path and os.path.exists(pdf_path):
-                # Используем уникальный ключ для каждого файла
-                files[f'act_pdf_{idx}'] = pdf_path
-            else:
-                logger.warning(f"Файл акта не найден: {pdf_path}")
-        
-        if not files:
-            logger.error("Нет файлов для отправки")
-            return False
-        
-        # Отправляем письмо
-        success = await asyncio.to_thread(
-            email_sender.send_files,
-            recipient_email=recipient_email,
-            files=files,
-            subject=subject,
-            body=body
+        files = {idx: act.get("pdf_path") for idx, act in enumerate(acts_list)}
+        return await asyncio.to_thread(
+            _send_act_files, recipient_email=recipient_email, files=files, subject=subject, body=body,
         )
-        
-        if success:
-            logger.info(f"Успешно отправлено {len(files)} актов на {recipient_email}")
-        else:
-            logger.error(f"Ошибка отправки актов на {recipient_email}")
-        
-        return success
-        
-    except Exception as e:
-        logger.error(f"Ошибка в send_multiple_acts_email: {e}", exc_info=True)
+    except Exception as exc:
+        logger.error("Не удалось подготовить акты (%s)", type(exc).__name__)
         return False
 
 
@@ -119,6 +125,11 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
     Поддерживает как одиночные акты (act_file_info), так и множественные (act_files_info).
     """
     query = update.callback_query
+    acts_info = context.user_data.get('act_files_info')
+    if query.data != 'act:skip' and acts_info and acts_info.get("db_name"):
+        if acts_info["db_name"] != database_manager.get_user_database(update.effective_user.id):
+            await query.answer(text="Выберите исходный каталог перед отправкой актов.", show_alert=True)
+            return
     await query.answer(text="Обрабатываю действие…", show_alert=False)
     logger.info(f"[ACT_EMAIL] Получен callback: {query.data}")
     logger.info(f"[ACT_EMAIL] User ID: {update.effective_user.id}")
@@ -126,8 +137,6 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
     try:
         data = query.data
         
-        # Проверяем наличие множественных актов (новая структура)
-        acts_info = context.user_data.get('act_files_info')
         # Fallback на старую структуру для обратной совместимости
         act_info = context.user_data.get('act_file_info')
 
@@ -154,10 +163,7 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
             return
 
         elif data == 'act:email_owners':
-            logger.info(f"[ACT_EMAIL] Обработка act:email_owners")
-            logger.info(f"[ACT_EMAIL] acts_info: {acts_info}")
-            logger.info(f"[ACT_EMAIL] acts_info is None: {acts_info is None}")
-            logger.info(f"[ACT_EMAIL] acts_info.get('acts') if acts_info else None: {acts_info.get('acts') if acts_info else None}")
+            logger.info("Отправка актов прежним владельцам")
             
             # Отправка каждому старому владельцу его акта
             if not acts_info or not acts_info.get('acts'):
@@ -207,39 +213,18 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
             
             successful_sends = []
             failed_sends = []
-            
+            remaining = []
+            uncertain = False
             for act in acts_list:
                 old_employee = act.get('old_employee', 'Неизвестный')
-                pdf_path = act.get('pdf_path')
-                filename = act.get('filename', os.path.basename(pdf_path))
-                
-                logger.info(f"[ACT_EMAIL] Обработка акта для {old_employee}")
-                logger.info(f"[ACT_EMAIL] PDF путь: {pdf_path}")
-                
-                # Получаем email старого владельца
+                pdf_path = act['pdf_path']
+                filename = act.get('filename') or os.path.basename(pdf_path)
                 try:
-                    logger.info(f"[ACT_EMAIL] Получение email для {old_employee} (strict=True)")
                     owner_email = await asyncio.to_thread(user_db.get_owner_email, old_employee, strict=True)
-                    logger.info(f"[ACT_EMAIL] Email (strict=True): {owner_email}")
-                    
                     if not owner_email:
-                        logger.info(f"[ACT_EMAIL] Получение email для {old_employee} (strict=False)")
-                        owner_email = await asyncio.to_thread(user_db.get_owner_email, old_employee, strict=False)
-                        logger.info(f"[ACT_EMAIL] Email (strict=False): {owner_email}")
-                    
-                    if not owner_email:
-                        logger.warning(f"Email не найден для {old_employee}")
-                        failed_sends.append({
-                            'employee': old_employee,
-                            'reason': 'Email не найден в БД'
-                        })
+                        failed_sends.append({'employee': old_employee, 'reason': 'Email не найден в БД'})
+                        remaining.append(act)
                         continue
-                    
-                    logger.info(f"[ACT_EMAIL] Email найден: {owner_email}")
-                    logger.info(f"[ACT_EMAIL] Подготовка к отправке акта")
-                    
-                    # Отправляем акт
-                    email_sender = EmailSender()
                     subject = f"Акт приема-передачи оборудования: {filename}"
                     body = (
                         f"Добрый день, {old_employee}!\n\n"
@@ -248,37 +233,27 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                         "Спасибо!"
                     )
                     
-                    logger.info(f"[ACT_EMAIL] Отправка email на {owner_email}")
                     success = await asyncio.to_thread(
-                        email_sender.send_files,
+                        _send_act_files,
                         recipient_email=owner_email,
                         files={'act_pdf': pdf_path},
                         subject=subject,
                         body=body
                     )
-                    logger.info(f"[ACT_EMAIL] Результат отправки: {success}")
-                    
                     if success:
-                        successful_sends.append({
-                            'employee': old_employee,
-                            'email': owner_email
-                        })
-                        logger.info(f"Акт успешно отправлен {old_employee} на {owner_email}")
-                    else:
-                        failed_sends.append({
-                            'employee': old_employee,
-                            'reason': 'Ошибка отправки email'
-                        })
-                        logger.error(f"Не удалось отправить акт {old_employee}")
-                
-                except Exception as e:
-                    logger.error(f"Ошибка при отправке акта {old_employee}: {e}")
-                    failed_sends.append({
-                        'employee': old_employee,
-                        'reason': str(e)
-                    })
+                        successful_sends.append({'employee': old_employee, 'email': owner_email, 'path': pdf_path})
+                        continue
+                    uncertain |= success is None
+                    reason = "Отправка не подтверждена" if success is None else "Ошибка отправки email"
+                except Exception as exc:
+                    logger.error("Акт не отправлен (%s)", type(exc).__name__)
+                    reason = "Проверьте получателя и файл акта"
+                failed_sends.append({'employee': old_employee, 'reason': reason})
+                remaining.append(act)
             
-            # Формируем итоговое сообщение
+            context.user_data.pop("waiting_for_email", None)
+            await _finish_sent_files(item["path"] for item in successful_sends
+                                     if not any(act["pdf_path"] == item["path"] for act in remaining))
             if successful_sends and not failed_sends:
                 result_text = (
                     f"✅ <b>Все акты успешно отправлены!</b>\n\n"
@@ -287,15 +262,6 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                 )
                 for send in successful_sends:
                     result_text += f"  • {send['employee']} → {send['email']}\n"
-                
-                # Удаляем файлы после успешной отправки с механизмом повторных попыток
-                for act in acts_list:
-                    pdf_path = act.get('pdf_path')
-                    if pdf_path and os.path.exists(pdf_path):
-                        await asyncio.to_thread(remove_file_with_retry, pdf_path, max_attempts=3, delay=0.3)
-                        # Удаляем временные файлы Word если это DOCX
-                        if pdf_path.endswith('.docx'):
-                            remove_word_temp_files(pdf_path)
                 
                 context.user_data.pop('act_files_info', None)
                 
@@ -307,49 +273,23 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                 from bot.handlers.start import return_to_main_menu
                 await return_to_main_menu(update, context)
                 
-            elif successful_sends and failed_sends:
-                result_text = (
-                    f"⚠️ <b>Акты отправлены частично</b>\n\n"
-                    f"✅ Успешно отправлено: {len(successful_sends)}\n"
-                )
-                for send in successful_sends:
-                    result_text += f"  • {send['employee']} → {send['email']}\n"
-                
-                result_text += f"\n❌ Не удалось отправить: {len(failed_sends)}\n"
-                for fail in failed_sends:
-                    result_text += f"  • {fail['employee']} ({fail['reason']})\n"
-                
-                result_text += "\n💡 <i>Для неотправленных актов используйте 'Ввести email вручную'</i>"
-                
-                await context.bot.send_message(
-                    chat_id=query.message.chat_id,
-                    text=result_text,
-                    parse_mode='HTML'
-                )
-                from bot.handlers.start import return_to_main_menu
-                await return_to_main_menu(update, context)
-                
             else:
-                result_text = (
-                    "❌ <b>Не удалось отправить ни одного акта</b>\n\n"
-                    "Причины:\n"
-                )
-                for fail in failed_sends:
-                    result_text += f"  • {fail['employee']}: {fail['reason']}\n"
-                
-                result_text += "\n💡 <i>Используйте 'Ввести email вручную' для отправки</i>"
-                
+                # A manual follow-up must never include a previous recipient's document.
+                acts_info["acts"] = remaining
+                acts_info["total_equipment"] = sum(act.get("equipment_count", 0) for act in remaining)
+                context.user_data.pop("waiting_for_email", None)
+                lines = [f"Отправлено актов: {len(successful_sends)} из {len(acts_list)}."]
+                lines.extend(f"{item['employee']} — {item['reason']}" for item in failed_sends)
+                if uncertain:
+                    lines.append(_UNKNOWN)
+                lines.append("При ручной отправке все оставшиеся акты получит один адресат.")
                 keyboard = [
                     [InlineKeyboardButton("✉️ Ввести email вручную", callback_data="act:email")],
-                    [InlineKeyboardButton("⏭ Пропустить", callback_data="act:skip")]
+                    [InlineKeyboardButton("⏭ Пропустить", callback_data="act:skip")],
                 ]
-                reply_markup = InlineKeyboardMarkup(keyboard)
-                
                 await context.bot.send_message(
-                    chat_id=query.message.chat_id,
-                    text=result_text,
-                    reply_markup=reply_markup,
-                    parse_mode='HTML'
+                    chat_id=query.message.chat_id, text="\n".join(lines),
+                    reply_markup=InlineKeyboardMarkup(keyboard),
                 )
             
             return
@@ -491,8 +431,6 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                     return
 
                 owner_email = await asyncio.to_thread(user_db.get_owner_email, employee_name, strict=True)
-                if not owner_email:
-                    owner_email = await asyncio.to_thread(user_db.get_owner_email, employee_name, strict=False)
 
                 if not owner_email:
                     keyboard = InlineKeyboardMarkup([
@@ -507,7 +445,6 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                 loading_message = await query.edit_message_text("📧 Отправка акта на email владельца…")
 
                 try:
-                    email_sender = EmailSender()
                     data_type = act_info.get('data_type', 'act_pdf')
                     
                     subject = f"Акт приема-передачи оборудования: {filename}"
@@ -519,23 +456,21 @@ async def handle_act_action_callback(update: Update, context: ContextTypes.DEFAU
                     )
                     
                     success = await asyncio.to_thread(
-                        email_sender.send_files,
+                        _send_act_files,
                         recipient_email=owner_email,
                         files={data_type: act_info['path']},
                         subject=subject,
                         body=body
                     )
-
+                    if success is None:
+                        await loading_message.edit_text(_UNKNOWN)
+                        return
                     if success:
-                        await loading_message.edit_text(
-                            f"✅ Акт {filename} успешно отправлен на {owner_email}!"
-                        )
-                        # Удаляем файл с механизмом повторных попыток
-                        await asyncio.to_thread(remove_file_with_retry, act_info['path'], max_attempts=3, delay=0.3)
-                        if act_info['path'].endswith('.docx'):
-                            remove_word_temp_files(act_info['path'])
-                        
                         context.user_data.pop('act_file_info', None)
+                        context.user_data.pop('email_file_info', None)
+                        context.user_data.pop('waiting_for_email', None)
+                        await _finish_sent_files([act_info['path']])
+                        await _confirm_sent(loading_message, f"✅ Акт {filename} успешно отправлен на {owner_email}!")
                         from bot.handlers.start import return_to_main_menu
                         await return_to_main_menu(update, context)
                         return
@@ -607,6 +542,10 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     acts_info = context.user_data.get('act_files_info')
     
     if acts_info and acts_info.get('acts'):
+        if (acts_info.get("db_name")
+                and acts_info["db_name"] != database_manager.get_user_database(update.effective_user.id)):
+            await update.message.reply_text("Выберите исходный каталог перед отправкой актов.")
+            return
         # Обработка множественных актов
         acts_count = len(acts_info['acts'])
         total_equipment = acts_info.get('total_equipment', 0)
@@ -622,17 +561,18 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         
         try:
-            email_sender = EmailSender()
-            
-            # Вызываем функцию отправки множественных актов
-            success = await send_multiple_acts_email(
-                recipient_email=email_text,
-                acts_info=acts_info,
-                email_sender=email_sender
-            )
+            success = await send_multiple_acts_email(email_text, acts_info)
+            if success is None:
+                context.user_data.pop('waiting_for_email', None)
+                await loading_message.edit_text(_UNKNOWN)
+                return
             
             if success:
-                await loading_message.edit_text(
+                context.user_data.pop('waiting_for_email', None)
+                context.user_data.pop('act_files_info', None)
+                await _finish_sent_files(act['pdf_path'] for act in acts_info['acts'])
+                await _confirm_sent(
+                    loading_message,
                     f"✅ <b>Акты успешно отправлены!</b>\n\n"
                     f"📄 Отправлено актов: {acts_count}\n"
                     f"📦 Единиц оборудования: {total_equipment}\n"
@@ -641,18 +581,6 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     f"Все акты отправлены одним письмом.",
                     parse_mode='HTML'
                 )
-                
-                # Удаляем все временные файлы после успешной отправки
-                for act in acts_info['acts']:
-                    pdf_path = act.get('pdf_path')  # Исправлено: было 'path'
-                    if pdf_path and os.path.exists(pdf_path):
-                        await asyncio.to_thread(remove_file_with_retry, pdf_path, max_attempts=3, delay=0.3)
-                        if pdf_path.endswith('.docx'):
-                            remove_word_temp_files(pdf_path)
-                
-                # Очищаем контекст
-                context.user_data.pop('waiting_for_email', None)
-                context.user_data.pop('act_files_info', None)
                 
                 from bot.handlers.start import return_to_main_menu
                 await return_to_main_menu(update, context)
@@ -666,14 +594,14 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
                     "❌ <b>Ошибка при отправке письма</b>\n\n"
                     "Возможные причины:\n"
                     "• Неверный формат email адреса\n"
-                    "• Проблемы с SMTP-сервером\n"
+                    "• Проблемы с почтовым сервисом\n"
                     "• Слишком большой размер вложений\n\n"
                     "💡 <i>Проверьте email адрес и попробуйте еще раз.</i>",
                     reply_markup=keyboard,
                     parse_mode='HTML'
                 )
         except Exception as e:
-            logger.error(f"Ошибка при отправке множественных актов на email {email_text}: {e}")
+            logger.error("Сбой обработки письма HUB-IT (%s)", type(e).__name__)
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔄 Повторить", callback_data="act:email_input")],
                 [InlineKeyboardButton("⏭ Пропустить", callback_data="act:skip")]
@@ -681,7 +609,7 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
             await loading_message.edit_text(
                 "❌ <b>Произошла критическая ошибка при отправке</b>\n\n"
                 "Возможные причины:\n"
-                "• Технические неполадки SMTP-сервера\n"
+                "• Технические неполадки почтового сервиса\n"
                 "• Проблемы с сетевым подключением\n"
                 "• Ошибка в данных актов\n\n"
                 "💡 <i>Рекомендация: Попробуйте позже или обратитесь к администратору.</i>",
@@ -704,7 +632,6 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     loading_message = await update.message.reply_text(f"📧 Отправка акта на {email_text}…")
     
     try:
-        email_sender = EmailSender()
         filename = email_file_info.get('filename') or os.path.basename(email_file_info['path'])
         data_type = email_file_info.get('data_type', 'act_pdf')
         
@@ -717,25 +644,23 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         
         success = await asyncio.to_thread(
-            email_sender.send_files,
+            _send_act_files,
             recipient_email=email_text,
             files={data_type: email_file_info['path']},
             subject=subject,
             body=body
         )
         
+        if success is None:
+            context.user_data.pop('waiting_for_email', None)
+            await loading_message.edit_text(_UNKNOWN)
+            return
         if success:
-            await loading_message.edit_text(
-                f"✅ Акт {filename} успешно отправлен на {email_text}!"
-            )
-            # Удаляем файл с механизмом повторных попыток
-            await asyncio.to_thread(remove_file_with_retry, email_file_info['path'], max_attempts=3, delay=0.3)
-            if email_file_info['path'].endswith('.docx'):
-                remove_word_temp_files(email_file_info['path'])
-            
             context.user_data.pop('waiting_for_email', None)
             context.user_data.pop('email_file_info', None)
             context.user_data.pop('act_file_info', None)
+            await _finish_sent_files([email_file_info['path']])
+            await _confirm_sent(loading_message, f"✅ Акт {filename} успешно отправлен на {email_text}!")
             
             from bot.handlers.start import return_to_main_menu
             await return_to_main_menu(update, context)
@@ -749,14 +674,14 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 "❌ <b>Ошибка при отправке письма</b>\n\n"
                 "Возможные причины:\n"
                 "• Неверный формат email адреса\n"
-                "• Проблемы с SMTP-сервером\n"
+                "• Проблемы с почтовым сервисом\n"
                 "• Слишком большой размер вложения\n\n"
                 "💡 <i>Проверьте email адрес и попробуйте еще раз.</i>",
                 reply_markup=keyboard,
                 parse_mode='HTML'
             )
     except Exception as e:
-        logger.error(f"Ошибка при отправке акта на email {email_text}: {e}")
+        logger.error("Сбой обработки письма HUB-IT (%s)", type(e).__name__)
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 Повторить", callback_data="act:email_input")],
             [InlineKeyboardButton("⏭ Пропустить", callback_data="act:skip")]
@@ -764,7 +689,7 @@ async def handle_email_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await loading_message.edit_text(
             "❌ <b>Произошла критическая ошибка при отправке</b>\n\n"
             "Возможные причины:\n"
-            "• Технические неполадки SMTP-сервера\n"
+            "• Технические неполадки почтового сервиса\n"
             "• Проблемы с сетевым подключением\n"
             "• Ошибка в данных акта\n\n"
             "💡 <i>Рекомендация: Попробуйте позже или обратитесь к администратору.</i>",

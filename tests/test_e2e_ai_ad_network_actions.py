@@ -177,11 +177,13 @@ def test_confirmation_cannot_override_the_previewed_infrastructure_target(infra,
         assert infra.packets[0][0] == b"\xff" * 6 + bytes.fromhex("aabbccddeeff") * 16
 
 
-@pytest.mark.parametrize("scenario", ["recreated", "missing_guid", "denied", "verification_failed", "already_unlocked", "invalid_lockout", "anonymous"])
+@pytest.mark.parametrize("scenario", ["recreated", "missing_guid", "denied", "verification_failed", "already_unlocked", "invalid_lockout", "anonymous", "relocked"])
 def test_ad_unlock_fails_closed_or_skips_an_already_unlocked_account(infra, scenario):
     card = draft(infra, "ad")
     if scenario == "recreated":
         infra.guid = bytes([9] * 16)
+    elif scenario == "relocked":
+        infra.lockout += 10_000_000
     elif scenario == "missing_guid":
         with app_session(infra.agent.url) as db:
             row = db.get(AppAiPendingAction, card["id"])

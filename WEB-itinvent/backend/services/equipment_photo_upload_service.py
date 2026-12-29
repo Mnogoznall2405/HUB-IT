@@ -20,6 +20,8 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -54,7 +56,22 @@ class UploadConflictError(UploadSessionError):
     status_code = 409
 
 
+_isolated_root: ContextVar[Optional[Path]] = ContextVar("equipment_chunk_root", default=None)
+
+
+@contextmanager
+def isolated_uploads(root: Path):
+    """Use a private spool only for this invocation, without modifying process settings."""
+    token = _isolated_root.set(root)
+    try:
+        yield
+    finally:
+        _isolated_root.reset(token)
+
+
 def _root() -> Path:
+    if (isolated := _isolated_root.get()) is not None:
+        return isolated
     explicit = str(os.getenv("EQUIPMENT_PHOTO_UPLOAD_DIR", "") or "").strip()
     if explicit:
         return Path(explicit)
@@ -171,7 +188,8 @@ def create_session(
             raise UploadConflictError("client_id is already used for a different file")
         return _state(directory, manifest)
 
-    _maybe_cleanup()
+    if _isolated_root.get() is None:
+        _maybe_cleanup()
     (directory / "chunks").mkdir(parents=True, exist_ok=True)
     manifest = {
         "upload_id": upload_id,

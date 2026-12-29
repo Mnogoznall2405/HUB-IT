@@ -204,46 +204,7 @@ def _replace_document_placeholders(document: Any, replacements: dict[str, str]) 
             run.text = ""
 
 
-def _build_docx_act(
-    old_employee: str,
-    new_employee: str,
-    new_employee_dept: str,
-    items: list[dict[str, Any]],
-    *,
-    deterministic_act_id: Optional[str] = None,
-) -> tuple[Path, str]:
-    try:
-        from docx import Document
-    except ImportError as exc:
-        raise RuntimeError("python-docx not installed") from exc
-
-    template_path = DEFAULT_TEMPLATE_PATH
-    if not template_path.exists():
-        raise RuntimeError(f"Act template not found: {template_path}")
-
-    DEFAULT_ACTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    safe_old = _safe_filename(old_employee)
-    normalized_act_id = str(deterministic_act_id or "").strip()
-    if normalized_act_id:
-        # The same durable operation must always address the same output
-        # file.  Prefer a completed PDF, then an already persisted DOCX.
-        # This makes a recovery safe even if it happens after file generation
-        # but before the job result was persisted.
-        docx_name = f"transfer_act_{_safe_filename(normalized_act_id)}_{safe_old}.docx"
-        docx_path = DEFAULT_ACTS_DIR / docx_name
-        pdf_path = docx_path.with_suffix(".pdf")
-        if _is_valid_pdf(pdf_path):
-            return pdf_path, "pdf"
-        if docx_path.is_file():
-            return docx_path, "docx"
-    else:
-        now_for_name = datetime.now()
-        docx_name = f"transfer_act_{now_for_name.strftime('%Y%m%d_%H%M%S')}_{safe_old}.docx"
-        docx_path = DEFAULT_ACTS_DIR / docx_name
-
-    doc = Document(str(template_path))
-    now = datetime.now()
+def fill_transfer_docx(doc, old_employee, new_employee, items, now):
     date_text = now.strftime("%d.%m.%Y")
 
     _replace_document_placeholders(
@@ -288,6 +249,48 @@ def _build_docx_act(
                 valign = OxmlElement("w:vAlign")
                 valign.set(qn("w:val"), "center")
                 tc_pr.append(valign)
+
+
+def _build_docx_act(
+    old_employee: str,
+    new_employee: str,
+    new_employee_dept: str,
+    items: list[dict[str, Any]],
+    *,
+    deterministic_act_id: Optional[str] = None,
+) -> tuple[Path, str]:
+    try:
+        from docx import Document
+    except ImportError as exc:
+        raise RuntimeError("python-docx not installed") from exc
+
+    template_path = DEFAULT_TEMPLATE_PATH
+    if not template_path.exists():
+        raise RuntimeError(f"Act template not found: {template_path}")
+
+    DEFAULT_ACTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    safe_old = _safe_filename(old_employee)
+    normalized_act_id = str(deterministic_act_id or "").strip()
+    if normalized_act_id:
+        # The same durable operation must always address the same output
+        # file.  Prefer a completed PDF, then an already persisted DOCX.
+        # This makes a recovery safe even if it happens after file generation
+        # but before the job result was persisted.
+        docx_name = f"transfer_act_{_safe_filename(normalized_act_id)}_{safe_old}.docx"
+        docx_path = DEFAULT_ACTS_DIR / docx_name
+        pdf_path = docx_path.with_suffix(".pdf")
+        if _is_valid_pdf(pdf_path):
+            return pdf_path, "pdf"
+        if docx_path.is_file():
+            return docx_path, "docx"
+    else:
+        now_for_name = datetime.now()
+        docx_name = f"transfer_act_{now_for_name.strftime('%Y%m%d_%H%M%S')}_{safe_old}.docx"
+        docx_path = DEFAULT_ACTS_DIR / docx_name
+
+    doc = Document(str(template_path))
+    fill_transfer_docx(doc, old_employee, new_employee, items, datetime.now())
 
     if normalized_act_id:
         # A process crash must not leave a final-looking half-written file for

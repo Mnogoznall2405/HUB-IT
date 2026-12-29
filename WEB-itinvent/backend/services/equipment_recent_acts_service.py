@@ -99,7 +99,12 @@ class EquipmentRecentActsService:
     MAX_PER_SCOPE = 50
     MAX_SNAPSHOT_ITEMS = 20
 
-    def __init__(self, file_path: Optional[Path] = None, database_url: Optional[str] = None):
+    def __init__(self, file_path: Optional[Path] = None, database_url: Optional[str] = None, *,
+                 session_factory=None):
+        self._session_factory = session_factory
+        if session_factory is not None:
+            self._use_app_database = True
+            return
         if file_path is None:
             project_root = Path(__file__).resolve().parents[3]
             file_path = project_root / "data" / self.FILE_NAME
@@ -112,6 +117,11 @@ class EquipmentRecentActsService:
             initialize_app_schema(self._database_url)
         else:
             self._ensure_file()
+
+    def _session(self):
+        if self._session_factory is not None:
+            return self._session_factory()
+        return app_session(self._database_url)
 
     def _ensure_file(self) -> None:
         if self._use_app_database:
@@ -273,7 +283,7 @@ class EquipmentRecentActsService:
         snapshot: dict[str, Any],
         now: datetime,
     ) -> dict[str, Any]:
-        with app_session(self._database_url) as session:
+        with self._session() as session:
             row = session.execute(
                 select(AppEquipmentRecentAct).where(
                     AppEquipmentRecentAct.user_id == user_id,
@@ -396,7 +406,7 @@ class EquipmentRecentActsService:
             return []
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 rows = session.scalars(
                     select(AppEquipmentRecentAct)
                     .where(
@@ -428,7 +438,7 @@ class EquipmentRecentActsService:
             return {"removed": 0}
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 result = session.execute(
                     delete(AppEquipmentRecentAct).where(
                         AppEquipmentRecentAct.user_id == normalized_user_id,
@@ -458,7 +468,7 @@ class EquipmentRecentActsService:
             return {"removed": 0}
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 result = session.execute(
                     delete(AppEquipmentRecentAct).where(
                         AppEquipmentRecentAct.user_id == normalized_user_id,

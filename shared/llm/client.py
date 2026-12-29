@@ -372,7 +372,7 @@ class _CloseableStreamIterator:
         except StopIteration:
             raise
         except Exception as exc:
-            logger.warning("RouterAI streaming response interrupted: model=%s error=%s", self._model, exc)
+            logger.warning("RouterAI streaming response interrupted: model=%s error=%s", self._model, type(exc).__name__)
             raise _wrap_openrouter_error(exc) from exc
 
     def close(self) -> None:
@@ -385,7 +385,7 @@ class _CloseableStreamIterator:
             try:
                 close()
             except Exception as exc:
-                logger.warning("RouterAI streaming response close failed: model=%s error=%s", self._model, exc)
+                logger.warning("RouterAI streaming response close failed: model=%s error=%s", self._model, type(exc).__name__)
 
 
 def _build_response_format(
@@ -606,7 +606,7 @@ class OpenRouterClient:
                         model,
                         attempt,
                         attempts,
-                        exc,
+                        type(exc).__name__,
                     )
                     raise
                 logger.warning(
@@ -615,7 +615,7 @@ class OpenRouterClient:
                     model,
                     attempt,
                     attempts,
-                    exc,
+                    type(exc).__name__,
                 )
                 time.sleep(delay)
         if last_exc is not None:
@@ -672,6 +672,7 @@ class OpenRouterClient:
         timeout: float | None = None,
         session_id: str = "",
         reasoning_effort: str | None = None,
+        disable_thinking: bool = False,
         base_url: str | None = None,
     ) -> Iterator[Any]:
         """Stream a validated OpenAI-compatible chat request through RouterAI.
@@ -703,6 +704,11 @@ class OpenRouterClient:
         if reasoning_effort is not None:
             request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
         if urlparse(effective_base_url).hostname == "opencode.ai":
+            if disable_thinking and reasoning_effort is None and resolved_model in {
+                "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017",
+            }:
+                request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
             if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
                 raise OpenRouterClientError("OpenCode Go requires a stable session id")
             request_kwargs['extra_headers'] = {
@@ -716,7 +722,7 @@ class OpenRouterClient:
                 call=lambda: client.chat.completions.create(**request_kwargs),
             )
         except Exception as exc:
-            logger.warning("RouterAI streaming completion failed: model=%s error=%s", resolved_model, exc)
+            logger.warning("RouterAI streaming completion failed: model=%s error=%s", resolved_model, type(exc).__name__)
             raise _wrap_openrouter_error(exc)
 
         return _CloseableStreamIterator(stream, model=resolved_model)
@@ -734,7 +740,9 @@ class OpenRouterClient:
         timeout: float | None = None,
         session_id: str = "",
         reasoning_effort: str | None = None,
+        disable_thinking: bool = False,
         base_url: str | None = None,
+        retry_transient: bool = True,
     ) -> Any:
         """Run one validated OpenAI-compatible non-streaming chat request.
 
@@ -762,6 +770,11 @@ class OpenRouterClient:
         if reasoning_effort is not None:
             request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
         if urlparse(effective_base_url).hostname == "opencode.ai":
+            if disable_thinking and reasoning_effort is None and resolved_model in {
+                "deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1017",
+            }:
+                request_kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
             if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
                 raise OpenRouterClientError("OpenCode Go requires a stable session id")
             request_kwargs['extra_headers'] = {
@@ -770,12 +783,12 @@ class OpenRouterClient:
             }
 
         try:
-            completion = self._with_transient_retry(
-                model=resolved_model,
-                call=lambda: client.chat.completions.create(**request_kwargs),
-            )
+            def send():
+                return client.chat.completions.create(**request_kwargs)
+
+            completion = self._with_transient_retry(model=resolved_model, call=send) if retry_transient else send()
         except Exception as exc:
-            logger.warning("RouterAI chat completion failed: model=%s error=%s", resolved_model, exc)
+            logger.warning("RouterAI chat completion failed: model=%s error=%s", resolved_model, type(exc).__name__)
             raise _wrap_openrouter_error(exc)
         if completion is None:
             raise OpenRouterClientError("Failed to call RouterAI: empty response.")

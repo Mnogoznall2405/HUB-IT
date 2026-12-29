@@ -30,6 +30,7 @@ class ConstructionTeamMember(BaseModel):
 
 class ConstructionObjectGroup(BaseModel):
     group_ref: str
+    request_count: int | None = Field(default=None, ge=0)
     group_name: str = ""
     active_request_count: int | None = None
     overdue_request_count: int | None = None
@@ -65,6 +66,7 @@ class ConstructionObjectSummary(BaseModel):
 
 
 class ConstructionPortfolioTotals(BaseModel):
+    site_project_count: int = Field(default=0, ge=0)
     project_count: int = Field(ge=0)
     request_count: int = Field(ge=0)
     requests_last_30_days: int = Field(ge=0)
@@ -130,6 +132,7 @@ class ConstructionObjectSaveRequest(BaseModel):
 
 
 class ConstructionObjectDetail(BaseModel):
+    work_group_refs: list[str] = Field(default_factory=list)
     id: str
     name: str = ""
     kind: Literal["project"] = "project"

@@ -11,6 +11,7 @@ import logging
 import re
 import os
 from backend.database.connection import get_db
+from backend.database.equipment_pg_context import routed as route_equipment_query
 from backend.utils.inv_no import normalize_inv_no_token
 from backend.utils.person_names import to_short_fio
 from backend.database.equipment_act_history_reads import (
@@ -414,6 +415,7 @@ def search_employees(search_term: str, page: int = 1, limit: int = 50, db_id: Op
     }
 
 
+@route_equipment_query
 def get_equipment_by_owner(owner_no: int, db_id: Optional[str] = None) -> List[dict]:
     """
     Get all equipment assigned to an employee.
@@ -587,6 +589,7 @@ def get_equipment_by_owner_all_databases(
     return {"equipment": merged, "failed_dbs": failed_dbs}
 
 
+@route_equipment_query
 def get_equipment_by_inv(inv_no: str, db_id: Optional[str] = None) -> Optional[dict]:
     """
     Get equipment by inventory number.
@@ -722,6 +725,7 @@ def get_equipment_acts_by_inv(inv_no: str, db_id: Optional[str] = None) -> dict:
     )
 
 
+@route_equipment_query
 def get_equipment_history_by_inv(inv_no: str, db_id: Optional[str] = None) -> dict:
     return _act_history_get_equipment_history_by_inv(
         inv_no,
@@ -850,6 +854,7 @@ def _inv_no_sort_key(row: dict) -> tuple:
     return (*numeric_rank, item_id)
 
 
+@route_equipment_query
 def get_equipment_items_by_inv_nos(inv_nos: List[str], db_id: Optional[str] = None) -> List[dict]:
     """
     Resolve equipment records by ITEMS.INV_NO.
@@ -945,6 +950,7 @@ def get_equipment_items_by_inv_nos(inv_nos: List[str], db_id: Optional[str] = No
     return merged_rows
 
 
+@route_equipment_query
 def get_equipment_items_by_serials(
     serials: List[str],
     db_id: Optional[str] = None,
@@ -2687,6 +2693,7 @@ def update_equipment_location(
     return affected > 0
 
 
+@route_equipment_query
 def search_owners(search_term: str, limit: int = 20, db_id: Optional[str] = None) -> List[dict]:
     """
     Search owners for autocomplete/select controls.
@@ -2715,6 +2722,7 @@ def search_owners(search_term: str, limit: int = 20, db_id: Optional[str] = None
     return db.execute_query(query, (pattern, pattern))
 
 
+@route_equipment_query
 def list_owners_compact(db_id: Optional[str] = None, limit: int = 20000) -> List[dict]:
     """Compact OWNERS list for FIO matching against 1C warehouse names."""
     db = get_db(db_id)
@@ -2732,6 +2740,7 @@ def list_owners_compact(db_id: Optional[str] = None, limit: int = 20000) -> List
     return db.execute_query(query, ())
 
 
+@route_equipment_query
 def get_owner_part_no_counts(db_id: Optional[str] = None) -> List[dict]:
     """Per-owner PART_NO buckets for the employee↔1C compare summary."""
     db = get_db(db_id)
@@ -2883,6 +2892,7 @@ def _normalize_hub_match_row(row: Dict[str, Any], *, prefer_owner_no: Optional[i
     }
 
 
+@route_equipment_query
 def match_nomenclature_to_hub_query(
     *,
     part_nos: Optional[List[str]] = None,
@@ -3032,6 +3042,7 @@ def _hub_equipment_match_sql(
     return "LOWER(LTRIM(RTRIM(COALESCE(m.MODEL_NAME, '')))) LIKE ?"
 
 
+@route_equipment_query
 def count_equipment_by_owners_hub_query(
     owner_nos: List[int],
     *,
@@ -3100,6 +3111,7 @@ def count_equipment_by_owners_hub_query(
     return counts
 
 
+@route_equipment_query
 def count_all_owners_by_hub_query(
     *,
     part_no: str = "",
@@ -3169,6 +3181,7 @@ def count_all_owners_by_hub_query(
     return result
 
 
+@route_equipment_query
 def count_equipment_by_owners_and_part_nos(
     owner_nos: List[int],
     part_nos: List[str],
@@ -3244,6 +3257,7 @@ def count_equipment_by_owners_and_part_nos(
     return result
 
 
+@route_equipment_query
 def list_hub_equipment_by_part_no_status(
     *,
     status: str = "pending",
@@ -3372,6 +3386,7 @@ def list_hub_equipment_by_part_no_status(
     }
 
 
+@route_equipment_query
 def count_hub_part_no_coverage(db_id: Optional[str] = None) -> Dict[str, int]:
     """Legacy ``PART_NO`` projection counters for the reconcile KPI.
 
@@ -3424,6 +3439,7 @@ def count_hub_part_no_coverage(db_id: Optional[str] = None) -> Dict[str, int]:
     }
 
 
+@route_equipment_query
 def list_hub_part_no_projection_candidates(
     *,
     limit: int = 500,
@@ -3466,6 +3482,7 @@ def list_hub_part_no_projection_candidates(
     ]
 
 
+@route_equipment_query
 def count_hub_items_by_usable_part_no(
     *,
     limit: int = 5000,
@@ -3501,6 +3518,7 @@ def count_hub_items_by_usable_part_no(
     return result
 
 
+@route_equipment_query
 def get_hub_items_by_usable_part_no_page(
     *,
     limit: int = 100,
@@ -3578,6 +3596,7 @@ def get_hub_items_by_usable_part_no_page(
     }
 
 
+@route_equipment_query
 def list_hub_items_by_part_no(
     part_no: str,
     *,
@@ -3633,6 +3652,7 @@ def get_owner_departments(limit: int = 500, db_id: Optional[str] = None) -> List
     return departments
 
 
+@route_equipment_query
 def get_owner_by_no(owner_no: int, db_id: Optional[str] = None) -> Optional[dict]:
     """Get owner by OWNER_NO."""
     return _reference_get_owner_by_no(owner_no, db_id, get_db_fn=get_db)
@@ -3716,6 +3736,7 @@ def is_location_in_branch(loc_no: Any, branch_no: Any, db_id: Optional[str] = No
     return _directory_is_location_in_branch(loc_no, branch_no, db_id, get_db_fn=get_db)
 
 
+@route_equipment_query
 def update_equipment_fields(
     inv_no: str,
     fields: dict,
@@ -3780,6 +3801,7 @@ def update_equipment_fields(
     return affected > 0
 
 
+@route_equipment_query
 def update_equipment_part_no_if_current(
     inv_no: str,
     *,
@@ -4107,6 +4129,7 @@ def create_owner(employee_name: str, department: Optional[str] = None, db_id: Op
         return int(next_owner_no)
 
 
+@route_equipment_query
 def get_owner_email_by_no(owner_no: int, db_id: Optional[str] = None) -> Optional[str]:
     """Get owner email by OWNER_NO."""
     return _reference_get_owner_email_by_no(owner_no, db_id, get_db_fn=get_db)
@@ -5699,6 +5722,7 @@ def _normalize_mac_for_lookup(value: Optional[str]) -> str:
     return re.sub(r"[^0-9A-Fa-f]", "", str(value or "")).upper()
 
 
+@route_equipment_query
 def resolve_pc_context_by_mac_or_hostname(
     mac_address: Optional[str],
     hostname: Optional[str],
@@ -5791,6 +5815,7 @@ def resolve_pc_context_by_mac_or_hostname(
     return None
 
 
+@route_equipment_query
 def list_pc_cards_for_binding(db_id: Optional[str] = None) -> List[dict]:
     """
     Все карточки ПК ITINVENT (ITEMS.CI_TYPE=1) одним запросом для пакетной привязки
@@ -5802,6 +5827,7 @@ def list_pc_cards_for_binding(db_id: Optional[str] = None) -> List[dict]:
     query = """
         SELECT
             i.ID AS item_id,
+            t.TYPE_NAME AS type_name,
             CAST(i.INV_NO AS VARCHAR(64)) AS inv_no,
             i.MAC_ADDRESS AS mac_address,
             i.NETBIOS_NAME AS network_name,
@@ -5813,6 +5839,7 @@ def list_pc_cards_for_binding(db_id: Optional[str] = None) -> List[dict]:
             l.DESCR AS location_name,
             o.OWNER_DISPLAY_NAME AS employee_name
         FROM ITEMS i
+        LEFT JOIN CI_TYPES t ON i.CI_TYPE = t.CI_TYPE AND i.TYPE_NO = t.TYPE_NO
         LEFT JOIN CI_MODELS m ON i.MODEL_NO = m.MODEL_NO AND i.CI_TYPE = m.CI_TYPE
         LEFT JOIN OWNERS o ON i.EMPL_NO = o.OWNER_NO
         LEFT JOIN BRANCHES b ON i.BRANCH_NO = b.BRANCH_NO

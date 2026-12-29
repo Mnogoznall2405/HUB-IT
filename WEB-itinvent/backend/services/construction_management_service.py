@@ -271,18 +271,21 @@ class ConstructionManagementService:
         role_candidates: dict[str, dict[str, Any] | None] | None,
         actor_user_id: int,
         expected_updated_at: datetime | None = None,
+        create_id: str | None = None,
     ) -> dict[str, Any]:
         normalized_name = _text(name)
         if not normalized_name:
             raise ValueError("Укажите название объекта")
         normalized_groups = _normalize_groups(groups)
         role_updates = _normalize_role_updates(role_candidates, allowed_keys=OBJECT_ROLE_KEYS)
-        normalized_object_id = _text(object_id, max_length=64) or f"construction-{uuid.uuid4().hex[:20]}"
+        normalized_object_id = _text(object_id, max_length=64) or create_id or f"construction-{uuid.uuid4().hex[:20]}"
         actor_id = int(actor_user_id)
 
         with app_session(self._database_url) as session:
             # The work journal takes this same parent lock before its direction lock.
             row = session.get(AppConstructionObject, normalized_object_id, with_for_update=True)
+            if create_id and row is not None:
+                raise ConstructionObjectConflict("Площадка уже настроена. Обновите карточку.")
             if object_id and row is None:
                 raise ValueError("Объект не найден")
             if row is not None and expected_updated_at is not None and _utc_timestamp(row.updated_at) != _utc_timestamp(expected_updated_at):

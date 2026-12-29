@@ -26,7 +26,41 @@ def _get_service() -> Any:
 
 def dispatch(operation: str, payload: dict[str, Any]) -> Any:
     """Run one allowlisted, JSON-only warehouse read in the COM child."""
-    service = _get_service()
+    return _dispatch_read(_get_service(), operation, payload)
+
+
+_bsbf_service = None
+
+
+def dispatch_bsbf(operation: str, payload: dict[str, Any]) -> Any:
+    """A distinct child entry point prevents reusing a 2.0 COM session."""
+    global _bsbf_service
+    if _bsbf_service is None:
+        from backend.services.warehouse_1c_bsbf import BsbfInventoryService
+
+        _bsbf_service = BsbfInventoryService(enable_process_bridge=False)
+    service = _bsbf_service
+    if operation == "inventory_warehouses":
+        if payload.get("branch"):
+            return asyncio.run(service._run_pooled(service._read_project_warehouses, payload["branch"]))
+        return asyncio.run(service._run_pooled(service._fetch_all_warehouses_sync))
+    if operation == "construction_bsbf":
+        from backend.services.construction_bsbf import read_bsbf
+
+        return asyncio.run(service._run_pooled(read_bsbf, payload, timeout=90))
+    if operation == "inventory_project":
+        return asyncio.run(service.project_balances(payload["branch"], payload["codes"]))
+    if operation == "inventory_codes":
+        return asyncio.run(service._run_pooled(service._known_codes, payload["codes"]))
+    if operation == "inventory_search":
+        return asyncio.run(service.search_nomenclature(payload["text"], payload["limit"]))
+    if operation not in {"warmup", "balances", "balances_batch", "balances_by_warehouses",
+                         "movements", "warehouse_movements"}:
+        raise Warehouse1CProcessBridgeValidationError("Операция недоступна для инвентаря 3.0")
+    return _dispatch_read(service, operation, payload)
+
+
+def _dispatch_read(service, operation, payload):
     if operation == "warmup":
         return service.warmup_connection()
     if operation == "balances":

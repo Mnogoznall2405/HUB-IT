@@ -192,6 +192,38 @@ def test_warehouse_demand_uses_only_complete_exact_stock_not_unconfirmed_reserva
     assert estimate()["stock_qty"] is None
 
 
+def test_available_stock_excludes_reservations_once_for_split_batches(monkeypatch):
+    item = dict(nomenclature_code="001", nomenclature_ref="ssd", warehouse_ref="w", warehouse_name="Склад")
+    payload = {"items": [dict(item, qty_balance=q) for q in (3, 5)],
+               "aggregates": [dict(item, qty_balance=8, qty_reserved=6, qty_available=2)],
+               "as_of": "2026-12-28T03:00:00Z", "status": "ok", "truncated": False}
+
+    async def balances(**kwargs):
+        return payload
+
+    monkeypatch.setattr(warehouse, "_warehouse_service", lambda: SimpleNamespace(get_balances=balances))
+    args = warehouse.BalancesSearchArgs(query="001", required_units=5)
+
+    def result():
+        return warehouse.BalancesSearchTool().execute(context=_ctx(), args=args).data
+
+    data = result()
+    assert data["total_qty"] == 8
+    assert data["available_qty"] == 2 and data["reserved_qty"] == 6
+    assert data["estimate"]["available_qty"] == 2 and data["estimate"]["minimum_shortfall"] == 3
+    payload["truncated"] = True
+    assert result()["available_qty"] is None
+    payload["truncated"] = False
+    payload["items"].append(dict(item, nomenclature_code="0010", nomenclature_ref="other", qty_balance=2))
+    payload["aggregates"].append(dict(item, nomenclature_ref="other", qty_reserved=0, qty_available=2))
+    assert result()["available_qty"] is None
+    assert result()["estimate"]["available_qty"] == 2
+    payload["items"].pop()
+    payload["aggregates"].pop()
+    payload["aggregates"][0]["qty_available"] = 7
+    assert result()["estimate"]["available_qty"] is None
+
+
 def test_warehouse_it_requests_and_detail(monkeypatch):
     fake = _FakeWarehouse()
     monkeypatch.setattr(warehouse, "_warehouse_service", lambda: fake)
@@ -205,16 +237,24 @@ def test_warehouse_it_requests_and_detail(monkeypatch):
     assert detail.data["positions"][0] == {"item": "Ноутбук", "qty": 1, "stage": "Закупка", "overdue": False}
 
 
+def _request_reader():
+    context = _ctx()
+    context.user_payload.update(use_custom_permissions=True, custom_permissions=["warehouse_1c.it_requests.read"])
+    return context
+
+
 def test_my_it_requests_exact_initiator(monkeypatch):
     fake = _FakeWarehouse()
     monkeypatch.setattr(warehouse, "_warehouse_service", lambda: fake)
     self_identity = importlib.import_module("backend.ai_chat.self_identity")
     monkeypatch.setattr(
-        self_identity, "resolve_self_identity", lambda context: SimpleNamespace(full_name="Иванов Иван Иванович")
+        self_identity, "resolve_self_identity", lambda context, *, lookup_owner: SimpleNamespace(full_name="Иванов Иван Иванович")
     )
-    result = warehouse.MyItRequestsTool().execute(context=_ctx(), args=warehouse._NoArgs())
+    result = warehouse.MyItRequestsTool().execute(context=_request_reader(), args=warehouse._NoArgs())
     assert [item["number"] for item in result.data["items"]] == ["12-ИТ"]
     assert "responsible" not in result.data["items"][0]
+    rendered = service_module._FAST_PATH_RENDERERS["me.it_requests"](result.data, {})
+    assert "12-ИТ" in rendered and "ФИО" in rendered and "тёзки" in rendered
 
 
 def test_warehouse_balances_requests_meta_and_keeps_complete_totals(monkeypatch):
@@ -309,9 +349,9 @@ def test_my_it_requests_truncated_and_cursor(monkeypatch):
     monkeypatch.setattr(warehouse, "_warehouse_service", lambda: _Many())
     self_identity = importlib.import_module("backend.ai_chat.self_identity")
     monkeypatch.setattr(
-        self_identity, "resolve_self_identity", lambda context: SimpleNamespace(full_name="Иванов Иван Иванович")
+        self_identity, "resolve_self_identity", lambda context, *, lookup_owner: SimpleNamespace(full_name="Иванов Иван Иванович")
     )
-    result = warehouse.MyItRequestsTool().execute(context=_ctx(), args=warehouse._NoArgs())
+    result = warehouse.MyItRequestsTool().execute(context=_request_reader(), args=warehouse._NoArgs())
     assert result.data["count"] == 15
     assert len(result.data["items"]) == 15
     assert result.data["truncated"] is True
@@ -326,7 +366,7 @@ def test_my_it_requests_truncated_and_cursor(monkeypatch):
             }
 
     monkeypatch.setattr(warehouse, "_warehouse_service", lambda: _ForeignWithCursor())
-    result = warehouse.MyItRequestsTool().execute(context=_ctx(), args=warehouse._NoArgs())
+    result = warehouse.MyItRequestsTool().execute(context=_request_reader(), args=warehouse._NoArgs())
     assert result.data["count"] == 0
     assert result.data["items"] == []
     assert result.data["has_more"] is True
@@ -418,7 +458,7 @@ def test_mfu_low_toner_uses_persisted_snmp(monkeypatch):
 def test_stage3_permissions_and_groups():
     assert permissions_module.tool_required_permissions("warehouse.balances.search") == ["warehouse_1c.read"]
     assert permissions_module.tool_required_permissions("warehouse.it_requests.search") == ["warehouse_1c.it_requests.read"]
-    assert permissions_module.tool_required_permissions("me.it_requests") == ["chat.ai.use"]
+    assert permissions_module.tool_required_permissions("me.it_requests") == ["warehouse_1c.it_requests.read"]
     assert permissions_module.tool_required_permissions("itinvent.acts.pending") == ["database.read"]
     assert permissions_module.tool_required_permissions("mfu.devices.low_toner") == ["mfu.read"]
     assert context_module.get_tool_group("warehouse.balances.search") == "warehouse"

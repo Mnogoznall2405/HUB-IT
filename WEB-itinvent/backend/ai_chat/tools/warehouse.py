@@ -13,7 +13,7 @@ import math
 import threading
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -132,7 +132,7 @@ class BalancesSearchArgs(BaseModel):
     warehouse: Optional[str] = Field(default=None, max_length=200, description="Part of the warehouse name to narrow results")
     limit: int = Field(default=20, ge=1, le=MAX_ROWS)
     required_units: int | None = Field(None, ge=1, le=1000000, strict=True,
-                                       description="Потребность в штуках для точного кода query. Резервы неизвестны.")
+                                       description="Потребность в штуках для точного кода query. Свободный остаток подтверждается только при сверке с резервами.")
 
     @field_validator("query", "warehouse", mode="before")
     @classmethod
@@ -166,6 +166,44 @@ class ItRequestGetArgs(BaseModel):
         return _normalize_text(value)
 
 
+def _availability(rows, meta):
+    """Count a warehouse/product aggregate once even if multiple batches are shown."""
+    if meta.get("status") != "ok" or meta.get("truncated") is not False or not meta.get("as_of"):
+        return None, None
+    variants = {
+        (row.get("nomenclature_ref"), row.get("characteristic_ref") or row.get("characteristic_name"))
+        for row in rows
+    }
+    if len(variants) != 1:
+        return None, None
+    expected = {}
+    for row in rows:
+        key = (row.get("nomenclature_ref"), row.get("warehouse_ref"))
+        if not all(key):
+            return None, None
+        expected[key] = expected.get(key, 0) + float(row["qty_balance"])
+    if not expected or not isinstance(meta.get("aggregates"), list):
+        return None, None
+    reserved = available = 0.0
+    seen = set()
+    for group in meta["aggregates"]:
+        if not isinstance(group, dict):
+            return None, None
+        key = (group.get("nomenclature_ref"), group.get("warehouse_ref"))
+        if key not in expected:
+            continue
+        held, free = group.get("qty_reserved"), group.get("qty_available")
+        if (key in seen or not all(type(q) in (float, int) and math.isfinite(q) and q >= 0 for q in (held, free))
+                or not math.isclose(held + free, expected[key], abs_tol=1e-6, rel_tol=0)):
+            return None, None
+        seen.add(key)
+        reserved += held
+        available += free
+    if seen != expected.keys():
+        return None, None
+    return round(reserved, 6), round(available, 6)
+
+
 def _stock_estimate(rows, args, meta, incomplete):
     estimate = {"code": args.query, "required_units": args.required_units, "stock_qty": None,
                 "as_of": meta.get("as_of"), "available_qty": None, "minimum_shortfall": None,
@@ -183,7 +221,11 @@ def _stock_estimate(rows, args, meta, incomplete):
     if not all(type(q) in (int, float) and math.isfinite(q) and q >= 0 and float(q).is_integer() for q in quantities):
         return estimate
     stock = int(sum(quantities))
-    gap = max(0, args.required_units - stock)
+    held, free = _availability(selected, meta)
+    if free is not None:
+        estimate.update(available_qty=free, reserved_qty=held,
+                        limits="Свободно после резервов 1С. Совместимость не проверена. Учётная стоимость не является ценой закупки.")
+    gap = max(0, args.required_units - (stock if free is None else free))
     estimate.update(status="estimated", stock_qty=stock, minimum_shortfall=gap)
     costs = [r.get("cost_accounting_balance") for r in selected]
     if stock and all(type(c) in (int, float) and math.isfinite(c) and c > 0 for c in costs):
@@ -195,7 +237,8 @@ def _stock_estimate(rows, args, meta, incomplete):
 class BalancesSearchTool(AiTool):
     tool_id = WAREHOUSE_TOOL_BALANCES_SEARCH
     description = (
-        "1C warehouse stock: how many units of a nomenclature item are in which warehouse. Use for "
+        "1C stock. total_qty is stock before reservations. Only available_qty is free after reservations "
+        "(null means unknown). Check exact code and warehouse before promising availability. Use for "
         "'сколько CF259A на складе', 'есть ли мониторы Dell на складе', 'остатки картриджей'."
     )
     input_model = BalancesSearchArgs
@@ -220,10 +263,12 @@ class BalancesSearchTool(AiTool):
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Склад 1С не подтвердил остатки.")
         items = []
+        selected = []
         for row in rows:
             warehouse_name = _normalize_text(row.get("warehouse_name"))
             if args.warehouse and args.warehouse.lower() not in warehouse_name.lower():
                 continue
+            selected.append(row)
             items.append(
                 {
                     "nomenclature": _normalize_text(row.get("nomenclature_name")) or None,
@@ -241,6 +286,7 @@ class BalancesSearchTool(AiTool):
                 return AiToolResult(tool_id=self.tool_id, ok=False, error="Склад 1С вернул неполное количество.")
         items.sort(key=lambda item: (-float(item["qty"]), item.get("warehouse") or ""))
         returned_qty = round(sum(float(item["qty"]) for item in items), 3)
+        held, free = (None, None) if source_truncated else _availability(selected, payload_dict)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -250,6 +296,9 @@ class BalancesSearchTool(AiTool):
                    if args.required_units is not None else {}),
                 "total": None if source_truncated else len(items),
                 "total_qty": None if source_truncated else returned_qty,
+                "reserved_qty": held,
+                "available_qty": free,
+                "as_of": payload_dict.get("as_of"),
                 "count": min(len(items), args.limit),
                 "returned": len(items),
                 "returned_qty": returned_qty,
@@ -361,6 +410,7 @@ class ItRequestGetTool(AiTool):
         if not isinstance(detail, dict) or _normalize_text(detail.get("request_ref")).casefold() != args.request_ref.casefold():
             return AiToolResult(tool_id=self.tool_id, ok=False, error="ИТ-заявка не найдена.")
         positions = []
+        unknown_reserve = "unmatched_reserve" in (detail.get("diagnostics") or [])
         for position in list(detail.get("positions") or [])[:30]:
             if not isinstance(position, dict):
                 continue
@@ -369,12 +419,19 @@ class ItRequestGetTool(AiTool):
                 {
                     "item": _normalize_text(position.get("nomenclature_name") or position.get("name")) or None,
                     "qty": position.get("qty_requested") or position.get("qty"),
+                    **({"other_reservations": position["other_reservations"]}
+                       if position.get("other_reservations") else {}),
+                    **({"reserved_qty": position["quantities"]["reserved"]}
+                       if not unknown_reserve and isinstance(position.get("quantities"), dict)
+                       and "reserved" in position["quantities"] else {}),
                     "stage": _normalize_text(stage.get("label") or stage.get("key")) or None,
                     "overdue": bool(position.get("overdue")),
                 }
             )
         summary = _request_summary(detail)
         summary.update(_it_snapshot_info(detail))
+        if unknown_reserve:
+            summary["reserve_notice"] = "Часть резервов 1С не удалось сопоставить с позициями. Требуется сверка."
         summary["positions"] = positions
         summary["positions_returned"] = len(positions)
         summary["positions_truncated"] = len(detail.get("positions") or []) > 30
@@ -382,49 +439,66 @@ class ItRequestGetTool(AiTool):
 
 
 class _NoArgs(BaseModel):
-    pass
+    model_config = ConfigDict(extra="forbid")
 
 
 class MyItRequestsTool(AiTool):
     tool_id = SELF_TOOL_IT_REQUESTS
     description = (
-        "The asking employee's own 1C IT purchase requests (no arguments): requests where they are the initiator, "
-        "with stage, progress and required date. Never use it for another employee: identity always comes from "
-        "the portal session, not from arguments. Use for 'где моя заявка на ноутбук', 'когда придёт мой монитор'."
+        "1C IT purchase requests matching the portal user's full name as initiator. No arguments. "
+        "Only for users with access to the full 1C request list. Always explain the name match and "
+        "possible namesakes. Identity is not verified. Check stale, as_of and truncated."
     )
     input_model = _NoArgs
     stage = "checking_itinvent"
 
     def execute(self, *, context: AiToolExecutionContext, args: BaseModel) -> AiToolResult:
         from backend.ai_chat.self_identity import resolve_self_identity
+        from backend.ai_chat.tool_permissions import user_can_use_tool
 
-        identity = resolve_self_identity(context)
-        if not identity.full_name:
+        # The 1C snapshot supplies a display name only. The caller must be
+        # entitled to every result even if the initiator is a namesake.
+        if not user_can_use_tool(WAREHOUSE_TOOL_IT_REQUESTS_SEARCH, context.user_payload):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к заявкам 1С.")
+        identity = resolve_self_identity(context, lookup_owner=False)
+        name = " ".join(_normalize_text(identity.full_name).split())
+        if not name:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="В учётной записи портала не указано ФИО.")
         try:
             payload = run_coroutine(
-                _warehouse_service().get_it_requests(view="all", search=identity.full_name, limit=50),
+                _warehouse_service().get_it_requests(view="all", search=name, limit=50),
                 timeout_override=_deadline_timeout_override(context),
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))
-        own_name = " ".join(identity.full_name.split()).casefold()
-        items = [
-            _request_summary(item)
-            for item in list((payload or {}).get("items") or [])
-            if isinstance(item, dict) and " ".join(_normalize_text(item.get("initiator_name")).split()).casefold() == own_name
-        ]
-        for item in items:
-            # Other people of the purchase chain are not needed for "where is my request".
-            item.pop("responsible", None)
-        has_more = bool((payload or {}).get("next_cursor"))
+            logger.warning("ai me.it_requests failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось получить заявки 1С.")
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list) or any(
+            not isinstance(row, dict) or not row.get("request_ref") for row in payload["items"]
+        ):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось проверить список заявок 1С.")
+        items = []
+        for row in payload["items"]:
+            if " ".join(_normalize_text(row.get("initiator_name")).split()).casefold() == name.casefold():
+                summary = _request_summary(row)
+                summary.pop("responsible", None)
+                summary.pop("initiator", None)
+                items.append(summary)
+        has_more = bool(payload.get("next_cursor") or payload.get("has_more"))
+        truncated = bool(len(items) > 15 or has_more or payload.get("truncated") or payload.get("snapshot_changed"))
+        info = _it_snapshot_info(payload)
+        notice = "Заявки отобраны по ФИО инициатора. Возможны полные тёзки."
+        if truncated:
+            notice += " Показана только часть выборки."
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
+                **info,
+                "notice": (notice + " " + info.get("notice", "")).strip(),
+                "identity_verified": False,
                 "count": min(len(items), 15),
                 "items": items[:15],
-                "truncated": len(items) > 15 or has_more,
+                "truncated": truncated,
                 "has_more": has_more,
             },
         )

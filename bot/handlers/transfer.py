@@ -21,6 +21,7 @@ from bot.utils.hub_binding import PERM_DATABASE_WRITE
 from bot.services.input_identifier_service import detect_identifiers_from_image, detect_identifiers_from_text
 from bot.services.validation import validate_employee_name, validate_serial_number
 from bot.database_manager import database_manager
+from bot.postgres_inventory import PostgresInventory
 from bot.equipment_data_manager import EquipmentDataManager
 from bot.services.transfer_operation_store import (
     BotTransferOperationStore,
@@ -1247,18 +1248,21 @@ async def handle_transfer_confirmation(update: Update, context: ContextTypes.DEF
                             new_employee_id = await asyncio.to_thread(transfer_db.get_owner_no_by_name, new_employee, strict=True)
                             if not new_employee_id:
                                 new_employee_id = await asyncio.to_thread(transfer_db.get_owner_no_by_name, new_employee, strict=False)
-                            if not new_employee_id:
-                                logger.info("Сотрудник '%s' не найден в OWNERS, создаём новую запись", new_employee)
-                                new_employee_id = transfer_db.create_owner(
-                                    employee_name=new_employee,
+                            new_branch_no = await asyncio.to_thread(
+                                transfer_db.get_branch_no_by_name, new_branch,
+                            ) if new_branch else None
+                            loc_args = (new_branch_no,) if isinstance(transfer_db, PostgresInventory) else ()
+                            new_loc_no = await asyncio.to_thread(
+                                transfer_db.get_loc_no_by_descr, new_location, *loc_args,
+                            ) if new_location else None
+                            resolved_groups, resolve_failures = await asyncio.to_thread(
+                                _resolve_grouped_equipment_item_ids, transfer_db, grouped_equipment,
+                            )
+                            if not new_employee_id and not resolve_failures:
+                                new_employee_id = await asyncio.to_thread(
+                                    transfer_db.create_owner, employee_name=new_employee,
                                     department=new_employee_dept,
                                 )
-                            new_branch_no = transfer_db.get_branch_no_by_name(new_branch) if new_branch else None
-                            new_loc_no = transfer_db.get_loc_no_by_descr(new_location) if new_location else None
-                            resolved_groups, resolve_failures = _resolve_grouped_equipment_item_ids(
-                                transfer_db,
-                                grouped_equipment,
-                            )
                             if resolve_failures:
                                 operation_outcome = _operation_outcome_for_preflight_failures(resolve_failures)
                                 transfer_problem = "Не удалось безопасно определить все ITEMS.ID до перемещения."
@@ -1291,7 +1295,8 @@ async def handle_transfer_confirmation(update: Update, context: ContextTypes.DEF
                                         f"Единиц оборудования: {len(equipment_list)}"
                                     ),
                                 )
-                            transferred_groups, operation_outcome = _transfer_operation_before_acts(
+                            transferred_groups, operation_outcome = await asyncio.to_thread(
+                                _transfer_operation_before_acts,
                                 transfer_db=transfer_db,
                                 grouped_equipment=resolved_groups,
                                 new_employee=new_employee,

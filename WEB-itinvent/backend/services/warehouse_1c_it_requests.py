@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from datetime import date, datetime, timezone
 import logging
@@ -26,7 +26,7 @@ PLAN_DOCUMENT = "бит_стр_ПланПеремещения"
 RECEIPT_DOCUMENT = "бит_стр_ПриходныйОрдер"
 EXPENSE_DOCUMENT = "бит_стр_РасходныйОрдер"
 TRANSFER_DOCUMENT = "бит_стр_ПеремещениеМеждуСкладами"
-RESERVE_REGISTER = "бит_стр_РезервыПоЗаявкамНаМПЗ"
+RESERVE_REGISTER = "бит_стр_ТоварыВРезервеНаСкладах"
 
 IT_REQUEST_SUFFIX = "ИТ"
 IT_REQUEST_SCAN_MAX = 1_000
@@ -395,6 +395,8 @@ def _group_positions(positions: Iterable[dict[str, Any]]) -> list[dict[str, Any]
                 "quantity": 0.0,
                 "qty_requested": 0.0,
                 "qty_ordered": None,
+                "qty_reserved": 0.0,
+                "other_reservations": [],
                 "qty_received": None,
                 "receipt_number": "",
                 "receipt_warehouse_name": "",
@@ -410,6 +412,8 @@ def _group_positions(positions: Iterable[dict[str, Any]]) -> list[dict[str, Any]
         quantity = max(0.0, _number(position.get("quantity")))
         current["quantity"] += quantity
         current["qty_requested"] += quantity
+        current["qty_reserved"] += _number((position.get("quantities") or {}).get("reserved"))
+        current["other_reservations"].extend(position.get("other_reservations", []))
         current["source_line_count"] += 1
         line_key = str(position.get("line_key") or "").strip()
         if line_key:
@@ -472,7 +476,9 @@ def _current_state(
         description = "Ожидает назначения закупщика"
     elif key == "assigned":
         description = f"Закупщик: {', '.join(managers)}" if managers else "Закупщик назначен"
-    elif key in {"ordered", "reserved"}:
+    elif key == "reserved":
+        description = "По заявке есть действующий складской резерв"
+    elif key == "ordered":
         description = (
             f"Заказ оформлен у поставщика {', '.join(suppliers)}"
             if suppliers
@@ -647,10 +653,50 @@ def build_request_view(
     *,
     today: date | None = None,
 ) -> dict[str, Any]:
+    # A stock balance is not a document event. Never spread an ambiguous
+    # balance over repeated lines or a replacement with a different item.
+    identities = Counter(
+        (str(line.get("line_key") or "").strip(), line.get("nomenclature_ref"))
+        for line in lines if not line.get("cancelled")
+    )
+    active_keys = Counter(str(line.get("line_key") or "").strip() for line in lines if not line.get("cancelled"))
+    units = {
+        (str(line.get("line_key") or "").strip(), line.get("nomenclature_ref")): line.get("unit_ref")
+        for line in lines if not line.get("cancelled")
+    }
+    receipts = {
+        (str(event.get("line_key") or "").strip(), event.get("nomenclature_ref"))
+        for event in events if event.get("type") == "received" and _number(event.get("quantity")) > 0
+    }
+    other_reservations = defaultdict(list)
+    unmatched_reserve = False
+    matched_events = []
     by_line_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unkeyed: list[dict[str, Any]] = []
     for event in events:
         key = str(event.get("line_key") or "").strip()
+        if event.get("type") == "reserved":
+            item = event.get("nomenclature_ref")
+            if _number(event.get("quantity")) <= 0:
+                unmatched_reserve = True
+                continue
+            different_unit = identities[key, item] == 1 and "unit_ref" in event and (
+                not event["unit_ref"] or event["unit_ref"] != units[key, item]
+            )
+            if not key or not item or identities[key, item] != 1 or different_unit:
+                # A posted receipt can differ from the requested product and unit.
+                # Preserve the actual item separately, never convert or add its units.
+                if key and item and active_keys[key] == 1 and (different_unit or (key, item) in receipts):
+                    other_reservations[key].append({
+                        "item": event.get("nomenclature_name") or "",
+                        "qty": event["quantity"],
+                        "unit": event.get("unit_name") or "",
+                        **({"different_unit": True} if different_unit else {}),
+                    })
+                else:
+                    unmatched_reserve = True
+                continue
+        matched_events.append(event)
         if key:
             by_line_key[key].append(event)
         else:
@@ -659,18 +705,26 @@ def build_request_view(
     positions: list[dict[str, Any]] = []
     for line in lines:
         key = str(line.get("line_key") or "").strip()
-        line_events = list(by_line_key.get(key, []))
+        line_events = [
+            event for event in by_line_key.get(key, [])
+            if event.get("type") != "reserved" or (
+                not line.get("cancelled") and event.get("nomenclature_ref") == line.get("nomenclature_ref")
+            )
+        ]
         nomenclature_ref = str(line.get("nomenclature_ref") or "").strip()
         for event in unkeyed:
             event_nom = str(event.get("nomenclature_ref") or "").strip()
             if not event_nom or not nomenclature_ref or event_nom == nomenclature_ref:
                 line_events.append(event)
-        positions.append(build_line_state(request, line, line_events, today=today))
+        position = build_line_state(request, line, line_events, today=today)
+        if not line.get("cancelled") and key in other_reservations:
+            position["other_reservations"] = other_reservations[key]
+        positions.append(position)
 
-    timeline = _aggregate_timeline(events)
+    timeline = _aggregate_timeline(matched_events)
     destination = _destination_warehouse(request, timeline)
     event_types = {str(event.get("type") or "") for event in timeline}
-    stage_attention_required = not positions or any(
+    stage_attention_required = unmatched_reserve or not positions or any(
         position["stage"]["key"] == "needs_review"
         for position in positions
     )
@@ -790,6 +844,8 @@ def build_request_view(
         for item in item_groups
     ]
     diagnostics: list[str] = []
+    if unmatched_reserve:
+        diagnostics.append("unmatched_reserve")
     if not positions:
         diagnostics.append("missing_positions")
     if any(position["stage"]["key"] == "needs_review" for position in positions):
@@ -942,7 +998,7 @@ def _load_headers(
     return rows, references
 
 
-def _load_lines(connection: Any, references: list[Any]) -> list[dict[str, Any]]:
+def _load_lines(connection: Any, references: list[Any], *, bsbf: bool = False) -> list[dict[str, Any]]:
     if not references:
         return []
     selection = _execute_rows(
@@ -962,9 +1018,9 @@ def _load_lines(connection: Any, references: list[Any]) -> list[dict[str, Any]]:
     Строка.Поставщик КАК Поставщик,
     Строка.ФизическоеЛицо КАК ФизическоеЛицо,
     Строка.Комментарий КАК Комментарий,
-    Строка.тмб_Раздел КАК ШифрРаздела,
-    Строка.НоменклатураЗамещ КАК НоменклатураЗамены,
-    Строка.ЕдиницаИзмеренияЗамещ КАК ЕдиницаИзмеренияЗамены
+    {"Строка.Ссылка.ЗСГП_ШифрРаздела" if bsbf else "Строка.тмб_Раздел"} КАК ШифрРаздела,
+    {"NULL" if bsbf else "Строка.НоменклатураЗамещ"} КАК НоменклатураЗамены,
+    {"NULL" if bsbf else "Строка.ЕдиницаИзмеренияЗамещ"} КАК ЕдиницаИзмеренияЗамены
 ИЗ Документ.{REQUEST_DOCUMENT}.Товары КАК Строка
 ГДЕ Строка.Ссылка В (&Заявки)
 УПОРЯДОЧИТЬ ПО Строка.Ссылка.Дата УБЫВ, Строка.НомерСтроки
@@ -983,6 +1039,7 @@ def _load_lines(connection: Any, references: list[Any]) -> list[dict[str, Any]]:
                 "nomenclature_name": _text(connection, nomenclature),
                 "characteristic_name": _text(connection, _field(selection, "Характеристика")),
                 "unit_name": _text(connection, _field(selection, "ЕдиницаИзмерения")),
+                "unit_ref": _ref_uuid(connection, _field(selection, "ЕдиницаИзмерения")),
                 "quantity": _number(_field(selection, "КоличествоЗаявлено")),
                 "required_date": _iso_datetime(_field(selection, "ДатаВыполнения")),
                 "cancelled": bool(_field(selection, "Отмена", False)),
@@ -1013,12 +1070,14 @@ def _base_event(connection: Any, selection: Any, event_type: str) -> dict[str, A
     }
 
 
-def _load_assignments(connection: Any, references: list[Any]) -> list[dict[str, Any]]:
+def _load_assignments(connection: Any, references: list[Any], *, bsbf: bool = False) -> list[dict[str, Any]]:
+    request = "Строка.ЗаявкаНаМПЗ" if bsbf else "Строка.Ссылка.ЗаявкаНаМПЗ"
     selection = _execute_rows(
         connection,
         f"""
 ВЫБРАТЬ ПЕРВЫЕ {IT_REQUEST_EVENT_MAX}
-    Строка.Ссылка.ЗаявкаНаМПЗ КАК СсылкаЗаявки,
+    {request} КАК СсылкаЗаявки,
+    {"Строка.КлючСтрокиЗаявкиНаМПЗ КАК КлючСтроки," if bsbf else ""}
     Строка.Номенклатура КАК Номенклатура,
     Строка.Количество КАК КоличествоДокумента,
     Строка.МенеджерПоЗакупкам КАК Менеджер,
@@ -1026,7 +1085,8 @@ def _load_assignments(connection: Any, references: list[Any]) -> list[dict[str, 
     Строка.Ссылка.Номер КАК НомерДокумента,
     Строка.Ссылка.Дата КАК ДатаДокумента
 ИЗ Документ.{ASSIGNMENT_DOCUMENT}.Товары КАК Строка
-ГДЕ Строка.Ссылка.ЗаявкаНаМПЗ В (&Заявки)
+ГДЕ {request} В (&Заявки)
+    {"И НЕ Строка.Отмена" if bsbf else ""}
     И Строка.Ссылка.Проведен
     И НЕ Строка.Ссылка.ПометкаУдаления
 """,
@@ -1096,11 +1156,15 @@ def _load_document_events(
     connection: Any,
     references: list[Any],
     timings: dict[str, float] | None = None,
+    *, bsbf: bool = False,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for spec in DOCUMENT_EVENT_SPECS:
         started = time.perf_counter()
         extras = spec["extras"]
+        order_30 = bsbf and spec["type"] == "ordered"
+        if order_30:
+            extras = {key: value for key, value in extras.items() if not key.endswith("Замены")}
         extra_select = "".join(f",\n    {expression} КАК {alias}" for alias, expression in extras.items())
         selection = _execute_rows(
             connection,
@@ -1115,6 +1179,7 @@ def _load_document_events(
     Строка.Ссылка.Дата КАК ДатаДокумента{extra_select}
 ИЗ Документ.{spec['document']}.Товары КАК Строка
 ГДЕ Строка.ЗаявкаНаМПЗ В (&Заявки)
+    {"И НЕ Строка.Отмена" if order_30 else ""}
     И Строка.Ссылка.Проведен
     И НЕ Строка.Ссылка.ПометкаУдаления
 """,
@@ -1195,24 +1260,31 @@ def _attach_receipt_invoices(events: list[dict[str, Any]], invoices: dict[str, s
 
 
 def _load_reserves(connection: Any, references: list[Any]) -> list[dict[str, Any]]:
+    # Active balances include releases and cancellations. The old turnover
+    # register is not populated for these orders. No document/date is implied.
     selection = _execute_rows(
         connection,
         f"""
-ВЫБРАТЬ ПЕРВЫЕ {IT_REQUEST_EVENT_MAX}
-    Остатки.ЗаявкаНаМПЗ КАК СсылкаЗаявки,
-    Остатки.КлючСтрокиЗаявкиНаМПЗ КАК КлючСтроки,
-    Остатки.Номенклатура КАК Номенклатура,
-    Остатки.КоличествоОборот КАК КоличествоДокумента,
-    Остатки.ДокументРезервирования КАК СсылкаДокумента
-ИЗ РегистрНакопления.{RESERVE_REGISTER}.Обороты(, , , ЗаявкаНаМПЗ В (&Заявки)) КАК Остатки
-ГДЕ Остатки.КоличествоОборот > 0
+ВЫБРАТЬ ПЕРВЫЕ {IT_REQUEST_EVENT_MAX + 1}
+    Р.ЗаявкаНаМПЗ КАК СсылкаЗаявки,
+    Р.КлючСтрокиЗаявкиНаМПЗ КАК КлючСтроки,
+    Р.Номенклатура КАК Номенклатура,
+    Р.Номенклатура.БазоваяЕдиницаИзмерения КАК ЕдиницаРезерва,
+    ВЫБОР КОГДА МИНИМУМ(Р.КоличествоОстаток) < 0 ТОГДА -1
+        ИНАЧЕ СУММА(Р.КоличествоОстаток) КОНЕЦ КАК КоличествоДокумента,
+    NULL КАК СсылкаДокумента, NULL КАК НомерДокумента, NULL КАК ДатаДокумента
+ИЗ РегистрНакопления.{RESERVE_REGISTER}.Остатки(, ЗаявкаНаМПЗ В (&Заявки)) КАК Р
+СГРУППИРОВАТЬ ПО Р.ЗаявкаНаМПЗ, Р.КлючСтрокиЗаявкиНаМПЗ, Р.Номенклатура
 """,
         {"Заявки": _make_reference_array(connection, references)},
     )
     rows: list[dict[str, Any]] = []
     while selection.Next():
+        if len(rows) >= IT_REQUEST_EVENT_MAX:
+            raise RuntimeError("Превышен лимит строк резервов 1С")
         event = _base_event(connection, selection, "reserved")
-        event["document_number"] = _text(connection, _field(selection, "СсылкаДокумента"))
+        event["unit_name"] = _text(connection, selection.ЕдиницаРезерва)
+        event["unit_ref"] = _ref_uuid(connection, selection.ЕдиницаРезерва)
         rows.append(event)
     return rows
 

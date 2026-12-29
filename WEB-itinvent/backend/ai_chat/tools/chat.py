@@ -228,6 +228,10 @@ class ChatMessagesListArgs(BaseModel):
     chat_message_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
     text_offset: int = Field(default=0, ge=0)
     text_revision: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    with_images: bool = Field(False, description="With with_files=true, describe pictures and GIF frames via external HUB Vision only when asked about visual content.")
+    with_files: bool = Field(False, description="For task_id only. Read discussion and files, following next.")
+    start_file_id: Optional[str] = Field(None, min_length=1, max_length=80)
+    file_page: int = Field(1, ge=1, le=500)
 
     @model_validator(mode="after")
     def _validate_scope(self):
@@ -235,6 +239,16 @@ class ChatMessagesListArgs(BaseModel):
             raise ValueError("Supply exactly one conversation_id or task_id")
         if self.chat_message_id and self.before_message_id:
             raise ValueError("Read a single message or a page, not both")
+        if self.with_images and not self.with_files:
+            raise ValueError("Visual analysis requires with_files")
+        if self.with_files and not self.task_id:
+            raise ValueError("File reads require a task")
+        if self.start_file_id:
+            if not (self.with_files and self.chat_message_id) or self.text_revision:
+                raise ValueError("Invalid discussion file cursor")
+            return self
+        if self.file_page != 1:
+            raise ValueError("A file page requires a file cursor")
         if self.text_offset and not (self.chat_message_id and self.text_revision):
             raise ValueError("text_offset requires chat_message_id and text_revision")
         if self.text_revision and not self.text_offset:
@@ -329,6 +343,12 @@ class ChatMessagesListTool(AiTool):
                         tool_id=self.tool_id, ok=True,
                         data={"items": [], "count": 0, "has_older": False, "discussion_state": "not_created"},
                     )
+            if args.with_files:
+                from backend.ai_chat.tools.task_discussion_files import discussion_page
+
+                data = discussion_page(chat_service, user_id, conversation_id, args,
+                                       vision_context=context if args.with_images else None)
+                return AiToolResult(tool_id=self.tool_id, ok=True, data=data)
             if args.chat_message_id:
                 row = chat_service.get_message(current_user_id=user_id, message_id=args.chat_message_id)
                 if not row or row.get("conversation_id") != conversation_id or row.get("is_deleted"):

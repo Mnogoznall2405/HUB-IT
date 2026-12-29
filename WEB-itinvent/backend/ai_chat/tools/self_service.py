@@ -15,6 +15,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.ai_chat.draft_documents import DraftDocuments, draft_documents
 from backend.ai_chat.helpdesk import helpdesk_route
 from backend.ai_chat.self_identity import (
     OWNER_MATCH_AMBIGUOUS,
@@ -70,7 +71,7 @@ def _owner_unresolved_error(identity: SelfIdentity) -> str:
 
 
 def _my_equipment_rows(identity: SelfIdentity) -> list[dict[str, Any]]:
-    from backend.database import queries
+    from backend.ai_chat import inventory_queries as queries
 
     if not identity.owner_resolved or not identity.database_id:
         return []
@@ -105,7 +106,33 @@ def _host_last_seen(host: dict[str, Any]) -> float:
     return 0.0
 
 
-def _my_hosts(identity: SelfIdentity, equipment_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _self_visible_macs(identity, context):
+    """AD logons identify candidates, never permission to see another catalog's host."""
+    from backend.ai_chat.report_scope import computer_catalogs
+    from backend.ai_chat.tools.computers import portal_user_model
+    from backend.ai_chat.tools.it_reports import _visible_computer_records
+    from backend.api.v1.inventory import _software_visibility_records
+    from backend.database.equipment_pg_context import equipment_backend
+    from backend.services.inventory_read import normalize_mac
+    from backend.services.it_object_branch_scope import computer_scope
+
+    if context is None or context.user_id != identity.user_id or not identity.database_id:
+        return set()
+    user = portal_user_model(context.user_payload)
+    if equipment_backend() == "sqlserver" and computer_scope(user) is None:
+        return None
+    with computer_catalogs(user, identity.database_id):
+        visible = _software_visibility_records(
+            current_user=user, db_id_selected=identity.database_id, scope="selected",
+        )
+    records = visible.values() if visible is not None else _visible_computer_records(context)
+    return {
+        normalize_mac(row["mac_address"]) for row in records
+        if row.get("mac_address") and _normalize_text(row.get("database_id")) in ("", identity.database_id)
+    }
+
+
+def _my_hosts(identity: SelfIdentity, equipment_rows: list[dict[str, Any]], *, visible_macs=None) -> list[dict[str, Any]]:
     """Inventory hosts of this employee, the one he last logged on first.
 
     Sources: the computer in the AD "Notes" field (written by the logon script, exact host name), hosts where
@@ -117,18 +144,28 @@ def _my_hosts(identity: SelfIdentity, equipment_rows: list[dict[str, Any]]) -> l
     hosts: dict[str, dict[str, Any]] = {}
     preferred: list[str] = []
     login = identity.ad_login
+
+    def load(mac):
+        if visible_macs is not None and _normalize_mac(mac) not in visible_macs:
+            return None
+        host = _get_inventory_host(mac)
+        if isinstance(host, dict) and visible_macs is not None:
+            if _normalize_mac(host.get("mac_address") or mac) not in visible_macs:
+                return None
+        return host
+
     app_store = _get_inventory_app_store()
     if app_store is not None:
         for hostname in _ad_last_logon_hostnames(identity):
             for mac in sorted(app_store.search_host_keys(hostname, {"identity"}) or set()):
-                host = _get_inventory_host(mac)
+                host = load(mac)
                 if isinstance(host, dict) and _normalize_text(host.get("hostname")).lower() == hostname.lower():
                     key = _normalize_mac(host.get("mac_address") or mac)
                     hosts[key] = host
                     preferred.append(key)
     if login and app_store is not None:
         for mac in sorted(app_store.search_host_keys(login, {"user"}) or set()):
-            host = _get_inventory_host(mac)
+            host = load(mac)
             if not isinstance(host, dict):
                 continue
             if login in {normalize_login(host.get("user_login")), normalize_login(host.get("current_user"))}:
@@ -137,7 +174,7 @@ def _my_hosts(identity: SelfIdentity, equipment_rows: list[dict[str, Any]]) -> l
         mac = _normalize_mac(_row_value(row, "mac_address", "mac"))
         if not mac or mac in hosts:
             continue
-        host = _get_inventory_host(mac)
+        host = load(mac)
         if isinstance(host, dict):
             hosts[mac] = host
     ordered = [hosts[key] for key in dict.fromkeys(preferred) if key in hosts]
@@ -171,13 +208,16 @@ def _self_computer_view(raw: dict[str, Any], identity: SelfIdentity) -> dict[str
     return view
 
 
-def collect_self_computers(identity: SelfIdentity) -> list[dict[str, Any]]:
+def collect_self_computers(identity: SelfIdentity, context: AiToolExecutionContext) -> list[dict[str, Any]]:
+    visible = _self_visible_macs(identity, context)
+    if visible is not None and not visible:
+        return []
     try:
         rows = _my_equipment_rows(identity)
     except Exception as exc:
         logger.warning("self computers: equipment lookup failed: %s", type(exc).__name__)
         rows = []
-    return [_self_computer_view(raw, identity) for raw in _my_hosts(identity, rows)]
+    return [_self_computer_view(raw, identity) for raw in _my_hosts(identity, rows, visible_macs=visible)]
 
 
 class _NoArgs(BaseModel):
@@ -201,7 +241,8 @@ class MyEquipmentTool(AiTool):
         try:
             rows = _my_equipment_rows(identity)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"ITinvent недоступен: {exc}")
+            logger.warning("ai self equipment failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="ITinvent недоступен.")
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -228,9 +269,10 @@ class MyComputerHealthTool(AiTool):
         if not identity.ad_login and not identity.owner_resolved:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_owner_unresolved_error(identity))
         try:
-            computers = collect_self_computers(identity)
+            computers = collect_self_computers(identity, context)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные агента инвентаризации недоступны: {exc}")
+            logger.warning("ai self computers failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные агента инвентаризации недоступны.")
         if not computers:
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -301,7 +343,7 @@ class MyAccountStatusTool(AiTool):
         )
 
 
-class HelpdeskRequestDraftArgs(BaseModel):
+class HelpdeskRequestDraftArgs(DraftDocuments):
     title: str = Field(..., min_length=5, max_length=200, description="Short problem title in Russian")
     description: str = Field(..., min_length=5, max_length=6000, description="What happens, in the employee's words")
     category: Literal["computer", "printer", "network", "mail", "1c", "access", "software", "other"] = "other"
@@ -380,11 +422,12 @@ class HelpdeskRequestDraftTool(AiTool):
                 error="Приём обращений через ассистента не настроен. Свяжитесь с ИТ-отделом напрямую.",
             )
         mail_to = route.get("email")
+        documents = draft_documents(context, args)
         identity = resolve_self_identity(context, lookup_owner=args.include_computer_info)
         computer_lines: list[str] = []
         if args.include_computer_info:
             try:
-                computer_lines = _computer_lines(collect_self_computers(identity))
+                computer_lines = _computer_lines(collect_self_computers(identity, context))
             except Exception as exc:
                 logger.warning("helpdesk draft: computer context failed: %s", type(exc).__name__)
         if mail_to:
@@ -399,6 +442,8 @@ class HelpdeskRequestDraftTool(AiTool):
                 run_id=context.run_id,
                 requester_user_id=int(context.user_id),
                 helpdesk_mail=True,
+                pin_delivery=bool(documents),
+                **documents,
                 payload={
                     "to": [mail_to],
                     "subject": f"Заявка в IT: {args.title}",
@@ -415,6 +460,7 @@ class HelpdeskRequestDraftTool(AiTool):
         from backend.ai_chat.action_cards import build_helpdesk_request_draft
 
         card = build_helpdesk_request_draft(
+            documents=documents,
             conversation_id=context.conversation_id,
             run_id=context.run_id,
             requester_user_id=int(context.user_id),
@@ -473,7 +519,8 @@ class MyMailboxQuotaTool(AiTool):
                     row for row in page.items if _normalize_text(row.email).lower() == email
                 )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные о квотах недоступны: {exc}")
+            logger.warning("ai self quota failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные о квотах недоступны.")
         if not rows:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Ваш почтовый ящик не найден в последнем отчёте о квотах.")
         items = [

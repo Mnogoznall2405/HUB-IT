@@ -4,7 +4,7 @@ import asyncio
 import os
 import time
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from backend.services.database_catalog import get_all_db_configs
 from backend.config import config
@@ -382,7 +382,8 @@ def get_available_database_options() -> list[dict[str, str]]:
             }
         )
     default_database_id = _normalize_text(getattr(config.database, "database", None))
-    if default_database_id and default_database_id not in seen_ids:
+    from backend.database.equipment_pg_context import equipment_backend
+    if equipment_backend() == "sqlserver" and default_database_id and default_database_id not in seen_ids:
         rows.insert(
             0,
             {
@@ -402,7 +403,8 @@ def normalize_database_id(value: object) -> str | None:
     if not normalized:
         return None
     available_database_ids = get_available_database_ids()
-    if available_database_ids and normalized not in available_database_ids:
+    from backend.database.equipment_pg_context import equipment_backend
+    if normalized not in available_database_ids and (available_database_ids or equipment_backend() != "sqlserver"):
         return None
     return normalized
 
@@ -431,6 +433,8 @@ def normalize_tool_settings(value: Any) -> dict[str, Any]:
         if not database_id or database_id not in available_db_ids or database_id in allowed_databases:
             continue
         allowed_databases.append(database_id)
+    if payload.get("allowed_databases") and not allowed_databases:
+        multi_db_mode = AI_TOOL_MULTI_DB_MODE_SINGLE
 
     # max_tool_rounds: integer, range 1–12, default 6
     try:
@@ -535,6 +539,8 @@ class AiToolExecutionContext:
     # for tools whose service owns a single AsyncClient/semaphore bound to
     # the request event loop; never accepted from arguments.
     request_loop: asyncio.AbstractEventLoop | None = None
+    # Bound to a verified assistant grant, absent outside MCP.
+    describe_task_image: Callable | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -606,6 +612,8 @@ class AiToolExecutionContext:
         if not self.is_admin or self.multi_db_mode != AI_TOOL_MULTI_DB_MODE_ADMIN:
             return []
         targets = [item for item in self.allowed_databases if item]
+        if not targets and self.tool_settings.get("allowed_databases"):
+            return []
         if not targets:
             targets = [item["id"] for item in get_available_database_options() if _normalize_text(item.get("id"))]
         # Cap fan-out: querying many databases in one tool call is slow and risks timeouts.

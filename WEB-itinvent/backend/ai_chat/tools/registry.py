@@ -283,7 +283,9 @@ class AiToolRegistry:
         sql_deadline_context = ai_sql_query_deadline.set(context.deadline_monotonic)
         sql_cancellation_context = ai_sql_cancellation_event.set(context.cancellation_event)
         try:
-            result = tool.execute(context=context, args=args)
+            from backend.ai_chat.inventory_scope import tool_scope
+            with tool_scope(context):
+                result = tool.execute(context=context, args=args)
         except AiToolCancelledError:
             return self._error_result(
                 tool_id=normalized_tool_id,

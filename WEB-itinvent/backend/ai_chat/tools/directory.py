@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -75,6 +75,12 @@ class PeopleSearchArgs(BaseModel):
     absent_only: bool = Field(default=False, description="Only people who are absent now (vacation, sick leave, trip)")
     limit: int = Field(default=10, ge=1, le=MAX_PEOPLE)
 
+    exact_names: list[Annotated[str, Field(min_length=2, max_length=200)]] = Field(
+        default_factory=list, max_length=MAX_PEOPLE,
+        description="Table lookup by exact full names only, up to 15. Use with lookup_field instead of query.",
+    )
+    lookup_field: Literal["work_emails", "work_phones", "department", "position", "office_room"] | None = None
+
     @field_validator("query", "department", mode="before")
     @classmethod
     def _normalize(cls, value):
@@ -82,6 +88,12 @@ class PeopleSearchArgs(BaseModel):
 
     @model_validator(mode="after")
     def _require_search_filter(self):
+        if self.exact_names or self.lookup_field:
+            if not self.exact_names or not self.lookup_field or self.query or self.department or self.absent_only:
+                raise ValueError("Для пакетного поиска укажите только exact_names и lookup_field.")
+            if any(len(name.strip()) < 2 for name in self.exact_names):
+                raise ValueError("Укажите непустые имена сотрудников.")
+            return self
         if not self.query and not self.department:
             raise ValueError("Укажите имя, должность, телефон или отдел.")
         return self
@@ -89,11 +101,49 @@ class PeopleSearchArgs(BaseModel):
 
 class DepartmentGetArgs(BaseModel):
     query: str = Field(..., min_length=2, max_length=200, description="Department name or part of it")
+    additional_queries: list[Annotated[str, Field(min_length=2, max_length=200)]] = Field(
+        default_factory=list, max_length=49, description="Other department names in the same list or spreadsheet",
+    )
+
+    @field_validator("additional_queries", mode="before")
+    @classmethod
+    def _normalize_queries(cls, value):
+        return [v.strip() if isinstance(v, str) else v for v in value] if isinstance(value, list) else value
 
     @field_validator("query", mode="before")
     @classmethod
     def _normalize(cls, value):
         return _normalize_text(value)
+
+
+def _exact_work_values(cache: dict, names: list[str], field: str) -> dict:
+    from backend.services.address_book_service import normalize_search_text
+
+    # A single snapshot for the whole table. Reject namesakes and multiple
+    # contacts rather than choosing an arbitrary employee or work address.
+    matches = {normalize_search_text(name): [] for name in names}
+    for person in cache.get("items") or []:
+        if isinstance(person, dict):
+            key = normalize_search_text(person.get("full_name"))
+            if key in matches and len(matches[key]) < 2:
+                matches[key].append(person)
+    values, skipped = {}, {}
+    for name in names:
+        people = matches[normalize_search_text(name)]
+        if len(people) != 1:
+            skipped[name] = "ambiguous" if people else "not_found"
+            continue
+        value = person_view(people[0]).get(field)
+        if isinstance(value, list):
+            if len(value) != 1:
+                skipped[name] = "ambiguous"
+                continue
+            value = value[0]
+        if value:
+            values[name] = value
+        else:
+            skipped[name] = "empty"
+    return {"field": field, "values": values, "skipped": skipped, "source": "1c_zup_address_book"}
 
 
 class PeopleSearchTool(AiTool):
@@ -109,6 +159,14 @@ class PeopleSearchTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: PeopleSearchArgs) -> AiToolResult:
         from backend.services.address_book_service import address_book_service
+
+        if args.exact_names and args.lookup_field:
+            try:
+                data = _exact_work_values(address_book_service.load_cache(), args.exact_names, args.lookup_field)
+            except Exception as exc:
+                logger.warning("ai directory.people batch failed: %s", type(exc).__name__)
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Справочник сотрудников недоступен.")
+            return AiToolResult(tool_id=self.tool_id, ok=True, data=data, sources=[{"system": "1c_zup_address_book"}])
 
         if not args.query and not args.department:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Укажите имя, должность, телефон или отдел.")
@@ -148,7 +206,9 @@ class DepartmentGetTool(AiTool):
     tool_id = DIRECTORY_TOOL_DEPARTMENT_GET
     description = (
         "Company org structure: find a department and its head (leader name and position) and where it sits in "
-        "the hierarchy. Use for 'кто руководитель бухгалтерии', 'кому подчиняется отдел логистики'."
+        "the hierarchy. For a table batch up to 50 names (query + additional_queries). "
+        "Only confirmed heads are authoritative. Mark by_position as unconfirmed, never guess ambiguous matches. "
+        "Use for 'кто руководитель бухгалтерии', 'кому подчиняется отдел логистики'."
     )
     input_model = DepartmentGetArgs
     stage = "checking_chat"
@@ -158,31 +218,20 @@ class DepartmentGetTool(AiTool):
 
         try:
             company_structure_service = get_company_structure_service()
-            payload = company_structure_service.search_directory(args.query, limit=30)
+            departments = company_structure_service.find_department_heads([args.query, *args.additional_queries])
         except Exception as exc:
             logger.warning("ai directory.department.get failed: %s", type(exc).__name__)
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Оргструктура недоступна: {exc}")
-        departments = []
-        for item in list(payload.get("items") or []):
-            if not isinstance(item, dict) or item.get("kind") != "node":
-                continue
-            node = company_structure_service.get_node(_normalize_text(item.get("node_id"))) or {}
-            departments.append(
-                {
-                    "title": _normalize_text(item.get("title")) or None,
-                    "head_name": _normalize_text(node.get("person_name")) or None,
-                    "head_position": _normalize_text(node.get("person_position")) or None,
-                    "path": [
-                        _normalize_text(part.get("title"))
-                        for part in list(item.get("path") or [])
-                        if isinstance(part, dict) and _normalize_text(part.get("title"))
-                    ],
-                }
-            )
-            if len(departments) >= 10:
-                break
-        if not departments:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Оргструктура недоступна.")
+        if len(departments) == 1 and departments[0]["status"] == "not_found":
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Подразделение не найдено в оргструктуре.")
+        if args.additional_queries:
+            # In exact batch matches the path already ends with the requested
+            # title. Repeating it three times can push the list over MCP's budget.
+            for row in departments:
+                if row["status"] in {"confirmed", "by_position", "unknown", "multiple_candidates"}:
+                    row.pop("query")
+                    row.pop("title")
+            departments = [{k: v for k, v in row.items() if v is not None} for row in departments]
         return AiToolResult(tool_id=self.tool_id, ok=True, data={"count": len(departments), "items": departments})
 
 

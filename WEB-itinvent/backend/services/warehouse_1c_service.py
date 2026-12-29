@@ -973,12 +973,73 @@ class _Warehouse1CConnectionPool:
         self._executor.shutdown(wait=True)
 
 
+def _apply_stock_availability(groups, balances):
+    """Match physical stock to all lots before deducting one reserve per stock key."""
+    by_stock = {}
+    for key, physical, reserved in balances:
+        by_stock.setdefault(key[:2], {})[key[2:]] = (physical, reserved)
+    for group in groups:
+        key = (group["nomenclature_ref"], group["warehouse_ref"])
+        lots = {}
+        for row in group["details"]:
+            variant = (row.get("characteristic_ref") or "", row.get("series_ref") or "")
+            lots[variant] = lots.get(variant, 0.0) + row["qty_balance"]
+        stock = by_stock.get(key, {})
+        if lots.keys() != stock.keys() or any(
+            not math.isclose(lots[variant], physical, rel_tol=0, abs_tol=1e-6)
+            or not 0 <= reserved <= physical
+            for variant, (physical, reserved) in stock.items()
+        ):
+            continue
+        reserved = sum(amount for _, amount in stock.values())
+        group["qty_reserved"] = round(reserved, 6)
+        group["qty_available"] = round(max(0.0, group["qty_balance"] - reserved), 6)
+
+
+def _stock_balances(connection, products, warehouses, limit):
+    from backend.services.warehouse_1c_it_requests import RESERVE_REGISTER, _make_reference_array
+
+    # Filter both virtual tables before aggregation. No join to batches or invoices:
+    # each reservation affects its warehouse/variant/series exactly once.
+    query = connection.NewObject("Query")
+    query.Text = f"""
+ВЫБРАТЬ ПЕРВЫЕ {limit}
+    Д.Товар, Д.Склад, Д.Характеристика, Д.Серия,
+    СУММА(Д.Количество) КАК Факт,
+    ВЫБОР КОГДА МИНИМУМ(Д.Резерв) < 0 ТОГДА -1 ИНАЧЕ СУММА(Д.Резерв) КОНЕЦ КАК Резерв
+ИЗ (
+    ВЫБРАТЬ О.Номенклатура КАК Товар, О.Склад КАК Склад,
+        О.ХарактеристикаНоменклатуры КАК Характеристика, О.СерияНоменклатуры КАК Серия,
+        О.КоличествоОстаток КАК Количество, 0 КАК Резерв
+    ИЗ РегистрНакопления.бит_стр_ТоварыНаСкладах.Остатки(,
+        Номенклатура В (&Товары) И Склад В (&Склады)) КАК О
+    ОБЪЕДИНИТЬ ВСЕ
+    ВЫБРАТЬ Р.Номенклатура, Р.Склад, Р.ХарактеристикаНоменклатуры,
+        Р.СерияНоменклатуры, 0, Р.КоличествоОстаток
+    ИЗ РегистрНакопления.{RESERVE_REGISTER}.Остатки(,
+        Номенклатура В (&Товары) И Склад В (&Склады)) КАК Р
+) КАК Д
+СГРУППИРОВАТЬ ПО Д.Товар, Д.Склад, Д.Характеристика, Д.Серия
+"""
+    query.SetParameter("Товары", _make_reference_array(connection, products))
+    query.SetParameter("Склады", _make_reference_array(connection, warehouses))
+    selection = query.Execute().Select()
+    rows = []
+    while selection.Next():
+        key = tuple(ref_uuid(connection, value) for value in (
+            selection.Товар, selection.Склад, selection.Характеристика, selection.Серия
+        ))
+        rows.append((key, float(selection.Факт), float(selection.Резерв)))
+    return rows
+
+
 class Warehouse1CService:
     # A process can host multiple API/test service instances.  Parsing a
     # ~700k-row cache and rebuilding the token frequency map for each one is
     # both expensive and needlessly multiplies memory.  Instances using the
     # normal shared store reuse one immutable snapshot; explicit test/custom
     # stores still remain isolated.
+    source_base = DEFAULT_1C_REF
     _shared_catalog_lock = threading.Lock()
     _shared_catalog_snapshot: tuple[
         list[tuple[str, str, str, str]],
@@ -1018,6 +1079,12 @@ class Warehouse1CService:
                     if raw_operations
                     else PROCESS_BRIDGE_OPERATIONS
                 )
+                if self.source_base == "bsbf":
+                    dispatcher_path = PROCESS_BRIDGE_DISPATCHER + "_bsbf"
+                    operations = [op for op in operations if op in {
+                        "warmup", "balances", "balances_batch", "balances_by_warehouses",
+                        "movements", "warehouse_movements",
+                    }] + ["inventory_warehouses", "inventory_codes", "inventory_search", "inventory_project", "construction_bsbf"]
                 bridge_options = {
                     "failure_threshold": env_positive_int(
                         "WAREHOUSE_1C_BRIDGE_FAILURE_THRESHOLD",
@@ -1070,7 +1137,7 @@ class Warehouse1CService:
                 self._process_bridge_error = str(exc)[:500]
                 logger.exception("Warehouse 1C process bridge configuration failed")
         self.data_manager = data_manager or JSONDataManager()
-        self._uses_shared_catalog = data_manager is None
+        self._uses_shared_catalog = data_manager is None and self.source_base == DEFAULT_1C_REF
         # Production backends use an app-owned indexed snapshot whenever the
         # app DB is configured.  A custom JSONDataManager is primarily a test
         # / recovery seam, so it intentionally remains on the legacy path
@@ -1157,12 +1224,15 @@ class Warehouse1CService:
     def _connect(self) -> Any:
         import win32com.client  # type: ignore
 
-        server = normalize_text(os.getenv("BUH20_1C_SERVER")) or DEFAULT_1C_SERVER
-        ref = normalize_text(os.getenv("BUH20_1C_REF")) or DEFAULT_1C_REF
-        user = decode_ascii_unicode_escapes(os.getenv("BUH20_1C_USER"))
-        password = normalize_text(os.getenv("BUH20_1C_PASSWORD"))
+        prefix = self.source_base.upper() + "_1C_"
+        server = normalize_text(os.getenv(prefix + "SERVER")) or DEFAULT_1C_SERVER
+        ref = self.source_base if self.source_base == "bsbf" else (
+            normalize_text(os.getenv(prefix + "REF")) or DEFAULT_1C_REF
+        )
+        user = decode_ascii_unicode_escapes(os.getenv(prefix + "USER"))
+        password = normalize_text(os.getenv(prefix + "PASSWORD"))
         if not user or not password:
-            raise Warehouse1CQueryError("BUH20_1C_USER и BUH20_1C_PASSWORD не заданы в .env")
+            raise Warehouse1CQueryError(f"Не настроена учётная запись {prefix}USER и {prefix}PASSWORD")
 
         with ONE_C_CONNECT_LOCK:
             connector = win32com.client.Dispatch("V83.COMConnector")
@@ -1583,7 +1653,7 @@ class Warehouse1CService:
 ИЗ
     Справочник.Склады КАК Скл
 ГДЕ
-    НЕ Скл.ПометкаУдаления
+    НЕ Скл.ПометкаУдаления {"И НЕ Скл.ЭтоГруппа" if self.source_base == "bsbf" else ""}
 УПОРЯДОЧИТЬ ПО
     Скл.Наименование
 """
@@ -2416,6 +2486,8 @@ class Warehouse1CService:
         warehouse_ref: str = "",
         load_balances: bool = True,
         balances_limit: int | None = None,
+        *,
+        warehouse_entries: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         normalized_name = normalize_text(employee_name)
         normalized_warehouse_ref = normalize_1c_ref(warehouse_ref)
@@ -2427,7 +2499,10 @@ class Warehouse1CService:
         from backend.services.employment_status_service import resolve_employment_status
 
         if normalized_warehouse_ref:
-            warehouse = self.lookup_warehouse_ref(normalized_warehouse_ref)
+            if warehouse_entries is None:
+                warehouse = self.lookup_warehouse_ref(normalized_warehouse_ref)
+            else:
+                warehouse = next((w for w in warehouse_entries if w["ref"] == normalized_warehouse_ref), None)
             if warehouse is None:
                 raise Warehouse1CValidationError("Склад 1С не найден в локальном справочнике")
             result: dict[str, Any] = {
@@ -2456,7 +2531,8 @@ class Warehouse1CService:
             result["employment_matched_name"] = employment.get("matched_name")
             return result
 
-        match = await self._match_employee_warehouse_async(normalized_name)
+        match = (await self._match_employee_warehouse_async(normalized_name) if warehouse_entries is None
+                 else self._match_employee_warehouse_entries(normalized_name, warehouse_entries))
         result = {
             "status": match["status"],
             "warehouse": match.get("warehouse"),
@@ -2734,7 +2810,9 @@ class Warehouse1CService:
 
     async def get_employee_compare_summary(self, db_id=None, *, refresh: bool = False) -> dict[str, Any]:
         """Cached wrapper — the build costs one batched 1C call (~5-10 s)."""
-        cache_key = str(db_id or "default").casefold() or "default"
+        from backend.services.inventory_1c import summary_key
+
+        cache_key = summary_key(db_id)
         observed_entry = self._employee_compare_cache.get(cache_key)
         if observed_entry and not refresh:
             age = time.monotonic() - observed_entry["at"]
@@ -2898,12 +2976,22 @@ class Warehouse1CService:
         from backend.database import queries as db_queries
 
         build_started = time.monotonic()
-        balance_calls = [0]
 
         owners, count_rows = await asyncio.gather(
             asyncio.to_thread(db_queries.list_owners_compact, db_id),
             asyncio.to_thread(db_queries.get_owner_part_no_counts, db_id),
         )
+        from backend.services.inventory_1c import migrated_branches, split_summary
+
+        if migrated_branches(db_id):
+            return await split_summary(self, db_id, owners or [], count_rows or [])
+        return await self._compare_inventory_rows(owners, count_rows, build_started)
+
+    async def _compare_inventory_rows(self, owners, count_rows, build_started=None):
+        from backend.database import queries as db_queries
+
+        build_started = build_started or time.monotonic()
+        balance_calls = [0]
         local_sql_done = time.monotonic()
 
         hub_counts: dict[int, dict[str, int]] = {}
@@ -3382,6 +3470,7 @@ class Warehouse1CService:
         qty = one_c_number(row.КоличествоОстаток)
         cost_acc = one_c_number(row.СтоимостьБухОстаток)
         return {
+            "source_base": self.source_base,
             "nomenclature_ref": ref_uuid(connection, row.Номенклатура),
             "nomenclature_code": one_c_text(connection, row.КодНоменклатуры),
             "nomenclature_name": one_c_text(connection, row.Номенклатура),
@@ -3420,11 +3509,11 @@ class Warehouse1CService:
             warehouse_ref = normalize_1c_ref(row.get("warehouse_ref"))
             if not nomenclature_ref or not warehouse_ref:
                 continue
-            key = (DEFAULT_1C_REF, nomenclature_ref, warehouse_ref)
+            key = (row.get("source_base") or DEFAULT_1C_REF, nomenclature_ref, warehouse_ref)
             bucket = buckets.setdefault(
                 key,
                 {
-                    "source_base": DEFAULT_1C_REF,
+                    "source_base": key[0],
                     "nomenclature_ref": nomenclature_ref,
                     "nomenclature_code": normalize_text(row.get("nomenclature_code")),
                     "nomenclature_name": normalize_text(row.get("nomenclature_name")),
@@ -3464,7 +3553,8 @@ class Warehouse1CService:
         warehouse_ref: str,
         text: str,
         limit: int,
-    ) -> list[dict[str, Any]]:
+        include_meta: bool,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         where_clauses: list[str] = []
         nomenclature_obj = None
         warehouse_obj = None
@@ -3538,11 +3628,27 @@ class Warehouse1CService:
 
         selection = query.Execute().Select()
         rows: list[dict[str, Any]] = []
+        products, warehouses = {}, {}
         while selection.Next():
             row = self._row_to_balance(connection, selection)
             if has_positive_qty(row.get("qty_balance")):
+                if include_meta:
+                    products[row["nomenclature_ref"]] = selection.Номенклатура
+                    warehouses[row["warehouse_ref"]] = selection.Склад
+                    row["characteristic_ref"] = ref_uuid(connection, selection.Характеристика)
                 rows.append(row)
-        return rows
+        if not include_meta:
+            return rows, []
+        groups = self.aggregate_balance_rows(rows[:limit - 1])
+        if rows and len(rows) < limit and "" not in products and "" not in warehouses:
+            try:
+                stock = _stock_balances(connection, products.values(), warehouses.values(), limit)
+                if len(stock) < limit:
+                    _apply_stock_availability(groups, stock)
+            except Exception as exc:
+                # The physical balances are still useful. Never substitute zero reserves.
+                logger.warning("1C availability unavailable: %s", type(exc).__name__)
+        return rows, groups
 
     def _get_balances_for_warehouse_refs_sync(
         self,
@@ -3716,12 +3822,13 @@ class Warehouse1CService:
             return bridged
         # The extra row lets callers distinguish a complete balance result
         # from a safety-capped response without an expensive COUNT query in 1C.
-        rows = await self._run_pooled(
+        rows, groups = await self._run_pooled(
             self._get_balances_sync,
             normalize_1c_ref(nomenclature_ref),
             normalize_1c_ref(warehouse_ref),
             normalize_text(text),
             normalized_limit + 1,
+            include_meta,
         )
         items = rows[:normalized_limit]
         truncated = len(rows) > normalized_limit
@@ -3729,7 +3836,7 @@ class Warehouse1CService:
             return items
         return {
             "items": items,
-            "aggregates": self.aggregate_balance_rows(items),
+            "aggregates": groups,
             "returned": len(items),
             "total": len(items) if not truncated else None,
             "has_more": truncated,
@@ -4051,6 +4158,7 @@ class Warehouse1CService:
                     one_c_reconcile_registry_service.get_active_owner_links,
                     hub_db_id=str(one_db_id or "default"),
                     warehouse_refs=warehouse_refs,
+                    **({"source_base": self.source_base} if self.source_base != DEFAULT_1C_REF else {}),
                 )
             except Exception as exc:
                 # An unavailable/migrating app registry must not turn a
@@ -4443,6 +4551,7 @@ class Warehouse1CService:
                 links = one_c_reconcile_registry_service.get_item_links(
                     hub_db_id=str(db_id or "default"),
                     hub_item_ids=item_ids,
+                    **({"source_base": self.source_base} if self.source_base != DEFAULT_1C_REF else {}),
                 )
             except Exception:
                 logger.warning("Unable to load 1C link versions for HUB match db=%s", db_id, exc_info=True)
@@ -4642,6 +4751,7 @@ class Warehouse1CService:
         candidates = sorted(candidates, key=_sort_key)
 
         return {
+            "source_base": self.source_base,
             "exact": exact,
             "candidates": candidates,
             "need_more": need_more,
@@ -5881,6 +5991,7 @@ class Warehouse1CService:
         user_id: int,
         registrar_ref: str,
         file_ref: str,
+        branch_no: int | None = None,
     ) -> dict[str, Any]:
         from backend.services.document_preview_job_service import (
             PREVIEW_SCOPE_WAREHOUSE_1C,
@@ -5899,8 +6010,10 @@ class Warehouse1CService:
             source_payload={
                 "registrar_ref": normalized_registrar,
                 "file_ref": normalized_file,
+                **({"source_base": "bsbf"} if self.source_base == "bsbf" else {}),
             },
-            preview_url=self._movement_file_preview_url(normalized_registrar, normalized_file),
+            preview_url=self._movement_file_preview_url(normalized_registrar, normalized_file)
+            + (f"&branch_no={branch_no}" if branch_no else ""),
         )
 
     def get_movement_file_preview_artifact(
@@ -5909,6 +6022,7 @@ class Warehouse1CService:
         user_id: int,
         registrar_ref: str,
         file_ref: str,
+        branch_no: int | None = None,
     ) -> dict[str, Any]:
         from backend.services.document_preview_job_service import (
             PREVIEW_SCOPE_WAREHOUSE_1C,
@@ -5927,8 +6041,10 @@ class Warehouse1CService:
             source_payload={
                 "registrar_ref": normalized_registrar,
                 "file_ref": normalized_file,
+                **({"source_base": "bsbf"} if self.source_base == "bsbf" else {}),
             },
-            preview_url=self._movement_file_preview_url(normalized_registrar, normalized_file),
+            preview_url=self._movement_file_preview_url(normalized_registrar, normalized_file)
+            + (f"&branch_no={branch_no}" if branch_no else ""),
         )
 
 

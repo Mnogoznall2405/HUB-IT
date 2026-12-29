@@ -286,7 +286,7 @@ def test_object_request_api_uses_only_the_objects_groups(monkeypatch):
 
     class FakeManagementService:
         def get_object(self, object_id, *, include_history):
-            assert object_id == "construction-easi"
+            assert object_id == "bsbf-easi"
             assert include_history is True
             return {
                 "id": object_id,
@@ -325,16 +325,22 @@ def test_object_request_api_uses_only_the_objects_groups(monkeypatch):
             "query_metrics": {"query_count": 9},
         }
 
-    monkeypatch.setattr(construction_api, "_management_service", lambda: FakeManagementService())
+    monkeypatch.setattr(construction_api, "get_construction_management_service", FakeManagementService)
+    monkeypatch.setattr(construction_api, "current_sites", lambda: {
+        "bsbf-easi": {"name": "ЕАСИ", "source_groups": [
+            {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
+            {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
+        ]}
+    })
     monkeypatch.setattr(
-        construction_api.warehouse_1c_service,
+        construction_api.construction_bsbf,
         "get_construction_object_requests",
         fake_list,
     )
     client = _api_client(permissions=["construction.read"])
 
-    passport = client.get("/construction/objects/construction-easi")
-    requests = client.get("/construction/objects/construction-easi/requests")
+    passport = client.get("/construction/objects/bsbf-easi")
+    requests = client.get("/construction/objects/bsbf-easi/requests")
 
     assert passport.status_code == 200
     assert passport.json()["managed"] is True
@@ -347,7 +353,7 @@ def test_object_request_api_requires_construction_read(monkeypatch):
         raise AssertionError("1C must not run without construction.read")
 
     monkeypatch.setattr(
-        construction_api.warehouse_1c_service,
+        construction_api.construction_bsbf,
         "get_construction_object_requests",
         must_not_run,
     )
@@ -395,20 +401,26 @@ def test_direction_request_filters_and_rejects_foreign_group(monkeypatch):
             "query_metrics": {"query_count": 1},
         }
 
-    monkeypatch.setattr(construction_api, "_management_service", lambda: FakeManagementService())
+    monkeypatch.setattr(construction_api, "get_construction_management_service", FakeManagementService)
+    monkeypatch.setattr(construction_api, "current_sites", lambda: {
+        "bsbf-easi": {"name": "ЕАСИ", "source_groups": [
+            {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
+            {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
+        ]}
+    })
     monkeypatch.setattr(
-        construction_api.warehouse_1c_service,
+        construction_api.construction_bsbf,
         "get_construction_object_requests",
         fake_list,
     )
     client = _api_client(permissions=["construction.read"])
 
     ok = client.get(
-        f"/construction/objects/construction-easi/directions/{GROUP_ONE}/requests",
+        f"/construction/objects/bsbf-easi/directions/{GROUP_ONE}/requests",
         params={"buyer": "Сидоров С.С.", "responsible": "__empty__", "view": "history"},
     )
     foreign = client.get(
-        "/construction/objects/construction-easi/directions/33333333-3333-3333-3333-333333333333/requests"
+        "/construction/objects/bsbf-easi/directions/33333333-3333-3333-3333-333333333333/requests"
     )
 
     assert ok.status_code == 200
@@ -464,3 +476,14 @@ def test_buyer_and_responsible_filters_apply_before_pagination(monkeypatch):
     assert page["items"][0]["request_ref"] == "00000019-0000-4000-8000-000000000000"
     assert any(item["name"] == "Сидоров С.С." for item in page["buyer_facets"])
     assert any(item["name"] == "__empty__" for item in page["responsible_facets"])
+
+
+def test_negative_reservation_only_flags_the_affected_request():
+    summary = object_requests._build_request_summary(
+        {"request_ref": REQUEST_ONE, "posted": True},
+        [{"quantity": 3, "nomenclature_name": "Кабель"}],
+        [{"type": "reserved", "quantity": -1}],
+        today=date(2026, 9, 1),
+    )
+    assert summary["stage"]["key"] == "needs_review"
+    assert "unmatched_reserve" in summary["diagnostics"]

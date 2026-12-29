@@ -2630,3 +2630,30 @@ def test_create_task_with_wrongly_typed_ids_is_a_400_not_a_500(task_env, bad_fie
     body = {"title": "Bad ids", "assignee_user_ids": [2], "controller_user_id": 3, **bad_fields}
     response = client.post("/hub/tasks", json=body)
     assert response.status_code == 400, response.text
+
+
+def test_task_initial_documents_commit_with_task_and_rollback_on_failure(task_env, monkeypatch):
+    client, service = task_env["client"], task_env["service"]
+    project = client.post("/hub/task-projects", json={"name": "Attachment test", "code": "initial-docs"}).json()
+    args = dict(title="Scanner problem", description="Check the attachment", assignee_user_id=2,
+                controller_user_id=3, due_at=None, project_id=project["id"], actor=task_env["raw_users"][1],
+                initial_attachments=[("scan.pdf", b"%PDF-test")], message_request_id="test-document")
+    with pytest.raises(ValueError, match="unsupported file type"):
+        service.create_task(**{**args, "initial_attachments": [("scan.csv", b"sample")]})
+    created = service.create_task(**args)
+    assert service.create_task(**args)["id"] == created["id"]
+    task_id = created["id"]
+    [doc] = client.get(f"/hub/tasks/{task_id}").json()["attachments"]
+    assert doc["file_name"] == "scan.pdf"
+    file = service.get_task_attachment(task_id=task_id, attachment_id=doc["id"])
+    from pathlib import Path
+    assert Path(file["file_abs_path"]).read_bytes() == b"%PDF-test"
+    before = set(service.task_attachments_root.rglob("*.*"))
+    def fail(**kw):
+        raise RuntimeError("failed insert")
+    monkeypatch.setattr(service, "_insert_task_attachment", fail)
+    with pytest.raises(RuntimeError, match="failed insert"):
+        service.create_task(**{**args, "title": "Rollback test", "message_request_id": "test-failure"})
+    with service._db_conn() as db:
+        assert not db.execute(f"SELECT id FROM {service._TASKS_TABLE} WHERE title = ?", ("Rollback test",)).fetchone()
+    assert set(service.task_attachments_root.rglob("*.*")) == before

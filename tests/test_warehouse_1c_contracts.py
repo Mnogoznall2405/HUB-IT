@@ -17,6 +17,7 @@ if str(WEB_ROOT) not in sys.path:
 
 from backend.services.warehouse_1c_service import (  # noqa: E402
     Warehouse1CQueryError,
+    _apply_stock_availability,
     Warehouse1CService,
     _guess_content_type,
     warehouse_1c_service,
@@ -637,3 +638,23 @@ def test_dismissed_warehouse_balances_use_process_bridge():
     assert payload["status"] == "ok"
     assert calls[0][0] == "balances_by_warehouses"
     assert calls[0][1] == {"warehouse_refs": ["wh-1", "wh-2"], "limit": 1000}
+
+
+def test_availability_reconciles_series_and_deducts_each_reserve_only_once():
+    rows = [
+        _balance(qty=2, series="a"), _balance(qty=3, series="a"), _balance(qty=3, series="b"),
+    ]
+    groups = Warehouse1CService.aggregate_balance_rows(rows)
+    group = groups[0]
+    key = (group["nomenclature_ref"], group["warehouse_ref"], "")
+    _apply_stock_availability(groups, [(key + ("a",), 5, 4), (key + ("b",), 3, 0)])
+    assert (group["qty_balance"], group["qty_reserved"], group["qty_available"]) == (8, 4, 4)
+    for problem in [
+        [(key + ("a",), 5, 0)],  # missing series
+        [(key + ("a",), 6, 0), (key + ("b",), 2, 0)],  # same total but different distribution
+        [(key + ("a",), 5, 6), (key + ("b",), 3, 0)],  # excess cannot use another series
+        [(key + ("a",), 5, -1), (key + ("b",), 3, 0)],
+    ]:
+        groups = Warehouse1CService.aggregate_balance_rows(rows)
+        _apply_stock_availability(groups, problem)
+        assert groups[0].get("qty_available") is None

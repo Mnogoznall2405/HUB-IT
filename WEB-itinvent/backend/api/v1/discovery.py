@@ -4,6 +4,7 @@ from typing import Optional, List, Dict, Any
 import logging
 
 from backend.api.deps import get_current_active_user, get_current_database_id
+from backend.api.v1.equipment import runtime_catalog_scope
 from backend.models.auth import User
 from backend.database.connection import get_db
 from backend.utils.request_network import build_request_network_context
@@ -23,7 +24,7 @@ def get_client_ip(request: Request) -> str:
     return ip
 
 
-@router.get("/identify-workspace")
+@router.get("/identify-workspace", dependencies=[Depends(runtime_catalog_scope)])
 async def identify_workspace(
     request: Request,
     db_id: Optional[str] = Depends(get_current_database_id),
@@ -37,8 +38,35 @@ async def identify_workspace(
     if not db_id:
         raise HTTPException(status_code=400, detail="Database ID is required")
         
-    db = get_db(db_id)
+    from backend.database.equipment_pg_context import current
+
+    binding = current()
     client_ip = get_client_ip(request)
+    if binding:
+        from backend.database.equipment_pg_integrations import InventoryQueries
+
+        pg, actor = binding
+        if pg.db_id != db_id:
+            raise HTTPException(403, "Каталог недоступен")
+        rows = await run_in_threadpool(InventoryQueries(pg, actor).workspace, client_ip)
+        if not rows:
+            return {"success": False, "client_ip": client_ip,
+                    "message": f"Ваш IP-адрес ({client_ip}) не найден среди активного оборудования в базе."}
+        pc = rows[0]
+        if not pc["EMPL_NO"]:
+            return {"success": True, "message": "За ПК не закреплен владелец.", "client_ip": client_ip,
+                    "pc_info": {k: v for k, v in pc.items() if k not in ("linked_inv", "linked")},
+                    "owner_info": None, "linked_items": []}
+        return {
+            "success": True, "client_ip": client_ip,
+            "message": f"Определено рабочее место: {pc['owner_name']}",
+            "pc_info": {"inv_no": pc["INV_NO"], "model_name": pc["MODEL_NAME"], "type_name": pc["TYPE_NAME"]},
+            "owner_info": {"owner_no": pc["EMPL_NO"], "owner_name": pc["owner_name"]},
+            "total_items_count": len(rows),
+            "linked_inv_nos": [r["linked_inv"] for r in rows if r["linked"]],
+        }
+
+    db = get_db(db_id)
     
     # DEBUG OVERRIDE: For testing locally where IP is 127.0.0.1
     # client_ip = "10.105.0.42"  # Uncomment to test with a specific IP

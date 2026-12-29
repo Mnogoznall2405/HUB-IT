@@ -502,9 +502,11 @@ def decode_construction_cursor(cursor: str | None) -> tuple[str, int]:
     try:
         padding = "=" * (-len(text) % 4)
         payload = json.loads(base64.urlsafe_b64decode(text + padding).decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid cursor")
         snapshot_id = str(payload.get("snapshot") or "").strip()
         offset = int(payload.get("offset") or 0)
-    except (ValueError, TypeError, KeyError, json.JSONDecodeError, binascii.Error) as exc:
+    except (ValueError, TypeError, KeyError, OverflowError, json.JSONDecodeError, binascii.Error) as exc:
         raise ValueError("Некорректный курсор портфеля объектов") from exc
     if offset < 0:
         raise ValueError("Некорректный курсор портфеля объектов")

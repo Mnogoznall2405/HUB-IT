@@ -422,8 +422,7 @@ async def read_ai_mail_attachment(
     from backend.ai_chat.action_inbox import read_pending_mail_attachment
 
     ensure_user_permission(current_user, PERM_CHAT_READ)
-    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
-    ensure_user_permission(current_user, PERM_MY_FILES_READ)
+    # Check source and destination permissions against the stored action in the reader.
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     try:
         data = await chat_api()._run_chat_read_call(
@@ -666,13 +665,9 @@ async def attach_desktop_mail_document(
     card still requires the explicit portal confirmation."""
     from backend.ai_chat.act_surface import DesktopMailSourceUnavailable, prepare_desktop_mail_attachment
     from backend.ai_chat.action_cards import SavedDocumentPendingError, SavedDocumentUnavailableError
-    from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
 
     generation = _desktop_generation(current_user, session_id, request.binding_id)
-    ensure_user_permission(current_user, PERM_MAIL_ACCESS)
     ensure_user_permission(current_user, PERM_MY_FILES_READ)
-    if not _act_mail_send_draft_enabled():
-        raise HTTPException(status_code=403, detail="Подготовка писем в Desktop отключена.")
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return await chat_api()._run_chat_call(

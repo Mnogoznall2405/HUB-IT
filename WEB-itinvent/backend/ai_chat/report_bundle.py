@@ -81,6 +81,7 @@ def _scope_fingerprint(user: Any, database_id: str, names: list[str], scope: str
     hash is ever stored on the card — never the scope itself.
     """
     from backend.ai_chat.report_scope import report_databases
+    from backend.database.equipment_pg_context import equipment_backend
     from backend.services.it_object_branch_scope import branch_scope, computer_scope
 
     granted = sorted(permission for permission in _SCOPE_PERMISSIONS if _has_permission(user, permission))
@@ -92,15 +93,24 @@ def _scope_fingerprint(user: Any, database_id: str, names: list[str], scope: str
     }
     targets = tuple(report_databases(user, database_id, scope))
     proof["databases"] = targets
+    if equipment_backend() != "sqlserver":
+        from backend.ai_chat.inventory_scope import catalog
+
+        proof["pg_catalogs"] = {
+            db: _encode_scope(catalog(db, report=scope == "all").scope) for db in targets
+        }
     if any(name in ("fleet.xlsx", "support.docx") for name in names):
         proof["computer_scope"] = _encode_scope(computer_scope(user))
     if "cleaning.xlsx" in names:
+        from backend.ai_chat.inventory_scope import bound
         from backend.ai_chat.tools.itinvent_works import permitted_branches
 
-        proof["branches"] = {
-            db: [_encode_scope(branch_scope(user, db)), _encode_scope(permitted_branches(user, db))]
-            for db in targets
-        }
+        proof["branches"] = {}
+        for db in targets:
+            with bound(db, report=scope == "all"):
+                proof["branches"][db] = [
+                    _encode_scope(branch_scope(user, db)), _encode_scope(permitted_branches(user, db)),
+                ]
     canonical = json.dumps(proof, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -181,9 +191,12 @@ def prepare_report_bundle(context, names, branch, days, scope="selected") -> dic
     if needs_database:
         _require_permission(user, "database.read")
 
-    scope_digest = _scope_fingerprint(user, database_id, ordered, scope)
     try:
+        scope_digest = _scope_fingerprint(user, database_id, ordered, scope)
         files = _generate_reports(user, database_id, ordered, branch_text, period, scope)
+        # A change in the catalog or permissions during rendering invalidates the whole bundle.
+        if _scope_fingerprint(user, database_id, ordered, scope) != scope_digest:
+            _refuse()
     except PermissionError:
         raise
     except ValueError as exc:
@@ -193,11 +206,6 @@ def prepare_report_bundle(context, names, branch, days, scope="selected") -> dic
             raise
         _refuse()
     except Exception:
-        _refuse()
-    # The scope proof is recomputed exactly after generation: a permission or
-    # branch change landing mid-render discards the whole bundle instead of
-    # freezing content the user could no longer aggregate now.
-    if _scope_fingerprint(user, database_id, ordered, scope) != scope_digest:
         _refuse()
 
     manifest = [
@@ -312,8 +320,11 @@ def load_report_bundle(*, row, payload, current_user) -> list[tuple[str, bytes]]
         pin_scope = _normalize_text(pin.get("scope")) or "selected"
         if pin_scope not in ("selected", "all"):
             _refuse()
-        if _scope_fingerprint(current_user, database_id, names, pin_scope) != _normalize_text(pin.get("scope_digest")):
-            _refuse()
+        # The authenticated download path reaches this loader without a tool or confirmation.
+        from backend.ai_chat.inventory_scope import action_scope
+        with action_scope(current_user):
+            if _scope_fingerprint(current_user, database_id, names, pin_scope) != _normalize_text(pin.get("scope_digest")):
+                _refuse()
 
         if getattr(auth_runtime_store_service, "backend_name", "") != "app_db":
             _refuse()

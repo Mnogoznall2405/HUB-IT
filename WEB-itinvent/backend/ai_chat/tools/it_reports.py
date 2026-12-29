@@ -13,6 +13,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.ai_chat.fleet_audit import audit_fleet
+from backend.ai_chat.report_scope import computer_catalogs
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
@@ -58,19 +59,17 @@ def _visible_computer_records(context: AiToolExecutionContext) -> list[dict[str,
     from backend.ai_chat.tools.computers import portal_user_model
     from backend.api.v1.inventory import _collect_scoped_computer_records
 
-    return [
-        record
-        for record in _collect_scoped_computer_records(
-            current_user=portal_user_model(context.user_payload),
-            db_id_selected=_normalize_text(context.effective_database_id) or None,
-            scope="selected",
-            branch=None,
-            status_filter=None,
-            outlook_status=None,
-            q=None,
-        )
-        if isinstance(record, dict)
-    ]
+    user = portal_user_model(context.user_payload)
+    selected = _normalize_text(context.effective_database_id) or None
+    with computer_catalogs(user, selected):
+        return [
+            record
+            for record in _collect_scoped_computer_records(
+                current_user=user, db_id_selected=selected, scope="selected",
+                branch=None, status_filter=None, outlook_status=None, q=None,
+            )
+            if isinstance(record, dict)
+        ]
 
 
 class ComputersSummaryArgs(BaseModel):
@@ -106,13 +105,14 @@ class ComputersSummaryTool(AiTool):
             targets = report_databases(user, database_id, args.scope)
         except PermissionError:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Нет доступа к полной инвентаризации по всем базам.")
-        records = [
-            row for row in _collect_scoped_computer_records(
-                current_user=user, db_id_selected=database_id,
-                scope=args.scope, branch=args.branch, status_filter=args.status, outlook_status=None, q=None,
-            )
-            if not _normalize_text(row.get("database_id")) or _normalize_text(row.get("database_id")) in targets
-        ]
+        with computer_catalogs(user, database_id, args.scope):
+            records = [
+                row for row in _collect_scoped_computer_records(
+                    current_user=user, db_id_selected=database_id,
+                    scope=args.scope, branch=args.branch, status_filter=args.status, outlook_status=None, q=None,
+                )
+                if not _normalize_text(row.get("database_id")) or _normalize_text(row.get("database_id")) in targets
+            ]
         summary = _computer_summary(records)
         items = [{
             "hostname": row.get("hostname"), "mac_address": row.get("mac_address"),
@@ -189,7 +189,8 @@ def fleet_population(user, database_id, branch, scope="selected"):
     from backend.api.v1.inventory import _visible_host_payloads
 
     targets = frozenset(report_databases(user, database_id, scope))
-    hosts, visible = _visible_host_payloads(current_user=user, db_id_selected=database_id, scope=scope)
+    with computer_catalogs(user, database_id, scope):
+        hosts, visible = _visible_host_payloads(current_user=user, db_id_selected=database_id, scope=scope)
     records = {
         key: row for key, row in visible.items()
         if (not _normalize_text(row.get("database_id"))
@@ -389,11 +390,12 @@ class ComputersChangesTool(AiTool):
         try:
             user_model = portal_user_model(context.user_payload)
             db_id_selected = _normalize_text(context.effective_database_id) or None
-            visible_records = _software_visibility_records(
-                current_user=user_model,
-                db_id_selected=db_id_selected,
-                scope="selected",
-            )
+            with computer_catalogs(user_model, db_id_selected):
+                visible_records = _software_visibility_records(
+                    current_user=user_model,
+                    db_id_selected=db_id_selected,
+                    scope="selected",
+                )
             if visible_records is None:
                 visible_records = {}
                 for record in _visible_computer_records(context):
@@ -417,7 +419,7 @@ class ComputersChangesTool(AiTool):
             )
         except Exception as exc:
             logger.warning("ai computers.changes failed: %s", type(exc).__name__)
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные об изменениях недоступны: {exc}")
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные об изменениях недоступны.")
         rows = []
         for event in events:
             event_key = _event_host_key(_normalize_text(event.get("mac_address")), _normalize_text(event.get("hostname")))
@@ -440,7 +442,7 @@ class ComputersChangesTool(AiTool):
                 page_rows = [hydrated.get(str(event.get("event_id") or ""), event) for event in page_rows]
             except Exception as exc:
                 logger.warning("ai computers.changes hydration failed: %s", type(exc).__name__)
-                return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные об изменениях недоступны: {exc}")
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные об изменениях недоступны.")
         items = [_change_view(event) for event in page_rows]
         return AiToolResult(
             tool_id=self.tool_id,
@@ -487,15 +489,15 @@ class SoftwareSearchTool(AiTool):
 
         needle = args.query.lower()
         try:
-            hosts, matched_items, _visible = _visible_software_projection(
-                current_user=portal_user_model(context.user_payload),
-                db_id_selected=_normalize_text(context.effective_database_id) or None,
-                scope="selected",
-                needle=needle,
-            )
+            user = portal_user_model(context.user_payload)
+            selected = _normalize_text(context.effective_database_id) or None
+            with computer_catalogs(user, selected):
+                hosts, matched_items, _visible = _visible_software_projection(
+                    current_user=user, db_id_selected=selected, scope="selected", needle=needle,
+                )
         except Exception as exc:
             logger.warning("ai computers.software_search failed: %s", type(exc).__name__)
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные о программах недоступны: {exc}")
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные о программах недоступны.")
         installs = []
         hosts_with_inventory = sum(1 for host in hosts if host.get("has_software_inventory"))
         for item in matched_items:
@@ -550,7 +552,7 @@ class DismissedWithEquipmentTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: DismissedWithEquipmentArgs) -> AiToolResult:
         from backend.ai_chat.tools.itinvent import _normalize_equipment_item
-        from backend.database import queries
+        from backend.ai_chat import inventory_queries as queries
         from backend.services.address_book_service import address_book_service, normalize_search_text
 
         database_id = _normalize_text(context.effective_database_id)
@@ -560,7 +562,8 @@ class DismissedWithEquipmentTool(AiTool):
         try:
             cache = address_book_service.load_cache()
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Справочник сотрудников недоступен: {exc}")
+            logger.warning("ai dismissed directory failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Справочник сотрудников недоступен.")
         active_names = {
             normalize_search_text(item.get("full_name"))
             for item in list(cache.get("items") or [])
@@ -593,8 +596,16 @@ class DismissedWithEquipmentTool(AiTool):
             try:
                 owner_nos: set[int] = set()
                 match = "name"
+                restricted = False
                 for email in emails:
-                    owner_nos.update(queries.find_owner_nos_by_identity(email=email, db_id=database_id).get("email") or [])
+                    found = queries.find_owner_nos_by_identity(email=email, db_id=database_id)
+                    if found.get("restricted_email"):
+                        restricted = True
+                        break
+                    owner_nos.update(found.get("email") or [])
+                if restricted:
+                    # The exact identity is outside our scope. Never guess by full name.
+                    continue
                 if owner_nos:
                     match = "email"
                 else:
@@ -605,7 +616,8 @@ class DismissedWithEquipmentTool(AiTool):
                 for owner_no in sorted(owner_nos):
                     equipment.extend(queries.get_equipment_by_owner(int(owner_no), database_id) or [])
             except Exception as exc:
-                return AiToolResult(tool_id=self.tool_id, ok=False, error=f"ITinvent недоступен: {exc}")
+                logger.warning("ai dismissed equipment failed: %s", type(exc).__name__)
+                return AiToolResult(tool_id=self.tool_id, ok=False, error="ITinvent недоступен.")
             if not equipment:
                 continue
             namesake_active = normalize_search_text(full_name) in active_names
@@ -683,7 +695,8 @@ class MailboxQuotaReportTool(AiTool):
                 limit=args.limit,
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные о квотах недоступны: {exc}")
+            logger.warning("ai mailbox quota failed: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Данные о квотах недоступны.")
         items = [
             {
                 "email": row.email,
@@ -732,6 +745,62 @@ def _age_days(value: Any) -> Optional[int]:
     return max(0, (datetime.now(timezone.utc) - created).days)
 
 
+def _pending_reminders(context, database_id, assignee_user_id):
+    from backend.database.equipment_pg_context import equipment_backend
+
+    if not database_id:
+        raise PermissionError("Не выбрана доступная база инвентаризации.")
+    if equipment_backend() == "sqlserver":
+        from backend.services.transfer_act_reminder_service import transfer_act_reminder_service
+
+        return transfer_act_reminder_service.list_open_reminders(
+            db_id=database_id, assignee_user_id=assignee_user_id, limit=200,
+        )
+    from backend.ai_chat.inventory_scope import catalog
+    pg = catalog(database_id)
+    visible = []
+    after = None
+    while True:
+        rows = pg._rows("""
+            SELECT id,details FROM pilot_ops.reminders
+            WHERE db_id=:db AND actor=:actor AND details->>'status'='pending'
+              AND (CAST(:after AS text) IS NULL OR CAST(id AS text)>:after)
+            ORDER BY CAST(id AS text) LIMIT 200
+        """, actor=context.user_id, after=after)
+        visible.extend(_visible_reminders(pg, rows, assignee_user_id))
+        if len(rows) < 200:
+            return sorted(visible, key=lambda data: data.get("created_at") or "")
+        after = str(rows[-1]["id"])
+        context.raise_if_cancelled()
+
+
+def _visible_reminders(pg, rows, assignee_user_id):
+    from backend.utils.inv_no import normalize_inv_no_token
+
+    # Like equipment_pg_followup.reminder, require both the original branches
+    # and today's cards. Never disclose a partial group or another actor's act.
+    candidates = []
+    numbers = set()
+    for row in rows:
+        data = row["details"]
+        if assignee_user_id and data.get("assignee_user_id") != assignee_user_id:
+            continue
+        required = set()
+        if pg.scope is not None:
+            if not data.get("branches") or not set(data["branches"]).issubset(pg.scope):
+                continue
+            groups = data["pending_groups"] + data["completed_groups"]
+            required = {normalize_inv_no_token(n, strict_digits=True)
+                        for group in groups for n in group["inv_nos"]}
+            if not required or None in required:
+                continue
+            numbers.update(required)
+        candidates.append((data, required))
+    available = Counter(normalize_inv_no_token(row["inv_no"], strict_digits=True)
+                        for row in pg.cards(numbers)) if numbers else {}
+    return [data for data, required in candidates if all(available.get(n) == 1 for n in required)]
+
+
 class ActsPendingTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTS_PENDING
     description = (
@@ -743,7 +812,6 @@ class ActsPendingTool(AiTool):
     stage = "checking_itinvent"
 
     def execute(self, *, context: AiToolExecutionContext, args: ActsPendingArgs) -> AiToolResult:
-        from backend.services.transfer_act_reminder_service import transfer_act_reminder_service
         from backend.services.user_service import user_service
 
         database_id = _normalize_text(context.effective_database_id) or None
@@ -751,13 +819,11 @@ class ActsPendingTool(AiTool):
         if args.mine_only and not assignee_user_id:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Не удалось определить пользователя портала.")
         try:
-            reminders = transfer_act_reminder_service.list_open_reminders(
-                db_id=database_id,
-                assignee_user_id=assignee_user_id,
-                limit=200,
-            )
+            reminders = _pending_reminders(context, database_id, assignee_user_id)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Напоминания об актах недоступны: {exc}")
+            context.raise_if_cancelled()
+            logger.warning("ai pending reminders unavailable: %s", type(exc).__name__)
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Напоминания об актах недоступны.")
 
         names: dict[int, Optional[str]] = {}
 

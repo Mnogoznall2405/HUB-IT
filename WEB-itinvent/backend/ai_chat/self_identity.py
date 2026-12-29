@@ -99,7 +99,7 @@ def resolve_self_identity(context: Any, *, lookup_owner: bool = True) -> SelfIde
 
 
 def _match_owner(*, emails: tuple[str, ...], full_name: Optional[str], database_id: str) -> tuple[Optional[int], str]:
-    from backend.database import queries
+    from backend.ai_chat import inventory_queries as queries
 
     by_email: set[int] = set()
     by_name: set[int] = set()
@@ -109,6 +109,8 @@ def _match_owner(*, emails: tuple[str, ...], full_name: Optional[str], database_
             display_name=full_name if index == 0 else None,
             db_id=database_id,
         )
+        if found.get("restricted_email"):
+            return None, OWNER_MATCH_AMBIGUOUS
         by_email.update(found.get("email") or [])
         by_name.update(found.get("name") or [])
     if len(by_email) == 1:

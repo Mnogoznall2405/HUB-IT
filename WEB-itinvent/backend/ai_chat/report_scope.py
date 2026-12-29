@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager, nullcontext
 
 from fastapi import HTTPException
 
@@ -11,6 +12,26 @@ from backend.services.authorization_service import PERM_COMPUTERS_READ_ALL
 
 class ReportUnavailable(ValueError):
     """One database of an all-scope report could not be read — never a silent partial."""
+
+
+@contextmanager
+def computer_catalogs(user, selected, scope="selected"):
+    """Keep nested portal inventory lookups inside the approved report catalogs."""
+    from backend.database.equipment_pg_context import bind_report_catalogs, equipment_backend
+
+    if equipment_backend() == "sqlserver":
+        yield
+        return
+    from backend.ai_chat import inventory_scope
+
+    targets = report_databases(user, selected, scope)
+    if scope == "selected":
+        with inventory_scope.bound(selected):
+            yield
+        return
+    catalogs = {db: inventory_scope.catalog(db, report=True) for db in targets}
+    with bind_report_catalogs(catalogs, user):
+        yield
 
 
 def report_databases(user, selected: str, scope: str) -> tuple[str, ...]:
@@ -42,8 +63,10 @@ def database_breakdown(rows, targets):
 
 
 def work_period(manager, kind, targets, user, args, now, first, last, checkpoint):
+    from backend.ai_chat import inventory_scope
     from backend.ai_chat.tools import context as tool_context
     from backend.ai_chat.tools.itinvent_works import _report_rows, permitted_branches
+    from backend.database.equipment_pg_context import equipment_backend
 
     if not targets:
         raise ValueError("Не выбрана база инвентаризации.")
@@ -52,11 +75,14 @@ def work_period(manager, kind, targets, user, args, now, first, last, checkpoint
     for db in targets:
         checkpoint()
         try:
-            allowed = permitted_branches(user, db)
-            if args.branch:
-                requested = {args.branch.casefold()}
-                allowed = requested if allowed is None else allowed & requested
-            report, fields, groups = _report_rows(manager, kind, db, args, allowed, now, first, last)
+            journal = (nullcontext(manager) if equipment_backend() == "sqlserver" else
+                       inventory_scope.works_manager(db, report=args.scope == "all"))
+            with journal as scoped_manager:
+                allowed = permitted_branches(user, db)
+                if args.branch:
+                    requested = {args.branch.casefold()}
+                    allowed = requested if allowed is None else allowed & requested
+                report, fields, groups = _report_rows(scoped_manager, kind, db, args, allowed, now, first, last)
         except (tool_context.AiToolCancelledError, PermissionError):
             raise
         except Exception:

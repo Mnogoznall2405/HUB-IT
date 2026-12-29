@@ -202,7 +202,15 @@ async def _onlyoffice_monitor_silence_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan manager."""
+    """Validate inventory before starting any background workers."""
+    from backend.database.equipment_runtime import equipment_lifespan
+
+    async with equipment_lifespan(app), _application_lifespan(app):
+        yield
+
+
+@asynccontextmanager
+async def _application_lifespan(app: FastAPI):
     # Startup
     _install_uvicorn_access_noise_filter()
     _install_application_logger_bridge()
@@ -399,7 +407,15 @@ async def lifespan(app: FastAPI):
             print(f"Chat init warning: {exc}")
     elif config.chat.enabled and not chat_routes_enabled():
         print("Chat module: disabled in this process (HUBIT_RUNTIME_ROLE=api); served by Chat API")
-    yield
+    from backend.assistant_gateway import server_work
+    runner = (asyncio.create_task(server_work.run(), name="assistant-server-work")
+              if heavy_api_routes_enabled() and server_work.enabled() else None)
+    try:
+        yield
+    finally:
+        if runner is not None:
+            runner.cancel()
+            await asyncio.gather(runner, return_exceptions=True)
     # Shutdown
     print("Shutting down...")
     if loop_watchdog is not None:
@@ -488,7 +504,10 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     try:
-        await asyncio.to_thread(warehouse_1c_service.shutdown)
+        from backend.services.warehouse_1c_bsbf import bsbf_service
+
+        await asyncio.gather(asyncio.to_thread(warehouse_1c_service.shutdown),
+                             asyncio.to_thread(bsbf_service.shutdown))
     except Exception:
         logging.getLogger(__name__).exception("Warehouse 1C connection pool shutdown failed")
     try:

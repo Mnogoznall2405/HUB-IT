@@ -196,9 +196,11 @@ def test_settings_api_reports_stale_version_without_losing_current_values(servic
     from backend.api.v1 import construction as api
     from backend.models.auth import User
 
-    created = service.save_object(object_id=None, name="Объект", groups=[{"group_ref": GROUP_ONE}],
+    created = service.save_object(object_id=None, create_id='bsbf-10', name="Объект", groups=[{"group_ref": GROUP_ONE}],
                                   role_candidates={}, actor_user_id=1)
     monkeypatch.setattr(api, '_management_service', lambda: service)
+    site = {"object_ref": created['id'], "name": "Сохранённое название", "source_groups": created["groups"]}
+    monkeypatch.setattr(api, 'current_sites', lambda: {created['id']: site})
     app = FastAPI()
     app.include_router(api.router, prefix='/construction')
     app.dependency_overrides[deps.get_current_active_user] = lambda: User(
@@ -210,7 +212,7 @@ def test_settings_api_reports_stale_version_without_losing_current_values(servic
         response = client.put(path, json=payload)
         assert response.status_code == 200
         assert response.json()['name'] == 'Сохранённое название'
-        payload['name'] = 'Устаревшее название'
+        payload['name'] = site['name'] = 'Устаревшее название'
         response = client.put(path, json=payload)
         assert response.status_code == 409
         assert 'уже изменил' in response.json()['detail']

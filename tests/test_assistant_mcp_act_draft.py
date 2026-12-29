@@ -559,6 +559,22 @@ def test_desktop_tabs_filter_cards_without_changing_dedupe(act_runtime, task_dir
         assert len(unscoped.json()["items"]) == 2
 
 
+def test_self_assignment_uses_authenticated_id_only_in_permitted_role(act_runtime, task_directory):
+    args = _task_args()
+    args.pop("assignee_user_id")
+    args["assignee_query"] = "@me"
+    result = _call(TASK_DRAFT, args)
+    assert result.get("isError") is not True, result
+    card = _payload(result)["data"]["action_card"]
+    with app_session(act_runtime.url) as db:
+        stored = json.loads(db.get(AppAiPendingAction, card["pending_action_id"]).payload_json)
+        assert stored["assignee_user_id"] == 99 and stored["controller_user_id"] == 5
+
+    args.pop("controller_user_id")
+    args["controller_query"] = "@me"
+    assert _call(TASK_DRAFT, args).get("isError") is True
+
+
 def test_task_create_draft_end_to_end(act_runtime, task_directory):
     result = _call(TASK_DRAFT, _task_args())
     assert result.get("isError") is not True, result
@@ -760,7 +776,7 @@ def inventory_catalog(tmp_path, monkeypatch):
     from inventory_fixture import InventoryFixture
 
     inventory = InventoryFixture(tmp_path)
-    monkeypatch.setattr(action_cards.queries, "get_db", lambda db_id: inventory if db_id == "QA_A" else pytest.fail("wrong catalog"))
+    monkeypatch.setattr(action_cards.queries.legacy, "get_db", lambda db_id: inventory if db_id == "QA_A" else pytest.fail("wrong catalog"))
     monkeypatch.setattr(action_cards, "invalidate_equipment_cache", lambda *args: None)
     return inventory
 
@@ -854,7 +870,7 @@ def test_work_record_and_current_equipment_note_agree(
 
     store = works.JSONDataManager(data_dir=tmp_path, database_url=act_runtime.url)
     monkeypatch.setattr(works, "JSONDataManager", lambda: store)
-    monkeypatch.setattr("backend.database.connection.get_db", action_cards.queries.get_db)
+    monkeypatch.setattr("backend.database.connection.get_db", action_cards.queries.legacy.get_db)
     user = _user()
     user.assigned_database = "QA_A"
     args = {"serial_number": f"WORK-{device}", "comment": "Проверено после установки", **details}
@@ -912,7 +928,7 @@ def test_work_confirmation_does_not_write_to_another_device(
 
     store = works.JSONDataManager(data_dir=tmp_path, database_url=act_runtime.url)
     monkeypatch.setattr(works, "JSONDataManager", lambda: store)
-    monkeypatch.setattr("backend.database.connection.get_db", action_cards.queries.get_db)
+    monkeypatch.setattr("backend.database.connection.get_db", action_cards.queries.legacy.get_db)
     user = _user()
     user.assigned_database = "QA_A"
     if change == "duplicate_inv":
@@ -1216,13 +1232,13 @@ def test_inventory_lost_commit_response_is_not_a_retry_instruction(
     tool_id, args, _ = _inventory_args(kind)
     pending_id = _payload(_call_as(tool_id, args, user))["data"]["action_card"]["pending_action_id"]
     name = f"transfer_equipment_{kind}_by_inv_with_history"
-    write = getattr(action_cards.queries, name)
+    write = getattr(action_cards.queries.legacy, name)
 
     def lose_response(**kwargs):
         write(**kwargs)
         raise TimeoutError("internal driver diagnostic")
 
-    monkeypatch.setattr(action_cards.queries, name, lose_response)
+    monkeypatch.setattr(action_cards.queries.legacy, name, lose_response)
     first = action_cards.confirm_action(action_id=pending_id, current_user=user)
     assert first["status"] == "failed"
     assert first["result"]["outcome"] == "unknown"
@@ -1258,9 +1274,9 @@ def test_inventory_approval_cannot_change_destination_or_use_an_unbound_card(
                 payload.pop("expected_items")
                 row.payload_json = json.dumps(payload)
         elif kind == "status":
-            monkeypatch.setattr(action_cards.queries, "get_status_by_no", lambda no, db: {"STATUS_NO": no, "STATUS_NAME": "Broken"})
+            monkeypatch.setattr(action_cards.queries.legacy, "get_status_by_no", lambda no, db: {"STATUS_NO": no, "STATUS_NAME": "Broken"})
         else:
-            monkeypatch.setattr(action_cards.queries, "get_location_by_no", lambda no, db: {"LOC_NO": no, "LOC_NAME": "Room 17"})
+            monkeypatch.setattr(action_cards.queries.legacy, "get_location_by_no", lambda no, db: {"LOC_NO": no, "LOC_NAME": "Room 17"})
         assert action_cards.confirm_action(action_id=pending_id, current_user=user)["status"] == "failed"
     assert inventory_sql_stub == []
 
@@ -4259,6 +4275,11 @@ def _report_database(monkeypatch):
 def _report_setup(runtime, monkeypatch):
     from cryptography.fernet import Fernet
 
+    from functools import lru_cache
+    from backend.services import secret_crypto_service
+
+    # Each test creates a fresh synthetic mail key, unlike a long-lived server.
+    monkeypatch.setattr(secret_crypto_service, "_build_fernet", lru_cache(maxsize=8)(secret_crypto_service._build_fernet.__wrapped__))
     monkeypatch.setenv("MAIL_CREDENTIALS_KEY", Fernet.generate_key().decode("ascii"))
     # The frozen bytes live in the exact isolated runtime store of this test.
     monkeypatch.setattr("backend.ai_chat.report_bundle.auth_runtime_store_service", runtime.store)
@@ -4519,3 +4540,77 @@ def test_report_files_partial_render_and_oversize_no_partial_state(mail_intent_r
     oversize = _mi_call(client, runtime, _report_args(), meta=_mi_meta())
     assert _mi_is_error(oversize)
     assert len(_mi_rows(runtime)) == 0 and not runtime.saved.sends
+
+
+@pytest.mark.parametrize("target", ["mail", "helpdesk", "task", "letter"])
+def test_one_document_flow_requires_exact_file_before_confirm(mail_intent_runtime, task_directory, monkeypatch, target):
+    runtime = mail_intent_runtime
+    perms = [*MI_PERMS, "chat.read", "tasks.create", "tasks.read"]
+    with app_session(runtime.saved.act.url) as db:
+        db.get(AppUser, 99).custom_permissions_json = json.dumps(perms)
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "dispatch@example.test" if target == "mail" else "")
+    monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "proj-1")
+    monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "99")
+    monkeypatch.delenv("AI_HELPDESK_CONTROLLER_USER_ID", raising=False)
+    created = []
+    def task(**args):
+        created.append(args)
+        return {"id": "test-task"}
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task", task)
+    args = _task_args() if target == "task" else {
+        "title": "Проверка скана", "description": "Скан документа не отображается в системе учёта.",
+        "include_computer_info": False,
+    }
+    args.update(requires_attachment=True, required_attachment_count=1)
+    tool = TASK_DRAFT if target == "task" else "helpdesk.request_draft"
+    with _mi_client() as client:
+        if target == "letter":
+            address = "recipient@example.test"
+            monkeypatch.setattr("backend.ai_chat.tools.office.mail_service.search_contacts",
+                                lambda *a, **k: [{"email": address, "display_name": "Пахотин"}])
+            contacts = _mi_call(client, runtime, {"q": "Пахотин"}, meta=_mi_meta(),
+                                tool="hub_office_mail_contacts_resolve")
+            _mi_assert_success(contacts)
+            [contact] = json.loads(_mi_wire_text(contacts).splitlines()[1])["data"]["items"]
+            tool = "office.action.mail_send_draft"
+            args = {"to": [contact["email"]], "subject": "Скан", "body": "Направляю скан во вложении.",
+                    "requires_attachment": True, "required_attachment_count": 1}
+        response = _mi_call(client, runtime, args, tool=assistant_mcp.mcp_tool_name(tool), meta=_mi_meta())
+        _mi_assert_success(response)
+    with app_session(runtime.saved.act.url) as db:
+        waiting = db.execute(select(AppAiPendingAction)).scalar_one()
+    block = "mail" if target in ("mail", "letter") else "task"
+    from backend.ai_chat.action_cards import _action_to_card
+    assert _action_to_card(waiting)["preview"][block]["requires_attachment"]
+    assert not created and not runtime.saved.sends
+    body = b"%PDF-1.4\nexample-scan\n%%EOF"
+    digest = hashlib.sha256(body).hexdigest()
+    file_id = _stage_saved_file(runtime.saved.files, "original.pdf", body)
+    root = "/api/v1/chat/ai/actions"
+    path = f"{root}/desktop/{waiting.id}/attach-document"
+    with _attach_client(_portal_user(perms=perms)) as portal:
+        assert portal.post(f"{root}/{waiting.id}/confirm", json={}).status_code in (400, 409)
+        assert portal.post(path, json=_attach_body(file_id, "0"*64)).status_code == 409
+        assert portal.post(path, json=_attach_body(file_id, digest, action_session="ses_"+"b"*26)).status_code == 409
+        attached = portal.post(path, json=_attach_body(file_id, digest))
+        assert attached.status_code == 200, attached.text
+        new_id = attached.json()["id"]
+        assert portal.get(f"{root}/{new_id}/mail-attachments/0").content == body
+        assert portal.post(path, json=_attach_body(file_id, digest)).status_code == 409
+        assert not created and not runtime.saved.sends
+        with app_session(runtime.saved.act.url) as db:
+            replacement = db.get(AppAiPendingAction, new_id)
+            assert replacement.action_type == waiting.action_type
+            assert _action_to_card(replacement)["preview"][block]["saved_document"]["file_name"] == "original.pdf"
+            if target == "mail":
+                assert json.loads(replacement.payload_json)["helpdesk_mail"]
+        for _ in range(2):
+            confirmed = portal.post(f"{root}/{new_id}/confirm", json={})
+            assert confirmed.status_code == 200, confirmed.text
+    if target in ("mail", "letter"):
+        assert len(runtime.saved.sends) == 1
+        assert runtime.saved.sends[0]["attachments"] == [("original.pdf", body)]
+    else:
+        assert len(created) == 1
+        assert created[0]["initial_attachments"] == [("original.pdf", body)]
+        assert created[0]["project_id"] == "proj-1"

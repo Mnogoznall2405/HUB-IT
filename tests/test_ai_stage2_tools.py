@@ -109,6 +109,37 @@ def test_people_search_absence_and_absent_only(monkeypatch):
     assert result.data["items"][0]["absence"]["returns_on"] == future
 
 
+def test_people_exact_names_only_returns_unique_requested_work_field(monkeypatch):
+    staff = [
+        _person(full_name="Иван Петров"),
+        _person(full_name="Анна Котова"),
+        _person(full_name="Анна Котова", employee_code="000124"),
+        _person(full_name="Павел Чистов", work_emails=[]),
+        _person(full_name="Антон Дроздов", work_emails=["a@example.test", "b@example.test"]),
+    ]
+    monkeypatch.setattr(address_book_module.address_book_service, "load_cache", lambda: {"items": staff})
+    args = directory.PeopleSearchArgs(exact_names=[
+        "иван петров", "Анна Котова", "Павел Чистов", "Петров", "Антон Дроздов",
+    ], lookup_field="work_emails")
+    result = directory.PeopleSearchTool().execute(context=_ctx(), args=args)
+    assert result.ok
+    assert result.data["values"] == {"иван петров": "petrov@corp.local"}
+    assert result.data["skipped"] == {
+        "Анна Котова": "ambiguous", "Павел Чистов": "empty",
+        "Петров": "not_found", "Антон Дроздов": "ambiguous",
+    }
+    from backend.ai_chat.service import _fp_render_people
+
+    text = _fp_render_people(result.data, {})
+    assert "petrov@corp.local" in text and "Анна Котова — несколько совпадений" in text
+    for forbidden in ("gmail.com", "000123", "495", "770000000000", "position"):
+        assert forbidden not in str(result.data)
+    with pytest.raises(ValueError):
+        directory.PeopleSearchArgs(exact_names=["Иван Петров"], lookup_field="personal_emails")
+    with pytest.raises(ValueError):
+        directory.PeopleSearchArgs(exact_names=["Иван Петров"], lookup_field="position", department="Склад")
+
+
 def test_people_search_requires_query_or_department():
     # schema-level validation (D5 fix): empty selector is rejected at args construction,
     # before execution — the model gets the validation error instead of a runtime failure
@@ -117,20 +148,49 @@ def test_people_search_requires_query_or_department():
 
 
 def test_department_get_returns_head_and_path(monkeypatch):
-    fake_service = SimpleNamespace(
-        search_directory=lambda query, limit=30: {
-            "items": [
-                {"kind": "person", "title": "Кто-то"},
-                {"kind": "node", "node_id": "n1", "title": "Логистика", "path": [{"title": "Компания"}, {"title": "Логистика"}]},
-            ]
-        },
-        get_node=lambda node_id: {"person_name": "Сидоров С.С.", "person_position": "Начальник отдела"},
-    )
-    monkeypatch.setattr(company_structure_module, "get_company_structure_service", lambda: fake_service)
-    result = directory.DepartmentGetTool().execute(context=_ctx(), args=directory.DepartmentGetArgs(query="логистик"))
-    assert result.data["items"] == [
-        {"title": "Логистика", "head_name": "Сидоров С.С.", "head_position": "Начальник отдела", "path": ["Компания", "Логистика"]}
+    nodes = [{"title": "Компания", "person_name": "Сидоров С.С.", "person_position": "Директор",
+              "children": [{"title": "Отдел логистики", "department_codes": ["01"]}]}]
+    people = [
+        {"department_code": "01", "full_name": "А. Первый", "position": "Начальник отдела логистики", "inn": "secret"},
+        {"department_code": "01", "full_name": "Б. Второй", "position": "Заместитель начальника отдела"},
+        {"department_code": "01", "full_name": "В. Третий", "position": "Начальник смены"},
+        {"department_code": "02", "full_name": "Г. Другой", "position": "Начальник отдела"},
     ]
+    service = object.__new__(company_structure_module.CompanyStructureService)
+    monkeypatch.setattr(service, "get_tree", lambda: {"items": nodes})
+    monkeypatch.setattr(company_structure_module, "get_company_structure_service", lambda: service)
+    monkeypatch.setattr(company_structure_module.address_book_service, "load_cache", lambda: {"items": people})
+    result = directory.DepartmentGetTool().execute(
+        context=_ctx(), args=directory.DepartmentGetArgs(query="Компания", additional_queries=["Отдел логистики", "Склад"])
+    )
+    head, candidate, missing = result.data["items"]
+    assert head["head_name"] == "Сидоров С.С." and head["status"] == "confirmed"
+    assert candidate["path"] == ["Компания", "Отдел логистики"]
+    assert candidate.get("head_name") is None and candidate["candidate_name"] == "А. Первый"
+    assert missing["status"] == "not_found"
+    assert "secret" not in str(result.data)
+    individual = directory.DepartmentGetTool().execute(context=_ctx(), args=directory.DepartmentGetArgs(query="Компания"))
+    assert individual.data["items"][0]["title"] == "Компания"
+    from backend.ai_chat.service import _fp_render_department
+
+    rendered = _fp_render_department(result.data, {})
+    assert "Сидоров" in rendered and "А. Первый" in rendered and "не подтвержд" in rendered
+    nodes.extend([
+        {"title": "Отдел 10", "department_codes": ["02"]},
+        {"title": "Заместитель по финансам", "person_name": "А. Заместитель"},
+    ])
+    partial, absent = service.find_department_heads(["финанс", "Отдел 1"])
+    assert partial["status"] == "partial" and not partial["head_name"]
+    assert absent["status"] == "not_found"
+    people.append({"department_code": "01", "full_name": "Д. Ещё", "position": "Начальник отдела"})
+    assert service.find_department_heads(["Отдел логистики"])[0]["status"] == "multiple_candidates"
+    nodes.append({"title": "Отдел логистики", "department_codes": ["02"]})
+    matches = service.find_department_heads(["Отдел логистики"])
+    assert len(matches) == 2 and all(row["status"] == "ambiguous" for row in matches)
+    assert all(not row.get("candidate_name") for row in matches)
+    batch = service.find_department_heads(["Отдел логистики", "Компания"])
+    assert batch[0] == {"query": "Отдел логистики", "status": "ambiguous", "match_count": 2}
+    assert len(batch) == 2 and batch[1]["status"] == "confirmed"
 
 
 # ---------- own mailbox and files ----------

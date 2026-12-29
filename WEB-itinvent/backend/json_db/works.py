@@ -1680,6 +1680,22 @@ class WorksManager:
 
     def _load_inventory_with_context(self, db_name: Optional[str]) -> List[Dict[str, Any]]:
         """Load generic inventory rows used for statistics calculations."""
+        from backend.database.equipment_pg_context import current, equipment_backend
+
+        if equipment_backend() != "sqlserver":
+            from backend.database.equipment_pg_reads import _ITEMS
+
+            binding = current()
+            if binding is None or binding[0].db_id != db_name:
+                raise RuntimeError("Не задан каталог отчёта по чистке ПК")
+            pg = binding[0]
+            return pg._rows(f"""
+                SELECT i.id,i.descr AS description,b.branch_name,l.descr AS location,
+                       i.inv_no,i.serial_no,i.hw_serial_no,t.type_name,m.model_name,
+                       v.vendor_name,o.owner_display_name AS employee_name
+                {_ITEMS} {pg._scope()}
+            """)
+
         try:
             from backend.database.connection import get_db
 

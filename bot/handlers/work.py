@@ -28,6 +28,7 @@ from bot.services.input_identifier_service import (
 from bot.services.validation import validate_serial_number
 from bot.database_manager import database_manager
 from bot.universal_database import UniversalInventoryDB
+from bot.postgres_inventory import PostgresInventory
 from bot.local_json_store import append_json_data, load_json_data
 
 logger = logging.getLogger(__name__)
@@ -858,6 +859,23 @@ async def handle_work_success_action(update: Update, context: ContextTypes.DEFAU
     return States.WORK_SUCCESS
 
 
+def _save_description(db, equipment_id, current_description, new_description):
+    if isinstance(db, PostgresInventory):
+        return db.update_description(equipment_id, current_description, new_description)
+    with db._get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE ITEMS
+            SET DESCR = ?, CH_DATE = GETDATE(), CH_USER = 'IT-BOT'
+            WHERE ID = ?
+              AND ISNULL(CAST(DESCR AS NVARCHAR(MAX)), '') = ?
+        """, (new_description, equipment_id, current_description))
+        if cursor.rowcount == 0:
+            return False
+        conn.commit()
+        return True
+
+
 async def save_battery_replacement(context: ContextTypes.DEFAULT_TYPE) -> bool:
     """
     Сохраняет данные о замене батареи ИБП в JSON и обновляет описание в базе данных
@@ -902,21 +920,12 @@ async def save_battery_replacement(context: ContextTypes.DEFAULT_TYPE) -> bool:
 
                 # UPDATE в базе
                 try:
-                    with db._get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute("""
-                            UPDATE ITEMS
-                            SET DESCR = ?, CH_DATE = GETDATE(), CH_USER = 'IT-BOT'
-                            WHERE ID = ?
-                              AND ISNULL(CAST(DESCR AS NVARCHAR(MAX)), '') = ?
-                        """, (new_description, equipment_id, current_description))
-                        if cursor.rowcount == 0:
-                            # Compare-and-set on the snapshot shown in the preview: a changed or
-                            # missing record must not be overwritten from stale data.
-                            logger.error("Описание не обновлено: ID=%s в %s изменено или не найдено", equipment_id, db_name)
-                            return False
-                        conn.commit()
-                        logger.info(f"Обновлено описание для ID={equipment_id}: добавлена замена батареи от {replacement_date}")
+                    if not await asyncio.to_thread(
+                        _save_description, db, equipment_id, current_description, new_description
+                    ):
+                        logger.error("Карточка изменилась или не найдена в %s", db_name)
+                        return False
+                    logger.info(f"Обновлено описание для ID={equipment_id}: добавлена замена батареи от {replacement_date}")
                 except Exception as e:
                     logger.error(f"Ошибка обновления описания: {e}")
                     return False
@@ -994,21 +1003,12 @@ async def save_pc_cleaning(context: ContextTypes.DEFAULT_TYPE) -> bool:
 
                 # UPDATE в базе
                 try:
-                    with db._get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute("""
-                            UPDATE ITEMS
-                            SET DESCR = ?, CH_DATE = GETDATE(), CH_USER = 'IT-BOT'
-                            WHERE ID = ?
-                              AND ISNULL(CAST(DESCR AS NVARCHAR(MAX)), '') = ?
-                        """, (new_description, equipment_id, current_description))
-                        if cursor.rowcount == 0:
-                            # Compare-and-set on the snapshot shown in the preview: a changed or
-                            # missing record must not be overwritten from stale data.
-                            logger.error("Описание не обновлено: ID=%s в %s изменено или не найдено", equipment_id, db_name)
-                            return False
-                        conn.commit()
-                        logger.info(f"Обновлено описание для ID={equipment_id}: добавлена чистка от {cleaning_date}")
+                    if not await asyncio.to_thread(
+                        _save_description, db, equipment_id, current_description, new_description
+                    ):
+                        logger.error("Карточка изменилась или не найдена в %s", db_name)
+                        return False
+                    logger.info(f"Обновлено описание для ID={equipment_id}: добавлена чистка от {cleaning_date}")
                 except Exception as e:
                     logger.error(f"Ошибка обновления описания: {e}")
                     return False
@@ -1312,21 +1312,12 @@ async def save_component_replacement_pc(context: ContextTypes.DEFAULT_TYPE) -> b
 
                 # UPDATE в базе
                 try:
-                    with db._get_connection() as conn:
-                        cursor = conn.cursor()
-                        cursor.execute("""
-                            UPDATE ITEMS
-                            SET DESCR = ?, CH_DATE = GETDATE(), CH_USER = 'IT-BOT'
-                            WHERE ID = ?
-                              AND ISNULL(CAST(DESCR AS NVARCHAR(MAX)), '') = ?
-                        """, (new_description, equipment_id, current_description))
-                        if cursor.rowcount == 0:
-                            # Compare-and-set on the snapshot shown in the preview: a changed or
-                            # missing record must not be overwritten from stale data.
-                            logger.error("Описание не обновлено: ID=%s в %s изменено или не найдено", equipment_id, db_name)
-                            return False
-                        conn.commit()
-                        logger.info(f"Обновлено описание для ID={equipment_id}: добавлена замена {component_name} от {replacement_date}")
+                    if not await asyncio.to_thread(
+                        _save_description, db, equipment_id, current_description, new_description
+                    ):
+                        logger.error("Карточка изменилась или не найдена в %s", db_name)
+                        return False
+                    logger.info(f"Обновлено описание для ID={equipment_id}: добавлена замена {component_name} от {replacement_date}")
                 except Exception as e:
                     logger.error(f"Ошибка обновления описания: {e}")
                     return False

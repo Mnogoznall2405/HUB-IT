@@ -162,6 +162,8 @@ class DocumentPreviewJobService:
                 "registrar_ref": _normalize_text(payload.get("registrar_ref")),
                 "file_ref": _normalize_text(payload.get("file_ref")),
             }
+            if payload.get("source_base") == "bsbf":
+                normalized["source_base"] = "bsbf"
             if not normalized["registrar_ref"] or not normalized["file_ref"]:
                 raise ValueError("Warehouse 1C preview context is incomplete")
             return normalized
@@ -406,10 +408,13 @@ class DocumentPreviewJobService:
             )
 
         if job.scope == PREVIEW_SCOPE_WAREHOUSE_1C:
-            from backend.services.warehouse_1c_service import warehouse_1c_service
+            if job.source_payload.get("source_base") == "bsbf":
+                from backend.services.warehouse_1c_bsbf import bsbf_service as inventory
+            else:
+                from backend.services.warehouse_1c_service import warehouse_1c_service as inventory
 
             payload = asyncio.run(
-                warehouse_1c_service.get_movement_file(
+                inventory.get_movement_file(
                     _normalize_text(job.source_payload.get("registrar_ref")),
                     _normalize_text(job.source_payload.get("file_ref")),
                 )

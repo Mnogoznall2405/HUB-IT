@@ -98,7 +98,7 @@ def read_pending_mail_attachment(*, current_user, action_id: str, index: int) ->
                 select(action.conversation_id, action.message_id, action.run_id, action.action_type,
                        action.payload_json, action.preview_json)
                 .where(action.id == action_id, action.requester_user_id == user_id,
-                       action.action_type.in_((cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY)),
+                       action.action_type.in_((cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY, *cards.TASK_DOCUMENT_ACTIONS)),
                        action.status == cards.ACTION_STATUS_PENDING, action.expires_at > cards._utc_now(),
                        action.message_id.is_not(None), action.id == displayed)
             ).one_or_none()
@@ -107,12 +107,19 @@ def read_pending_mail_attachment(*, current_user, action_id: str, index: int) ->
             require_conversation_access(row.conversation_id, user_id, db=db, require_mapping=True)
         if (row.conversation_id, row.message_id) not in _visible_messages(user_id, [row.message_id]):
             raise LookupError("Attachment unavailable")
+        task = row.action_type in cards.TASK_DOCUMENT_ACTIONS
+        if row.action_type == cards.ACTION_OFFICE_TASK_CREATE:
+            cards._require_permission(current_user, cards.PERM_TASKS_READ)
+        if not task:
+            cards._require_permission(current_user, cards.PERM_MAIL_ACCESS)
+        if "mail_document" not in (cards._json_loads(row.payload_json, {}) or {}):
+            cards._require_permission(current_user, cards.PERM_MY_FILES_READ)
         run_id = row.run_id or ""
         if run_id.startswith((cards.DESKTOP_MAIL_RUN_PREFIX, "mcpact-")):
-            from backend.assistant_gateway.mcp import _act_mail_send_draft_enabled
+            from backend.assistant_gateway.mcp import _act_draft_enabled, _act_mail_send_draft_enabled
 
             cards._require_permission(current_user, cards.PERM_CHAT_AI_SANDBOX)
-            if not _act_mail_send_draft_enabled():
+            if not (_act_draft_enabled() if task else _act_mail_send_draft_enabled()):
                 raise PermissionError("Assistant mail unavailable")
             if run_id.startswith(("desktopmail-0-t", "mcpact-0-t")) and not shared_actions_enabled(current_user.permissions):
                 raise PermissionError("Shared actions unavailable")
@@ -121,7 +128,16 @@ def read_pending_mail_attachment(*, current_user, action_id: str, index: int) ->
     row = snapshot()
     payload = cards._json_loads(row.payload_json, {})
     preview = cards._json_loads(row.preview_json, {})
-    mail = preview.get("mail") if isinstance(preview, dict) else None
+    mail = preview.get("task" if row.action_type in cards.TASK_DOCUMENT_ACTIONS else "mail") if isinstance(preview, dict) else None
+    if isinstance(payload, dict) and "mail_document" in payload:
+        from backend.ai_chat.draft_documents import read_mail_part, visible_document
+        pin = payload["mail_document"]
+        if index or not isinstance(mail, dict) or mail.get("saved_document") != visible_document(pin):
+            raise LookupError("Attachment unavailable")
+        data = read_mail_part(current_user, pin)
+        if snapshot() != row:
+            raise cards.SavedDocumentUnavailableError("Attachment changed")
+        return data
     if not isinstance(payload, dict) or not isinstance(mail, dict) or not payload.get("saved_document"):
         raise LookupError("Attachment unavailable")
     extras = payload.get("additional_documents", [])
@@ -171,7 +187,7 @@ _CARD_DRAFTS = {
 
 
 def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled_tools: list[str],
-                       database_id: str | None) -> dict | None:
+                       database_id: str | None, include_resolved_id: bool = False) -> dict | None:
     """Return only a verified outcome. Reading must not reconcile or mutate a card."""
     if not session_id:
         return None
@@ -213,7 +229,7 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
             return None
         status = row.status
         if status == cards.ACTION_STATUS_CANCELLED and result.get('superseded_by'):
-            if (row.action_type not in (cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY)
+            if (row.action_type not in (cards.ACTION_OFFICE_MAIL_SEND, cards.ACTION_OFFICE_MAIL_REPLY, *cards.TASK_DOCUMENT_ACTIONS)
                     or not isinstance(result['superseded_by'], str)
                     or (row.action_type == cards.ACTION_OFFICE_MAIL_REPLY and parent_type is not None)):
                 return None
@@ -230,6 +246,8 @@ def shared_card_status(*, user_id: int, session_id: str, action_id: str, enabled
                     or row.action_type in cards.OFFICE_MAIL_ACTIONS and result.get('ok') is not True)):
             status = 'unknown'
         data = {'action_type': row.action_type, 'status': status, 'success': status == cards.ACTION_STATUS_CONFIRMED}
+        if include_resolved_id and data['success']:
+            data['resolved_id'] = action_id
         if status == cards.ACTION_STATUS_PENDING and row.action_type == cards.ACTION_OFFICE_MAIL_SEND:
             # Per-version correction locator for exactly this pending new letter:
             # the urlsafe entropy suffix of its scoped run id. It correlates one

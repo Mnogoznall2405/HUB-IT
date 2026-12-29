@@ -1910,8 +1910,23 @@ class NetworkService:
             ORDER BY i.CH_DATE DESC, o.OWNER_DISPLAY_NAME
         """.format(placeholders=placeholders)
         try:
-            db = get_db(db_id)
-            rows = db.execute_query(query, tuple(normalized_raw))
+            from backend.database.equipment_runtime import runtime_reader
+
+            pg = runtime_reader(db_id)
+            if pg:
+                rows = pg._rows(f"""
+                    SELECT upper(translate(i.mac_address, ':-', '')) AS mac_norm, i.mac_address,
+                           i.empl_no AS owner_no, o.owner_display_name AS fio, i.ch_date AS changed_at
+                    FROM pilot_import.items i JOIN pilot_import.owners o
+                      ON o.db_id=i.db_id AND o.owner_no=i.empl_no
+                    WHERE i.db_id=:db AND i.ci_type=1 {pg._scope()}
+                      AND upper(translate(i.mac_address, ':-', ''))=ANY(CAST(:macs AS text[]))
+                      AND coalesce(o.owner_display_name,'')<>''
+                    ORDER BY i.ch_date DESC NULLS LAST, o.owner_display_name
+                """, macs=normalized_raw)
+            else:
+                db = get_db(db_id)
+                rows = db.execute_query(query, tuple(normalized_raw))
         except Exception:
             return None
         if not rows:
@@ -2014,11 +2029,10 @@ class NetworkService:
                 for mac_candidate in list(final_macs):
                     payload: Optional[dict[str, Any]] = None
                     try:
-                        payload = queries.resolve_pc_context_by_mac_or_hostname(
-                            mac_address=mac_candidate,
-                            hostname=None,
-                            db_id=db_id,
-                        )
+                        from backend.database.equipment_runtime import host_query
+
+                        payload = host_query(db_id, queries.resolve_pc_context_by_mac_or_hostname,
+                                             mac_address=mac_candidate, hostname=None)
                     except Exception:
                         payload = None
                     if not isinstance(payload, dict):

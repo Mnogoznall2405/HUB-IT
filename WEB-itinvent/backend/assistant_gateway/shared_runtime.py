@@ -14,7 +14,8 @@ so a second helper for the same user fails its bind regardless of which host
 process spawned it. The process-local registry below is the channel multiplexing
 table and a bound on helper processes per web worker; the single-process
 deployment affinity requirement is explicit — one web worker must serve all
-assistant websockets of a user for the multiplexing to be correct.
+assistant websockets of a user for the multiplexing to be correct. Mail editing
+also needs the user's MCP requests on that worker. An unbound request fails closed.
 """
 from __future__ import annotations
 
@@ -50,12 +51,14 @@ from backend.models.auth import User
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.services.authorization_service import (
     PERM_CHAT_AI_SANDBOX,
+    PERM_MAIL_ACCESS,
     PERM_CHAT_AI_WEBFETCH,
     PERM_CHAT_AI_WEBSEARCH,
 )
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
 
+from . import background_turn, mail_upload
 from .grants import (
     shared_action_grant,
     shared_actions_enabled,
@@ -241,7 +244,7 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _valid_request_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(_REQUEST_ID_RE.fullmatch(value))
+    return isinstance(value, str) and not value.startswith(mail_upload.PREFIX) and bool(_REQUEST_ID_RE.fullmatch(value))
 
 
 def _valid_version(value: Any) -> bool:
@@ -673,6 +676,8 @@ class _Worker:
         self.stopping = False
         self.failed = False
         self.pump_task: asyncio.Task | None = None
+        self.observers: set[asyncio.Task] = set()
+        self.background_reads: dict[str, str] = {}
 
     def start(self) -> None:
         self.pump_task = asyncio.create_task(self._pump(), name="shared-opencode-pump")
@@ -773,6 +778,10 @@ class _Worker:
                 message = envelope.get("message")
                 if not isinstance(message, dict):
                     continue
+                # Ignore abandoned GUI streams before they can overflow
+                # the observer's queue between transcript reads.
+                if channel in self.background_reads and message.get("requestId") != self.background_reads[channel]:
+                    continue
                 try:
                     queue.put_nowait(message)
                 except asyncio.QueueFull:
@@ -841,6 +850,38 @@ def _revoke_message(instance_id: str) -> dict[str, Any]:
     }
 
 
+async def _release_channel(worker, channel, instance_id, lifecycle_sent):
+    try:
+        if instance_id and not lifecycle_sent:
+            await worker.send(channel, _revoke_message(instance_id))
+    except Exception:
+        pass
+    finally:
+        worker.detach_channel(channel)
+        worker.note_last_detached()
+
+
+async def _finish_disconnected(worker, channel, instance_id, turns, auth):
+    async def send(message):
+        worker.background_reads[channel] = message["requestId"]
+        await worker.send(channel, message)
+
+    async def authorized():
+        fresh = await asyncio.to_thread(_revalidate_session_user, *auth)
+        return fresh is not None and (not worker.shared_actions or shared_actions_enabled(fresh.get("permissions")))
+
+    try:
+        await asyncio.wait_for(background_turn.observe(
+            worker.owner_key[0], turns, instance_id, worker.channels[channel], send, authorized,
+        ), timeout=min(900, max(0, auth[-1] - time.time())))
+    except Exception as exc:
+        logger.warning("shared OpenCode background observation ended: %s", type(exc).__name__)
+    finally:
+        with anyio.CancelScope(shield=True):
+            worker.background_reads.pop(channel, None)
+            await _release_channel(worker, channel, instance_id, False)
+
+
 @router.websocket("/shared/ws")
 async def shared_opencode_ws(websocket: WebSocket) -> None:
     layout = None
@@ -883,6 +924,9 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
     lifecycle_sent = [False]
     tasks: list[asyncio.Task] = []
     bind_timed_out = False
+    transport_lost = False
+    bound = False
+    turns: dict[str, str] = {}
     try:
         await websocket.accept()
         # First message must be the verified opencode.open within the bounded window.
@@ -934,12 +978,28 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
         # late for mutations, so a repeat or an overflow never reaches the pipe.
         seen_request_ids: set[str] = {str(open_message["requestId"])}
 
-        async def client_to_worker() -> None:
-            nonlocal grant_jti, grant_expires_at
+        async def mail_authorized():
+            fresh = await asyncio.to_thread(
+                _revalidate_session_user, token, user_id, session_id, grant_jti, grant_expires_at
+            )
+            rights = (fresh or {}).get("permissions") or ()
+            return PERM_MAIL_ACCESS in rights and shared_actions_enabled(rights)
+
+        uploads = mail_upload.MailUploadChannel(
+            user_id, instance_id, mail_authorized, lambda message: worker.send(channel, message)
+        )
+
+        async def client_to_worker() -> bool | None:
+            nonlocal grant_jti, grant_expires_at, scoped_grant
             assert worker is not None and channel is not None
             await worker.send(channel, open_message)
             while True:
-                text = await websocket.receive_text()
+                try:
+                    text = await websocket.receive_text()
+                except WebSocketDisconnect as exc:
+                    # Only a lost transport. Policy, validation, grant failure,
+                    # explicit close/revoke or cancellation always tear down.
+                    return exc.code in (1001, 1006)
                 wire_bytes = len(text.encode("utf-8"))
                 if wire_bytes > MAX_PROMPT_LINE_BYTES:
                     raise WebSocketDisconnect()
@@ -1006,16 +1066,31 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
                         )
                         if not fresh:
                             raise WebSocketDisconnect()
+                if followup.get("method") == "POST" and "/prompt" in followup["path"]:
+                    # Register before the cancellable pipe write. A missing
+                    # host row is only read back, never posted a second time.
+                    turn = await asyncio.to_thread(background_turn.forwarded_turn, followup)
+                    if turn:
+                        turns.pop(turn[0], None)
+                        if len(turns) >= 8:
+                            del turns[next(iter(turns))]
+                        turns[turn[0]] = turn[1]
+                        if worker.shared_actions and os.getenv("HUB_SHARED_OPENCODE_BACKGROUND") == "1":
+                            from .server_work import admit
+                            await asyncio.to_thread(admit, user_id, *turn, scoped_grant)
                 await worker.send(channel, followup)
                 if rotation_claims is not None:
+                    scoped_grant = followup["grant"]
                     grant_jti = rotation_claims.jti
                     grant_expires_at = float(rotation_claims.expires_at)
+                    if uploads.key:
+                        uploads.bind(grant_jti)
                 if followup["type"] in ("opencode.close", "opencode.revoke"):
                     lifecycle_sent[0] = True
                     return
 
-        async def worker_to_client() -> None:
-            nonlocal bind_timed_out
+        async def worker_to_client() -> bool | None:
+            nonlocal bind_timed_out, bound
             assert queue is not None
             deadline = asyncio.get_running_loop().time() + BIND_TIMEOUT_SEC
             while True:
@@ -1035,9 +1110,18 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
                 if item is _SENTINEL:
                     return
                 if item.get("requestId") == open_message["requestId"] and item.get("type") in ("opencode.openResult", "opencode.error"):
+                    bound = (deadline is not None and item.get("type") == "opencode.openResult"
+                             and item.get("status") == "bound")
+                    if bound and worker.shared_actions:
+                        uploads.bind(grant_jti)
                     deadline = None
+                if uploads.consume(item):
+                    continue
                 payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-                await asyncio.wait_for(websocket.send_text(payload), SEND_TIMEOUT_SEC)
+                try:
+                    await asyncio.wait_for(websocket.send_text(payload), SEND_TIMEOUT_SEC)
+                except WebSocketDisconnect as exc:
+                    return exc.code in (1001, 1006)
 
         async def revalidate_loop() -> None:
             while True:
@@ -1053,7 +1137,12 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
             asyncio.create_task(worker_to_client()),
             asyncio.create_task(revalidate_loop()),
         ]
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            transport_lost = all(not task.cancelled() and task.exception() is None
+                                 and task.result() is True for task in done)
+        finally:
+            uploads.close()
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -1068,15 +1157,22 @@ async def shared_opencode_ws(websocket: WebSocket) -> None:
             if worker is not None and channel is not None and bind_timed_out and set(worker.channels) == {channel}:
                 worker._ensure_shutdown(grace_sec=1)
             if worker is not None and channel is not None:
-                # Best-effort revoke even on an abrupt disconnect: the helper ends this
-                # channel's lease and the broker elects any waiting peer itself.
-                if instance_id and not lifecycle_sent[0]:
-                    try:
-                        await worker.send(channel, _revoke_message(instance_id))
-                    except Exception:
-                        pass
-                worker.detach_channel(channel)
-                worker.note_last_detached()
+                if (transport_lost and bound and turns and not lifecycle_sent[0]
+                        and channel in worker.channels and channel not in worker.overflowed):
+                    # Retain this original channel only while observing its own
+                    # pending turn. No token, grant or prompt is replayed.
+                    auth = (token, user_id, session_id, grant_jti, grant_expires_at)
+                    worker.background_reads[channel] = ""
+                    while not queue.empty():
+                        queue.get_nowait()
+                    task = asyncio.create_task(
+                        _finish_disconnected(worker, channel, instance_id, turns, auth),
+                        name="shared-opencode-background",
+                    )
+                    worker.observers.add(task)
+                    task.add_done_callback(worker.observers.discard)
+                else:
+                    await _release_channel(worker, channel, instance_id, lifecycle_sent[0])
             if bind_timed_out:
                 await _reject(websocket, 1011, reason="bind-timeout")
             else:

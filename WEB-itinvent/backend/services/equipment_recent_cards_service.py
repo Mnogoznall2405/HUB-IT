@@ -111,7 +111,12 @@ class EquipmentRecentCardsService:
     FILE_NAME = "web_equipment_recent_cards.json"
     MAX_PER_SCOPE = 50
 
-    def __init__(self, file_path: Optional[Path] = None, database_url: Optional[str] = None):
+    def __init__(self, file_path: Optional[Path] = None, database_url: Optional[str] = None, *,
+                 session_factory=None):
+        self._session_factory = session_factory
+        if session_factory is not None:
+            self._use_app_database = True
+            return
         if file_path is None:
             project_root = Path(__file__).resolve().parents[3]
             file_path = project_root / "data" / self.FILE_NAME
@@ -124,6 +129,11 @@ class EquipmentRecentCardsService:
             initialize_app_schema(self._database_url)
         else:
             self._ensure_file()
+
+    def _session(self):
+        if self._session_factory is not None:
+            return self._session_factory()
+        return app_session(self._database_url)
 
     def _ensure_file(self) -> None:
         if self._use_app_database:
@@ -254,7 +264,7 @@ class EquipmentRecentCardsService:
         now = _utc_now()
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 row = session.execute(
                     select(AppEquipmentRecentCard).where(
                         AppEquipmentRecentCard.user_id == normalized_user_id,
@@ -323,7 +333,7 @@ class EquipmentRecentCardsService:
             return []
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 rows = session.scalars(
                     select(AppEquipmentRecentCard)
                     .where(
@@ -355,7 +365,7 @@ class EquipmentRecentCardsService:
             return {"removed": 0}
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 result = session.execute(
                     delete(AppEquipmentRecentCard).where(
                         AppEquipmentRecentCard.user_id == normalized_user_id,
@@ -385,7 +395,7 @@ class EquipmentRecentCardsService:
             return {"removed": 0}
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 result = session.execute(
                     delete(AppEquipmentRecentCard).where(
                         AppEquipmentRecentCard.db_id == normalized_db_id,
@@ -413,7 +423,7 @@ class EquipmentRecentCardsService:
             return {"removed": 0}
 
         if self._use_app_database:
-            with app_session(self._database_url) as session:
+            with self._session() as session:
                 result = session.execute(
                     delete(AppEquipmentRecentCard).where(
                         AppEquipmentRecentCard.user_id == normalized_user_id,

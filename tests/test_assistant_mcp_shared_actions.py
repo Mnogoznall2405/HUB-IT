@@ -480,9 +480,29 @@ def test_v4_http_tools_list_includes_memory_mail_task_chat(mail_intent_runtime, 
     assert "hub_memory_save" in names
     assert "hub_memory_forget" in names
     assert "hub_memory_list" in names
+    # OpenCode discovers secondary reads in Code Mode, never confirmation tools.
+    deferred = {t["name"] for t in tools if t.get("_meta", {}).get("hub/discoverRead") == 1}
+    assert "hub_memory_list" in deferred
+    assert {"hub_office_tasks_projects", "hub_chat_unread_summary", "hub_chat_messages_search"} <= set(names) - deferred
+    assert "hub_me_files_search" not in names  # no my_files.read
+    for tool in tools:
+        assert not {"attach_edited", "attach_previous"}.intersection(tool["inputSchema"]["properties"])
+    assert all(t["annotations"]["readOnlyHint"] and not t["name"].endswith("_draft")
+               for t in tools if t["name"] in deferred)
     assert "hub_chat_action_message_send_draft" in names
     assert "hub_office_action_mail_send_draft" in names
+    task_schema = next(t["inputSchema"] for t in tools if t["name"] == "hub_office_action_task_create_draft")
+    send_entry = next(t for t in tools if t["name"] == "hub_office_action_mail_send_draft")
+    assert "file_ref" not in send_entry["description"] and "requires_attachment" not in send_entry["description"]
+    send_schema = send_entry["inputSchema"]
+    assert "mail_attachment" in send_schema["properties"]
+    assert not {"file_ref", "requires_attachment", "required_attachment_count"}.intersection(send_schema["properties"])
+    assert "mail_attachment" in task_schema["properties"]
+    assert "file_ref" not in task_schema["properties"]  # This grant cannot open My Files.
     assert "hub_office_action_task_create_draft" in names
+    rejected = _mi_call(client, runtime, {**_task_args(), "attach_previous": True},
+                        meta=_mi_meta(), tool="hub_office_action_task_create_draft").json()
+    assert rejected["error"]["code"] == -32602
     assert "hub_assistant_card_status" in names
     entry = [tool for tool in tools if tool["name"] == "hub_assistant_card_status"][0]
     assert entry["annotations"]["readOnlyHint"] is True
@@ -651,7 +671,7 @@ THREAD_CONTENT = b"total=120"
 
 
 def _thread_mail_mock():
-    mail = _Mock(spec_set=["get_message", "forward_attachments", "send_message", "search_contacts"])
+    mail = _Mock(spec_set=["get_message", "forward_attachments", "send_message", "search_contacts", "read_assistant_attachment"])
     mail.get_message.return_value = {
         "id": THREAD_LOOKUP["message_id"], "mailbox_id": THREAD_LOOKUP["mailbox_id"],
         "sender": "author@example.com", "subject": "Акт №12", "body_text": THREAD_ORIGINAL,
@@ -1482,6 +1502,12 @@ def test_v4_thread_tools_dark_without_permission_or_operator_switch(mail_intent_
     names = [tool["name"] for tool in reply.json()["result"]["tools"]]
     assert "hub_office_action_mail_reply_draft" not in names
     assert "hub_office_action_mail_forward_draft" not in names
+    detail = next(t for t in reply.json()["result"]["tools"] if t["name"] == "hub_office_mail_get_message")
+    assert "attachment_id" not in detail["inputSchema"]["properties"]
+    denied = _mi_call(client, runtime, {"message_id": "incoming-1", "mailbox_id": "work",
+                      "attachment_id": "att-1", "source_ref": data["source_ref"]},
+                      meta=meta, tool="hub_office_mail_get_message").json()
+    assert denied.get("error") or denied["result"]["isError"]
     # The revoked call itself errors out and never materializes a pending row.
     reply = _mi_call(client, runtime, args, meta=meta, tool="hub_office_action_mail_reply_draft")
     body = reply.json()
@@ -1714,6 +1740,17 @@ def test_v4_document_read_txt_roundtrip_all_offsets(mail_intent_runtime, monkeyp
     text = "".join(f"{index:04d} " + line for index in range(125))
     assert len(text) > 9000
     file_id = _stage_saved_file(runtime.saved.files, "otchet.txt", text.encode("utf-8"))
+
+    listing = client.post(
+        MI_MCP_URL,
+        json={"jsonrpc": "2.0", "id": "files", "method": "tools/list", "params": {}},
+        headers=[("Authorization", f"Bearer {runtime.token}")],
+    )
+    assert listing.status_code == 200, listing.text
+    entries = {item["name"]: item for item in listing.json()["result"]["tools"]}
+    for name in ("hub_me_files_search", "hub_me_files_read", "hub_me_equipment"):
+        assert entries[name]["annotations"]["readOnlyHint"] is True
+        assert "hub/discoverRead" not in entries[name].get("_meta", {})
 
     found = _doc_data(_mi_call(client, runtime, {"query": "otchet"}, meta=_mi_meta(), tool="hub_me_files_search"))
     ids = [item["file_id"] for item in found["items"]]
@@ -2063,6 +2100,11 @@ def test_v4_mail_send_report_files_draft_no_auto_submit(mail_intent_runtime, mon
     runtime.token = shared_action_grant(_mi_claims(runtime))
     from cryptography.fernet import Fernet
 
+    from functools import lru_cache
+    from backend.services import secret_crypto_service
+
+    # Each test creates a fresh synthetic mail key, unlike a long-lived server.
+    monkeypatch.setattr(secret_crypto_service, "_build_fernet", lru_cache(maxsize=8)(secret_crypto_service._build_fernet.__wrapped__))
     monkeypatch.setenv("MAIL_CREDENTIALS_KEY", Fernet.generate_key().decode("ascii"))
     monkeypatch.setattr("backend.ai_chat.report_bundle.auth_runtime_store_service", runtime.store)
     monkeypatch.setattr("backend.assistant_gateway.mcp.resolve_effective_database_id", lambda **kw: "fleet")
@@ -2099,3 +2141,498 @@ def test_v4_mail_send_report_files_draft_no_auto_submit(mail_intent_runtime, mon
         assert pin["key"] not in row.preview_json
     # No auto-submit and no send of any kind happened for the draft creation.
     assert not runtime.saved.sends
+
+
+@pytest.mark.parametrize("target", ["mail", "helpdesk", "changed", "project"])
+def test_opened_message_original_is_checked_again_without_reading_pages(mail_intent_runtime, monkeypatch, target):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "" if target == "project" else "dispatch@example.test")
+    monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "proj-1")
+    monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "99")
+    monkeypatch.delenv("AI_HELPDESK_CONTROLLER_USER_ID", raising=False)
+    created = []
+    def task(**args):
+        created.append(args)
+        return {"id": "test-task"}
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.list_task_projects",
+                        lambda **kw: [{"id": "proj-1", "name": "ИТ"}])
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task", task)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    content = b"%PDF-1.4\nscan\n%%EOF"
+    mail.get_message.return_value["attachments"][0].update(
+        name="scan.pdf", content_type="application/pdf", size=len(content),
+        download_token="private", inline_data_url="private")
+    mail.read_assistant_attachment.return_value = (_sha256(content).hexdigest(), content)
+    with _mi_client() as client:
+        source, meta = _thread_read(client, runtime)
+        assert not {"download_token", "inline_data_url"}.intersection(source["attachments"][0])
+        part = dict(mailbox_id=source["mailbox_id"], message_id=source["id"],
+                    attachment_id=source["attachments"][0]["id"], source_ref=source["source_ref"])
+        args = {"to": ["first@example.org"], "subject": EDIT_SUBJECT, "body": EDIT_BODY_ONE}
+        wrong = _v4_send(client, runtime, {**args, "mail_attachment": {**part, "source_ref": "0"*32}})
+        assert wrong.json().get("error") or wrong.json()["result"]["isError"]
+        mail.read_assistant_attachment.assert_not_called()
+        if target in ("helpdesk", "project"):
+            reply = _mi_call(client, runtime, {"title": "Проверка скана",
+                "description": "Скан не виден в журнале регистрации.", "include_computer_info": False,
+                "mail_attachment": part}, meta=meta, tool="hub_helpdesk_request_draft")
+        else:
+            reply = _v4_send(client, runtime, {**args, "mail_attachment": part}, meta=meta)
+        aid = _card_of(reply)["pending_action_id"]
+        assert part["source_ref"] not in reply.text
+    assert not mail.send_message.called
+    with _attach_client(_portal_user(perms=MEMORY_PERMS)) as portal:
+        url = f"/api/v1/chat/ai/actions/{aid}"
+        assert portal.get(url+"/mail-attachments/0").content == content
+        if target == "changed":
+            changed = content.replace(b"scan", b"else")
+            mail.read_assistant_attachment.return_value = (_sha256(changed).hexdigest(), changed)
+            assert portal.get(url+"/mail-attachments/0").status_code == 409
+        portal.post(url+"/confirm")
+        if target == "changed":
+            assert not mail.send_message.called
+        elif target == "project":
+            assert not mail.send_message.called
+            assert len(created) == 1 and created[0]["initial_attachments"] == [("scan.pdf", content)]
+        else:
+            assert mail.send_message.call_count == 1
+            assert mail.send_message.call_args.kwargs["attachments"] == [("scan.pdf", content)]
+
+
+def test_helpdesk_original_from_my_files_is_available_without_reupload(mail_intent_runtime, monkeypatch):
+    runtime = _v4_doc_runtime(mail_intent_runtime, monkeypatch)
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "dispatch@example.test")
+    content = b"%PDF-1.4\nexample-scan\n%%EOF"
+    file_id = _stage_saved_file(runtime.saved.files, "report.pdf", content)
+    with _mi_client() as client:
+        ref = _doc_data(_doc_read(client, runtime, {"file_id": file_id, "metadata_only": True}))["file_ref"]
+        args = {"title": "Проверка скана", "description": "Скан не виден в журнале регистрации.",
+                "include_computer_info": False, "file_ref": ref}
+        response = _mi_call(client, runtime, args, meta=_mi_meta(), tool="hub_helpdesk_request_draft")
+        aid = _card_of(response)["pending_action_id"]
+        assert ref not in response.text
+    with _attach_client(_portal_user(perms=MEMORY_PERMS + ["my_files.read"])) as portal:
+        url = f"/api/v1/chat/ai/actions/{aid}"
+        assert portal.get(url + "/mail-attachments/0").content == content
+        assert not runtime.saved.sends
+        assert portal.post(url + "/confirm").status_code == 200
+        assert len(runtime.saved.sends) == 1
+        assert runtime.saved.sends[0]["attachments"] == [("report.pdf", content)]
+
+
+def test_v4_selected_mail_attachment_pages_and_delivers_same_original(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    text = "Код;Потребность\n" + "".join(f"{i:05d};17\n" for i in range(600))
+    content = text.encode("utf-8")
+    mail.get_message.return_value["attachments"][0].update(name="request.csv", size=len(content), content_type="text/csv")
+    mail.read_assistant_attachment.return_value = (_sha256(content).hexdigest(), content)
+    with _mi_client() as client:
+        source, meta = _thread_read(client, runtime)
+        mail.read_assistant_attachment.assert_not_called()
+        part = dict(mailbox_id=source["mailbox_id"], message_id=source["id"],
+                    attachment_id=source["attachments"][0]["id"], source_ref=source["source_ref"])
+
+        def page(values, tab=meta):
+            return _mi_call(client, runtime, values, meta=tab, tool="hub_office_mail_get_message")
+
+        for args, tab in ((part, _mi_meta(TAB_B)), ({**part, "source_ref": "0"*32}, meta),
+                          ({**part, "attachment_id": "other"}, meta), ({**part, "attachment_offset": 1}, meta),
+                          ({**part, "body_offset": 1}, meta)):
+            result = page(args, tab).json()
+            assert result.get("error") or result["result"]["isError"]
+        mail.read_assistant_attachment.assert_not_called()
+        first = _payload(page(part).json()["result"])["data"]
+        assert first["file_name"] == "request.csv" and "body_text" not in first
+        assert first["next_attachment_offset"] == len(first["text"]) < len(text)
+        more = dict(part, attachment_offset=first["next_attachment_offset"],
+                    attachment_revision=first["attachment_revision"])
+        tail = _payload(page(more).json()["result"])["data"]
+        assert first["text"] + tail["text"] == text
+        assert tail["next_attachment_offset"] is None
+        changed = content.replace(b"17", b"19")
+        mail.read_assistant_attachment.return_value = (_sha256(changed).hexdigest(), changed)
+        pinned = dict(part, attachment_revision=first["attachment_revision"])
+        stale = _v4_send(client, runtime, {"to": ["first@example.org"], "subject": "Проверка",
+                         "body": "Оригинал заявки.", "mail_attachment": pinned}, meta=meta).json()
+        assert stale.get("error") or stale["result"]["isError"]
+        denied = page(more).json()
+        assert denied.get("error") or denied["result"]["isError"]
+        mail.read_assistant_attachment.return_value = (_sha256(content).hexdigest(), content)
+        reply = _v4_send(client, runtime, {"to": ["first@example.org"], "subject": "Проверка",
+                         "body": "Оригинал заявки.", "mail_attachment": pinned}, meta=meta)
+        aid = _card_of(reply)["pending_action_id"]
+    assert not mail.send_message.called
+    with _attach_client(_portal_user(perms=MEMORY_PERMS)) as portal:
+        url = f"/api/v1/chat/ai/actions/{aid}"
+        assert portal.get(url + "/mail-attachments/0").content == content
+        for _ in range(2):
+            assert portal.post(url + "/confirm").status_code == 200
+    assert mail.send_message.call_count == 1
+    assert mail.send_message.call_args.kwargs["attachments"] == [("request.csv", content)]
+
+
+@pytest.mark.parametrize("kind", ["inline", "corrupt", "xlsx", "understated"])
+def test_v4_mail_attachment_only_selected_readable_files(mail_intent_runtime, monkeypatch, kind):
+    import io
+    import openpyxl
+
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    buffer = io.BytesIO()
+    book = openpyxl.Workbook()
+    book.active.append(["Код", "Склад", "Потребность"])
+    book.active.append(["00174", "Север", 17])
+    book.active.append(["00175", "Восток", "=9+8"])
+    book.save(buffer)
+    content = b"broken zip" if kind == "corrupt" else buffer.getvalue()
+    if kind == "understated":
+        from zipfile import ZipFile
+
+        altered = io.BytesIO()
+        with ZipFile(buffer) as original, ZipFile(altered, "w") as archive:
+            for name in original.namelist():
+                data = original.read(name)
+                if name == "xl/worksheets/sheet1.xml":
+                    assert b'dimension ref="A1:C3"' in data
+                    data = data.replace(b'dimension ref="A1:C3"', b'dimension ref="A1:A1"')
+                archive.writestr(name, data)
+        content = altered.getvalue()
+    mail.get_message.return_value["attachments"][0].update(name="order.xlsx", size=len(content), is_inline=kind == "inline")
+    mail.read_assistant_attachment.return_value = (_sha256(content).hexdigest(), content)
+    with _mi_client() as client:
+        source, meta = _thread_read(client, runtime)
+        result = _mi_call(client, runtime, {"mailbox_id": source["mailbox_id"], "message_id": source["id"], "attachment_id": "att-1",
+                          "source_ref": source["source_ref"]}, meta=meta, tool="hub_office_mail_get_message").json()
+        if kind in ("xlsx", "understated"):
+            text = _payload(result["result"])["data"]["text"]
+            assert "00174 | Север | 17" in text
+            assert "00175 | Восток | [формула" in text and "=9+8" not in text
+        else:
+            assert result.get("error") or result["result"]["isError"]
+        if kind == "inline":
+            mail.read_assistant_attachment.assert_not_called()
+    mail.send_message.assert_not_called()
+
+
+def test_v4_exact_mail_search_selects_original_without_exposing_download(mail_intent_runtime, monkeypatch):
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    msg = mail.get_message.return_value
+    msg["received_at"] = "2026-12-23T09:00:00+00:00"
+    msg["attachments"][0].update(download_token="test-only-download-sentinel", inline_data_url="private")
+    hit = dict(msg, body_preview=msg["body_text"])
+    service = _Mock()
+    service.get_message = mail.get_message
+    service.list_messages.return_value = dict(items=[hit], total=1, has_more=False, offset=0, next_offset=None,
+                                              search_limited=False, skipped_folders=0, truncated=False)
+    monkeypatch.setattr("backend.ai_chat.tools.office.mail_service", service)
+    mail.read_assistant_attachment.return_value = (_sha256(THREAD_CONTENT).hexdigest(), THREAD_CONTENT)
+    with _mi_client() as client:
+        filters = {"from_filter": msg["sender"], "subject_filter": msg["subject"], "open_exact": True}
+        result = _mi_call(client, runtime, filters, meta=_mi_meta(), tool="hub_office_mail_search")
+        assert "test-only-download-sentinel" not in result.text
+        opened = _payload(result.json()["result"])["data"]["opened"]
+        assert opened["attachments"][0]["name"] == "act.txt"
+        mail.read_assistant_attachment.assert_not_called()
+        args = dict(mailbox_id=opened["mailbox_id"], message_id=opened["id"], source_ref=opened["source_ref"])
+        again = _mi_call(client, runtime, args, meta=_mi_meta(), tool="hub_office_mail_get_message")
+        assert _payload(again.json()["result"])["data"]["source_ref"] == opened["source_ref"]
+        args["attachment_id"] = opened["attachments"][0]["id"]
+        page = _mi_call(client, runtime, args, meta=_mi_meta(), tool="hub_office_mail_get_message")
+        assert _payload(page.json()["result"])["data"]["text"] == THREAD_CONTENT.decode()
+        service.list_messages.return_value["search_limited"] = True
+        limited = _mi_call(client, runtime, filters, meta=_mi_meta(), tool="hub_office_mail_search")
+        assert "opened" not in _payload(limited.json()["result"])["data"]
+
+
+def test_v4_stage_mail_copy_only_verified_office_bytes(mail_intent_runtime, monkeypatch):
+    import io
+    import openpyxl
+
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    staged = _Mock(return_value="input/" + "a" * 32 + ".xlsx")
+    monkeypatch.setattr("backend.assistant_gateway.mail_upload.stage_mail_copy", staged)
+    buf = io.BytesIO()
+    book = openpyxl.Workbook()
+    book.active.append(["00174", 17])
+    book.save(buf)
+    blob = buf.getvalue()
+    mail.get_message.return_value["attachments"][0].update(name="request.xlsx", size=len(blob))
+    mail.read_assistant_attachment.return_value = (_sha256(blob).hexdigest(), blob)
+    with _mi_client() as client:
+        src, meta = _thread_read(client, runtime)
+        args = dict(mailbox_id=src["mailbox_id"], message_id=src["id"], source_ref=src["source_ref"],
+                    attachment_id="att-1", stage_for_edit=True)
+
+        def invoke(tab=meta, **changes):
+            return _mi_call(client, runtime, {**args, **changes}, meta=tab, tool="hub_office_mail_get_message").json()
+
+        for result in (invoke(_mi_meta(TAB_B)), invoke(attachment_offset=7), invoke(attachment_revision="0"*64),
+                       invoke(attachment_id="bad"), invoke(source_ref="a"*32)):
+            assert result.get("error") or result["result"]["isError"]
+        staged.assert_not_called()
+        data = _payload(invoke()["result"])["data"]
+        assert data["path"] == staged.return_value and data["attachment_revision"] == _sha256(blob).hexdigest()
+        assert staged.call_args.args[1:] == ("xlsx", blob)
+        assert "00174" in data["text"] and "base64" not in str(data).lower()
+        staged.side_effect = TimeoutError()
+        result = invoke()
+        assert result.get("error") or result["result"]["isError"]
+        mail.send_message.assert_not_called()
+
+
+def test_v4_exact_edit_needs_complete_unique_mail_and_filename(mail_intent_runtime, monkeypatch):
+    from io import BytesIO
+    from docx import Document
+
+    runtime = _v4_http_runtime(mail_intent_runtime, monkeypatch)
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setattr("backend.ai_chat.draft_documents.mail_service", mail)
+    msg = mail.get_message.return_value
+    msg["received_at"] = "2026-12-23T09:00:00+00:00"
+    buf = BytesIO()
+    doc = Document()
+    doc.add_paragraph("Заявка 471")
+    doc.save(buf)
+    blob = buf.getvalue()
+    item = msg["attachments"][0]
+    item.update(name="order.docx", size=len(blob))
+    mail.read_assistant_attachment.return_value = (_sha256(blob).hexdigest(), blob)
+    service = _Mock()
+    service.get_message = mail.get_message
+    payload = dict(items=[dict(msg, body_preview=msg["body_text"])], total=1, has_more=False, offset=0,
+                   next_offset=None, search_limited=False, skipped_folders=0, truncated=False)
+    service.list_messages.return_value = payload
+    monkeypatch.setattr("backend.ai_chat.tools.office.mail_service", service)
+    stage = _Mock(return_value="input/" + "a"*32 + ".docx")
+    monkeypatch.setattr("backend.assistant_gateway.mail_upload.stage_mail_copy", stage)
+    with _mi_client() as client:
+        def search(name="order.docx"):
+            args = dict(from_filter=msg["sender"], subject_filter=msg["subject"], open_exact=True, edit_attachment_name=name)
+            result = _mi_call(client, runtime, args, meta=_mi_meta(), tool="hub_office_mail_search")
+            return _payload(result.json()["result"])["data"]
+
+        payload["search_limited"] = True
+        assert "edit_copy" not in search()
+        payload["search_limited"] = False
+        msg["attachments"].append(dict(item, id="att-2"))
+        ambiguous = search()
+        assert "edit_copy" not in ambiguous and "opened" not in ambiguous
+        assert ambiguous["edit_choice_required"]["count"] == 2
+        assert "att-2" not in str(ambiguous) and "source_ref" not in ambiguous
+        msg["attachments"].pop()
+        assert "edit_copy" not in search("other.docx")
+        mail.read_assistant_attachment.assert_not_called()
+        stage.assert_not_called()
+        copy = search()["edit_copy"]
+        assert copy["path"] == stage.return_value and "471" in copy["text"]
+        assert stage.call_args.args[1:] == ("docx", blob)
+        assert mail.read_assistant_attachment.call_count == 1
+        mail.send_message.assert_not_called()
+
+
+@pytest.mark.parametrize("target", ["mail_send", "mail_reply", "task_create", "helpdesk", "helpdesk_mail"])
+def test_v4_attach_previous_waits_for_one_session_document(mail_intent_runtime, task_directory, monkeypatch, target):
+    runtime = _df_runtime(mail_intent_runtime, monkeypatch, ["my_files.read"])
+    mail = _pin_thread_mail(monkeypatch)
+    monkeypatch.setenv("AI_HELPDESK_EMAIL", "dispatch@example.test" if target == "helpdesk_mail" else "")
+    monkeypatch.setenv("AI_HELPDESK_PROJECT_ID", "proj-1")
+    monkeypatch.setenv("AI_HELPDESK_ASSIGNEE_USER_ID", "99")
+    monkeypatch.delenv("AI_HELPDESK_CONTROLLER_USER_ID", raising=False)
+    create_task = _Mock(side_effect=AssertionError("A draft must never submit a task"))
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task", create_task)
+    with _mi_client() as client:
+        meta = _mi_meta()
+        tool = f"hub_office_action_{target}_draft"
+        if target.startswith("helpdesk"):
+            tool = "hub_helpdesk_request_draft"
+            args = dict(title="Проверка скана", description="Скан не виден в журнале регистрации.",
+                        include_computer_info=False)
+        elif target == "mail_reply":
+            source, meta = _thread_read(client, runtime)
+            args = dict(mailbox_id=source["mailbox_id"], message_id=source["id"],
+                        source_ref=source["source_ref"], body="Проверьте документ.")
+        elif target == "task_create":
+            args = _task_args()
+        else:
+            args = _mail_args()
+        args["attach_previous"] = True
+        listing = client.post(MI_MCP_URL, headers=[("Authorization", f"Bearer {runtime.token}")],
+                              json={"jsonrpc": "2.0", "id": "previous", "method": "tools/list", "params": {}})
+        shown = {t["name"] for t in listing.json()["result"]["tools"]
+                 if "attach_previous" in t["inputSchema"]["properties"]}
+        assert shown == {"hub_office_action_mail_send_draft", "hub_office_action_mail_reply_draft",
+                         "hub_office_action_task_create_draft", "hub_helpdesk_request_draft"}
+        if target == "mail_send":
+            for extra in ({"attach_edited": True}, {"requires_attachment": False}, {"required_attachment_count": 2},
+                          {"required_attachment_count": True}, {"attach_previous": 1}, {"attach_previous": "true"},
+                          {"file_ref": "x." + "a" * 64}, {"mail_attachment": {}}, {"report_files": ["cleaning.xlsx"]},
+                          {"edit_ref": "a" * 32}, {"attachment_version": "latest"}, {"attachment_name": "order.xlsx"}):
+                assert _mi_call(client, runtime, {**args, **extra}, meta=meta, tool=tool).json().get("error"), extra
+            unbound = _mi_call(client, runtime, args, tool=tool).json()
+            assert unbound["error"]["code"] == -32602
+            with app_session(runtime.saved.act.url) as db:
+                assert db.execute(select(AppAiPendingAction)).scalars().first() is None
+            args["continue_after_confirmation"] = True
+        card = _card_of(_mi_call(client, runtime, args, meta=meta, tool=tool))
+        with app_session(runtime.saved.act.url) as db:
+            row = db.get(AppAiPendingAction, card["pending_action_id"])
+            payload = json.loads(row.payload_json)
+            assert row.status == "pending" and payload["requires_attachment"] is True
+            assert payload["required_attachment_count"] == 1
+            assert not {"attach_previous", "continue_after_confirmation", "saved_document"}.intersection(payload)
+            if target == "helpdesk_mail":
+                assert row.action_type == "office.mail.send"
+    mail.send_message.assert_not_called()
+    create_task.assert_not_called()
+
+
+def test_v4_edited_copy_hints_require_current_session_and_confirmation(mail_intent_runtime, monkeypatch):
+    runtime = _df_runtime(mail_intent_runtime, monkeypatch, ["my_files.read"])
+    with _mi_client() as client:
+        args = dict(to=["ivanov@corp.local"], subject="Книга", body="Проверьте", attach_edited=True)
+        tool = "hub_office_action_mail_send_draft"
+        def send(values):
+            return _mi_call(client, runtime, values, meta=_mi_meta(), tool=tool).json()
+
+        for extra in ({"required_attachment_count": 2}, {"requires_attachment": False},
+                      {"file_ref": "x." + "a" * 64}, {"attach_edited": 1}, {"continue_after_confirmation": "yes"}):
+            assert send({**args, **extra}).get("error")
+        created = send({**args, "continue_after_confirmation": True})
+        assert "result" in created, created.get("error")
+        card = _payload(created["result"])["data"]["action_card"]
+        aid = card["pending_action_id"]
+        with app_session(runtime.saved.act.url) as db:
+            row = db.get(AppAiPendingAction, aid)
+            payload = json.loads(row.payload_json)
+            assert row.status == "pending" and payload["requires_attachment"] is True
+            assert payload["required_attachment_count"] == 1 and "saved_document" not in payload
+            assert not {"attach_edited", "continue_after_confirmation"}.intersection(payload)
+        with _attach_client(_portal_user(perms=MEMORY_PERMS)) as portal:
+            assert portal.post("/api/v1/chat/ai/actions/" + aid + "/confirm", json={}).status_code in (400, 409)
+            content = b"verified-edited-bytes"
+            fid = _stage_saved_file(runtime.saved.files, "order.xlsx", content)
+            attached = portal.post(f"/api/v1/chat/ai/actions/desktop/{aid}/attach-document",
+                                   json=_attach_body(fid, _sha256(content).hexdigest()))
+            assert attached.status_code == 200
+            completed = portal.post("/api/v1/chat/ai/actions/" + attached.json()["id"] + "/confirm", json={})
+            assert completed.status_code == 200
+            assert completed.json()["attachment_parent_id"] == aid
+
+
+@pytest.mark.parametrize("mode", ["confirmed", "async", "independent", "different", "revoked", "unknown", "many", "hidden",
+                                  "late", "late_missing", "late_other", "late_unrelated", "malformed", "many_late"])
+def test_restart_only_offers_verified_dependent_step(act_runtime, v4_gate, task_directory, monkeypatch, mode):
+    import asyncio
+    from backend.assistant_gateway import history
+    import backend.assistant_gateway.router as gateway
+
+    user = _v4_user(extra_permissions=["chat.write"])
+    create = _Mock(return_value={"id": "task-42"})
+    monkeypatch.setattr("backend.ai_chat.action_cards.hub_service.create_task", create)
+    monkeypatch.setattr(gateway.session_service, "is_session_active_for_user", lambda *a, **k: True)
+    history.store_turn(99, history.HistoryWrite(
+        session_id=TAB_A, input_id="msg_original", text="Задача, после неё письмо", expected_position=0))
+    params = {"name": assistant_mcp.mcp_tool_name(TASK_DRAFT),
+              "arguments": {**_task_args(), "continue_after_confirmation": mode != "independent"},
+              "_meta": {**_meta(), "hub/admittedInputID": "msg_other" if mode == "different" else "msg_original"}}
+    if mode.startswith("late"):
+        params["_meta"] = _meta()
+    if mode == "malformed":
+        params["_meta"]["hub/admittedInputID"] = None
+    args = dict(claims=_claims(99), user=user, user_payload=_v4_payload(user), params=params)
+    response = (asyncio.run(assistant_mcp._handle_tools_call_async(**args)) if mode == "async"
+                else assistant_mcp._handle_tools_call(**args))
+    card = _payload(response)["data"]["action_card"]
+    action_id = card["pending_action_id"]
+    if mode in ("many", "many_late"):
+        params["arguments"] = {**params["arguments"], "title": "Другая задача"}
+        if mode == "many_late":
+            params["_meta"] = _meta()
+            params["arguments"].pop("continue_after_confirmation")
+        another = _payload(assistant_mcp._handle_tools_call(**args))["data"]["action_card"]
+        assert another["pending_action_id"] != action_id
+    history.store_turn(99, history.HistoryWrite(
+        session_id=TAB_A, input_id="msg_original", reply_id="msg_reply", text="Подтвердите",
+        work={"cards": ["00000000-0000-0000-0000-000000000000" if mode == "late_other" else action_id],
+              "steps": ["docs_create_xlsx", "hub_hub_office_action_task_create_draft"]
+              if mode != "late_unrelated" else ["docs_create_xlsx"]} if mode != "late_missing" else None))
+    login = "login-b"
+    app = _desktop_app(user, login)
+    app.include_router(gateway.router, prefix="/assistant")
+    app.dependency_overrides[gateway._assistant_permission] = lambda: user
+    with TestClient(app) as client:
+        def read():
+            response = client.get("/assistant/history", params={"session_id": TAB_A}, headers={
+                "X-Hub-Binding-Id": assistant_binding_id(99, assistant_session_generation(login))})
+            assert response.status_code == 200 and "_resume_card_id" not in response.text
+            return response.json()["turns"][-1]
+        assert "resume" not in read()
+        assert client.post(f"/api/v1/chat/ai/actions/{action_id}/confirm").json()["status"] == "confirmed"
+        if mode == "revoked":
+            monkeypatch.setenv("HUB_SHARED_OPENCODE_ACTIONS", "0")
+        if mode == "unknown":
+            with app_session(act_runtime.url) as db:
+                db.get(AppAiPendingAction, action_id).result_json = '{"success":true,"outcome":"unknown"}'
+        if mode == "hidden":
+            with chat_session() as db:
+                db.get(ChatMessage, card["surface_message_id"]).is_deleted = True
+        latest = read()
+        if mode in ("confirmed", "async", "late"):
+            assert latest["resume"]["original_id"] == latest["resume"]["id"] == action_id
+            assert latest["resume"]["action_type"] == "office.task.create"
+            assert latest["resume"]["result"]["success"] is True
+        else:
+            assert "resume" not in latest
+        create.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["mac", "device", "branch", "scope", "gate", "valid"])
+def test_wake_card_revalidates_before_sending(act_runtime, v4_gate, monkeypatch, change):
+    from backend.ai_chat import action_cards
+    from backend.ai_chat.tools import network
+
+    sent = []
+    user = _v4_user(extra_permissions=["database.read", "networks.write"])
+    user.assigned_database = "lab"
+    item = dict(id=19, inv_no=123, netbios_name="PC66", branch_no=2, mac_address="02:00:00:00:00:01")
+    monkeypatch.setattr("backend.ai_chat.tools.context.get_available_database_ids", lambda: {"lab"})
+    monkeypatch.setattr("backend.database.equipment_pg_context.equipment_backend", lambda: "postgresql-readonly")
+    monkeypatch.setattr("backend.ai_chat.inventory_details.wake_target", lambda db, key: item if db == "lab" and key == "PC66" else None)
+    monkeypatch.setattr(network, "_send_wol_packet", lambda *args: sent.append(args))
+    reply = _v4_call("network.action.wol_draft", {"identifier": "PC66"}, user)
+    assert not reply.get("isError"), reply
+    card = _payload(reply)["data"]["action_card"]
+    assert card["status"] == "pending" and not sent
+    action_id = card["pending_action_id"]
+
+    def confirm():
+        return action_cards.confirm_action(action_id=action_id, current_user=user)
+
+    if change == "gate":
+        monkeypatch.setenv("MCP_ACT_DRAFT_TOOL_IDS", "none")
+        with pytest.raises(PermissionError):
+            confirm()
+    elif change == "valid":
+        assert confirm()["status"] == "confirmed"
+        assert confirm()["status"] == "confirmed"
+        assert sent == [("02:00:00:00:00:01", "255.255.255.255")]
+        return
+    else:
+        if change == "device":
+            item["id"] += 1
+        elif change == "branch":
+            item["branch_no"] += 1
+        elif change == "mac":
+            item["mac_address"] = "02:00:00:00:00:02"
+        else:
+            item = None
+        assert confirm()["status"] == "failed"
+    assert not sent

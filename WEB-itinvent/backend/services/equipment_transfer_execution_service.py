@@ -116,6 +116,53 @@ def reviewed_transfer_location(branch_no, loc_no, items: dict, db_id: str) -> di
     }
 
 
+def _bound_command(mode, payload, db_id, current_user, operation_id=None, *, allow_create=True):
+    from backend.database.equipment_pg_context import current
+
+    binding = current()
+    if binding is None:
+        return None
+    from backend.services import equipment_pg_service as pg_service
+
+    pg, actor = binding
+    if not pg.writable or not actor or actor.id != _user_attr(current_user, "id") or db_id != pg.db_id:
+        raise EquipmentTransferExecutionError(403, "Недоступная область операции")
+    keys = ("inv_nos", "comment", "expected_items", "operation_id")
+    if mode == "transfer":
+        keys += ("new_employee", "new_employee_no", "new_employee_dept", "expected_owner", "branch_no", "loc_no")
+        if not _payload_value(payload, "new_employee_no") and not allow_create:
+            raise EquipmentTransferExecutionError(400, "Не указан получатель")
+        if _payload_value(payload, "expected_items") is not None:
+            if (not _payload_value(payload, "new_employee_no") or not pg.task_controller or pg.tasks is None
+                    or pg.task_controller != _payload_value(payload, "expected_controller")):
+                raise EquipmentTransferExecutionError(409, "Проверьте получателя и контролёра задач")
+            keys += ("expected_controller", "expected_location")
+    elif mode == "status_change":
+        keys += ("new_status", "new_status_no")
+    else:
+        keys += ("branch_no", "loc_no", "new_branch", "new_location")
+        if any(_payload_value(payload, name) is None for name in ("branch_no", "loc_no")):
+            raise EquipmentTransferExecutionError(400, "Нужны филиал и помещение")
+    data = {k: _payload_value(payload, k) for k in keys}
+    data["operation_id"] = operation_id or data["operation_id"]
+    data["review_location"] = True
+    if mode == "transfer" and data.get("expected_items") is not None:
+        location = data.get("expected_location") or {}
+        data.update(new_branch=location.get("branch_name"), new_location=location.get("location_name"))
+    data["inv_nos"] = _normalize_inv_nos(data.get("inv_nos") or [])
+    if not data["inv_nos"]:
+        raise EquipmentTransferExecutionError(400, "Укажите оборудование")
+    if mode == "transfer" and not data.get("new_employee") and data.get("new_employee_no"):
+        person = queries.get_owner_by_no(data["new_employee_no"], db_id)
+        data["new_employee"] = (person or {}).get("OWNER_DISPLAY_NAME")
+    if mode == "transfer" and not data.get("new_employee"):
+        raise EquipmentTransferExecutionError(400, "Не указан получатель")
+    try:
+        return pg_service.move(pg, actor, data, mode)
+    except pg_service.EquipmentError as exc:
+        raise EquipmentTransferExecutionError(exc.status, str(exc)) from None
+
+
 def execute_equipment_transfer(
     *,
     payload: Any,
@@ -125,6 +172,9 @@ def execute_equipment_transfer(
     checkpoint: Callable[[dict[str, Any]], None] | None = None,
     recovered_result: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    result = _bound_command("transfer", payload, db_id, current_user, allow_create=allow_create_owner)
+    if result is not None:
+        return result
     inv_nos = _normalize_inv_nos(_payload_value(payload, "inv_nos", []))
     if not inv_nos:
         raise EquipmentTransferExecutionError(400, "No inventory numbers provided")
@@ -427,6 +477,9 @@ def execute_equipment_location_transfer(
     only collects confirmed item results and exposes retry targets explicitly,
     matching the ownership-transfer command used by the Web and bot flows.
     """
+    result = _bound_command("location_transfer", payload, db_id, current_user, operation_id)
+    if result is not None:
+        return result
     inv_nos = _normalize_inv_nos(_payload_value(payload, "inv_nos", []))
     if not inv_nos:
         raise EquipmentTransferExecutionError(400, "No inventory numbers provided")
@@ -516,6 +569,9 @@ def execute_equipment_status_change(
     immutable ``ITEMS.ID`` replay marker, this layer validates the target
     status and collects per-item results.
     """
+    result = _bound_command("status_change", payload, db_id, current_user, operation_id)
+    if result is not None:
+        return result
     inv_nos = _normalize_inv_nos(_payload_value(payload, "inv_nos", []))
     if not inv_nos:
         raise EquipmentTransferExecutionError(400, "No inventory numbers provided")

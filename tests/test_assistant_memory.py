@@ -452,6 +452,57 @@ def test_gateway_injects_memory_as_untrusted_system_block(memory_runtime, monkey
     assert messages[0]["content"] == "client instructions"
 
 
+def test_gateway_prefers_relevant_older_memory_and_honors_forgetting(memory_runtime, monkeypatch):
+    grant = _main_grant(memory_runtime)
+    monkeypatch.setenv("AI_MEMORY_INJECT_MAX_FACTS", "1")
+    memory_notes.save_note(user_id=42, content="Выгрузки Ольха оформляю по форме Сирень-842")
+    for item in ("Инвентаризация", "График", "Закупки"):
+        memory_notes.save_note(user_id=42, content=f"{item} показывай таблицей")
+    memory_notes.save_note(user_id=43, content="Выгрузки Ольха оформляю по форме Чужая-955")
+    captured = {}
+    _script_stream(monkeypatch, captured)
+
+    def injected():
+        auth_runtime_store_service.delete("rate_limit", "assistant_llm_completion:42")
+        response = memory_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(messages=[
+                {"role": "user", "content": "Закупки показывай таблицей"},
+                {"role": "assistant", "content": "Инвентаризация"},
+                {"role": "user", "content": "Какую форму беру для выгрузок Ольха?"},
+                {"role": "assistant", "content": "Проверяю"},
+                {"role": "user", "content": '<background-result kind="subagent">Закупки показывай таблицей</background-result>'},
+            ]),
+            headers={"Authorization": f"Bearer {grant}"},
+        )
+        assert response.status_code == 200
+        return next(row["content"] for row in captured["messages"] if row["role"] == "system")
+
+    block = injected()
+    assert "Сирень-842" in block and "Чужая-955" not in block and "Закупки" not in block
+    memory_notes.forget_note_by_text(user_id=42, text="Выгрузки Ольха оформляю по форме Сирень-842")
+    after = injected()
+    assert "Сирень-842" not in after and "Чужая-955" not in after
+
+
+def test_gateway_skips_oversize_memory_without_truncating_the_next_note(memory_runtime, monkeypatch):
+    grant = _main_grant(memory_runtime)
+    monkeypatch.setenv("AI_MEMORY_INJECT_MAX_CHARS", "200")
+    memory_notes.save_note(user_id=42, content="Отвечай кратко")
+    memory_notes.save_note(user_id=42, content="По Ольхе " + "сверяй показатели " * 16)
+    captured = {}
+    _script_stream(monkeypatch, captured)
+    auth_runtime_store_service.delete("rate_limit", "assistant_llm_completion:42")
+    response = memory_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(messages=[{"role": "user", "content": "Напомни об Ольхе"}]),
+        headers={"Authorization": f"Bearer {grant}"},
+    )
+    assert response.status_code == 200
+    block = captured["messages"][0]["content"]
+    assert "Отвечай кратко" in block and "сверяй показатели" not in block
+
+
 def test_gateway_injection_absent_when_memory_disabled(memory_runtime, monkeypatch) -> None:
     grant = _main_grant(memory_runtime)
     with app_session(memory_runtime.database_url) as session:

@@ -725,3 +725,24 @@ def test_transient_retries_stop_when_the_wall_clock_budget_cannot_cover_the_back
         client.complete_text(user_prompt="hi", model="m")
 
     assert len(fake_client.chat.completions.calls) == expected_calls
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("host,effort,disabled", [
+    ("opencode.ai", None, True), ("opencode.ai", "max", False), ("example.org", None, False),
+])
+def test_short_inventory_request_uses_only_supported_thinking_setting(monkeypatch, stream, host, effort, disabled):
+    from backend.ai_chat.openrouter_client import OpenRouterClient
+
+    client = OpenRouterClient()
+    fake = _FakeClient([iter([SimpleNamespace(id="part")]) if stream else _completion("ok")])
+    _patch_build_client(monkeypatch, client, fake)
+    send = client.stream_chat_completion if stream else client.complete_chat_completion
+    result = send(messages=[{"role": "user", "content": "inventory"}], model="deepseek-v4.1-flash",
+                  session_id="test-only", base_url=f"https://{host}/v1", reasoning_effort=effort,
+                  disable_thinking=True)
+    if stream:
+        list(result)
+    body = fake.chat.completions.calls[0].get("extra_body", {})
+    assert body.get("thinking") == ({"type": "disabled"} if disabled else None)
+    assert body.get("reasoning_effort") == effort

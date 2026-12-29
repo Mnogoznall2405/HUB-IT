@@ -517,7 +517,8 @@ AI_SELF_TOOL_ROUTING_GUIDE = (
     "'когда менять пароль / не пускает в систему' → me.account.status (you cannot unlock or reset passwords); "
     "'почему не уходят письма / ящик переполнен' → me.mailbox.quota; 'найди мой файл / приложи мой отчёт' → me.files.search, "
     "then me.files.attach (the file is attached right after your answer); 'где моя заявка на ноутбук / когда придёт монитор' → "
-    "me.it_requests (1C IT purchase requests where the employee is the initiator). "
+    "me.it_requests if available (exact initiator name match for 1C IT purchases). "
+    "Mention possible namesakes, snapshot age and any incomplete selection. Never assert verified ownership. "
     "When the employee reports a problem that the knowledge base and these checks do not solve, or asks to create "
     "a request to IT, call helpdesk.request_draft with a short title you choose yourself and the employee's description; "
     "the server prepares a HUB task or email. Say it awaits confirmation, not that it was submitted. "
@@ -3407,6 +3408,11 @@ def _fp_person_line(item: dict) -> str:
 
 
 def _fp_render_people(data: dict, args: dict) -> str:
+    if isinstance(data.get("values"), dict) and isinstance(data.get("skipped"), dict):
+        reasons = {"not_found": "нет точного совпадения", "ambiguous": "несколько совпадений", "empty": "нет данных"}
+        lines = [f"{name} — {value}" for name, value in data["values"].items()]
+        lines.extend(f"{name} — {reasons.get(reason, 'нет данных')}" for name, reason in data["skipped"].items())
+        return "\n".join(lines) or "Сотрудники не найдены."
     items = list(data.get("items") or data.get("persons") or [])
     if not items:
         return "Сотрудники не найдены."
@@ -3567,6 +3573,23 @@ def _fp_render_files(data: dict, args: dict) -> str:
 
 
 def _fp_render_department(data: dict, args: dict) -> str:
+    if data.get("items"):
+        lines = []
+        for item in data["items"]:
+            name = " → ".join(item.get("path") or []) or _fp_scalar(item, "title", "query")
+            if item.get("head_name"):
+                detail = f"руководитель — {item['head_name']}"
+            elif item.get("candidate_name"):
+                detail = f"{item['candidate_name']} ({item['candidate_position']}), назначение не подтверждено"
+            else:
+                detail = {
+                    "multiple_candidates": "несколько возможных руководителей",
+                    "ambiguous": "уточните подразделение",
+                    "partial": "частичное совпадение, уточните название",
+                    "not_found": "подразделение не найдено",
+                }.get(item.get("status"), "руководитель не указан")
+            lines.append(f"{name} — {detail}.")
+        return "\n".join(lines)
     title = _fp_scalar(data, "title", "name", "department")
     lines = [f"Подразделение: {title}."] if title else []
     head = _fp_scalar(data, "head_name", "manager_name", "head", "manager")
@@ -3614,14 +3637,27 @@ def _fp_render_scalars(*, title: str, keys: tuple[str, ...], empty: str):
     return render
 
 
+def _fp_render_initiator_matches(data: dict, args: dict) -> str:
+    lines = [_normalize_text(data.get("notice")) or "Поиск по ФИО инициатора. Возможны полные тёзки."]
+    if data.get("as_of"):
+        lines.append(f"Снимок 1С от {data['as_of']}.")
+    if not data.get("items"):
+        lines.append("В полученной выборке совпадений нет.")
+    for item in data.get("items") or []:
+        fields = [item.get(key) for key in ("number", "stage", "progress")]
+        if item.get("required_date"):
+            fields.append(f"требуется к {item['required_date']}")
+        lines.append("- " + " · ".join(_normalize_text(value) for value in fields if value))
+    return "\n".join(lines)
+
+
 _TASKS_NOUNS = ("задачи", "задачи", "задач")
 _FAST_PATH_RENDERERS: dict[str, Any] = {
     # own profile
     "me.equipment": _fp_render_my_equipment,
     "me.account.status": _fp_render_account_status,
     "me.files.search": _fp_render_files,
-    "me.it_requests": _fp_render_generic_list(
-        empty="У вас нет заявок.", nouns=("заявки", "заявки", "заявок")),
+    "me.it_requests": _fp_render_initiator_matches,
     "me.mailbox.quota": _fp_render_scalars(
         title="Квота почтового ящика", empty="Данные о квоте недоступны.",
         keys=("quota_used_mb", "quota_total_mb", "used_percent", "mailbox")),

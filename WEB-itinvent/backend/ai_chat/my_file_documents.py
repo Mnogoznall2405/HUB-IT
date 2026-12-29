@@ -158,14 +158,14 @@ def _check_xlsx_stored_dimensions(path: Path) -> None:
                 raise ValueError("sheet dimensions exceed the document extraction bound")
 
 
-def _extract_xlsx_bounded(path: Path) -> str:
+def _extract_xlsx_bounded(path: Path, *, mark_formulas: bool = False) -> str:
     """Bounded physical-row projection: stored dimensions pre-checked, iteration
     hard-capped, blank cells preserved so column coordinates survive in text."""
     if load_workbook is None:
         raise ValueError("xlsx extraction unavailable")
     _check_xlsx_stored_dimensions(path)
     try:
-        workbook = load_workbook(str(path), read_only=True, data_only=True)
+        workbook = load_workbook(str(path), read_only=True, data_only=not mark_formulas)
     except Exception as exc:
         raise ValueError("unsupported workbook") from exc
     lines: list[str] = []
@@ -176,15 +176,29 @@ def _extract_xlsx_bounded(path: Path) -> str:
         for sheet in workbook.worksheets:
             if sheet.max_column is not None and sheet.max_column > 16384:
                 raise ValueError('sheet too wide')
+            if mark_formulas:
+                # Vendor exports sometimes claim A1:A1 even with further physical rows.
+                # Keep independent width, row, cell and text limits during streaming.
+                sheet.reset_dimensions()
             lines.append(f"# Sheet: {sheet.title}")
-            for row in sheet.iter_rows(values_only=True):
+            for row in sheet.iter_rows(values_only=not mark_formulas):
                 rows_seen += 1
                 cells_seen += len(row)
-                if rows_seen > _XLSX_MAX_ROWS or cells_seen > _XLSX_MAX_CELLS:
+                if len(row) > 16384 or rows_seen > _XLSX_MAX_ROWS or cells_seen > _XLSX_MAX_CELLS:
                     raise ValueError("sheet content exceeds the document extraction bound")
                 rendered = []
                 for cell in row:
-                    value = str(cell).strip() if cell is not None else ''
+                    if mark_formulas:
+                        # Never interpret a missing or stale formula cache as a literal quantity.
+                        if cell.data_type == "f":
+                            if getattr(cell.value, "ref", None):
+                                raise ValueError("multi-cell calculated ranges require the original workbook")
+                            cell = "[формула Excel, значение не подтверждено]"
+                        elif cell.data_type == "e":
+                            cell = "[ошибка Excel]"
+                        else:
+                            cell = cell.value
+                    value = str(cell).strip() if cell is not None else ""
                     rendered_chars += len(value) + 3
                     if rendered_chars > HISTORY_MAX_BYTES:
                         raise ValueError('sheet text too large')
@@ -218,7 +232,7 @@ def _extract_pdf_bounded(path: Path) -> str:
     return "\n\n".join(parts)
 
 
-def extract_document_text(pin: dict, data: bytes) -> str:
+def extract_document_text(pin: dict, data: bytes, *, mark_formulas: bool = False) -> str:
     """Extract plain text from the pinned bytes of a supported document.
 
     Never OCRs, never converts, never calls external services. Raises ValueError
@@ -241,5 +255,5 @@ def extract_document_text(pin: dict, data: bytes) -> str:
             _guard_archive(path)
             validate_office_document(path, file_name=file_name)
             if suffix == ".xlsx":
-                return _extract_xlsx_bounded(path)
+                return _extract_xlsx_bounded(path, mark_formulas=mark_formulas)
         return extract_text_from_path(path, file_name=file_name)

@@ -322,26 +322,66 @@ def _ou_path_from_dn(dn: str) -> str:
     return " / ".join(reversed(parts))
 
 
+_BRANCH_CATALOG = "OBJ-ITINVENT"
+
+
+def _postgres_branch_directory(writable):
+    from backend.database.equipment_runtime import _open_engine
+    from sqlalchemy import text
+
+    engine = _open_engine(writable)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            args = {"db": _BRANCH_CATALOG}
+            branches = conn.execute(text("""
+                SELECT branch_no,branch_name FROM pilot_import.branches
+                WHERE db_id=:db AND branch_name IS NOT NULL ORDER BY branch_name
+            """), args).mappings().all()
+            owners = conn.execute(text("""
+                WITH assigned AS (
+                    SELECT empl_no, max(branch_no) AS branch_no
+                    FROM pilot_import.items WHERE db_id=:db AND branch_no>0 AND empl_no IS NOT NULL
+                    GROUP BY empl_no
+                )
+                SELECT o.owner_login AS "OWNER_LOGIN", b.branch_no AS "BRANCH_NO",
+                       b.branch_name AS "BRANCH_NAME"
+                FROM pilot_import.owners o JOIN assigned i ON i.empl_no=o.owner_no
+                JOIN pilot_import.branches b ON b.db_id=o.db_id AND b.branch_no=i.branch_no
+                WHERE o.db_id=:db AND o.owner_login IS NOT NULL AND b.branch_name IS NOT NULL
+            """), args).mappings().all()
+            return owners, branches
+    finally:
+        engine.dispose()
+
+
 def _load_branch_mapping_context() -> dict[str, Any]:
+    from backend.database.equipment_pg_context import equipment_backend
+
+    mode = equipment_backend()
+    branches_list = []
     branch_map: dict[str, dict[str, Any]] = {}
     try:
-        db = get_db("OBJ-ITINVENT")
-        query = """
-            SELECT
-                o.OWNER_LOGIN,
-                b.BRANCH_NO,
-                b.BRANCH_NAME
-            FROM OWNERS o
-            LEFT JOIN (
-                SELECT EMPL_NO, MAX(BRANCH_NO) as BRANCH_NO
-                FROM ITEMS
-                WHERE EMPL_NO IS NOT NULL AND BRANCH_NO IS NOT NULL AND BRANCH_NO > 0
-                GROUP BY EMPL_NO
-            ) as i ON i.EMPL_NO = o.OWNER_NO
-            LEFT JOIN BRANCHES b ON b.BRANCH_NO = i.BRANCH_NO
-            WHERE o.OWNER_LOGIN IS NOT NULL AND b.BRANCH_NAME IS NOT NULL
-        """
-        res = db.execute_query(query)
+        if mode != "sqlserver":
+            res, branches_list = _postgres_branch_directory(mode == "postgresql")
+        else:
+            db = get_db(_BRANCH_CATALOG)
+            query = """
+                SELECT
+                    o.OWNER_LOGIN,
+                    b.BRANCH_NO,
+                    b.BRANCH_NAME
+                FROM OWNERS o
+                LEFT JOIN (
+                    SELECT EMPL_NO, MAX(BRANCH_NO) as BRANCH_NO
+                    FROM ITEMS
+                    WHERE EMPL_NO IS NOT NULL AND BRANCH_NO IS NOT NULL AND BRANCH_NO > 0
+                    GROUP BY EMPL_NO
+                ) as i ON i.EMPL_NO = o.OWNER_NO
+                LEFT JOIN BRANCHES b ON b.BRANCH_NO = i.BRANCH_NO
+                WHERE o.OWNER_LOGIN IS NOT NULL AND b.BRANCH_NAME IS NOT NULL
+            """
+            res = db.execute_query(query)
         for row in res:
             login = str(row["OWNER_LOGIN"]).lower().strip()
             branch_map[login] = {
@@ -359,9 +399,10 @@ def _load_branch_mapping_context() -> dict[str, Any]:
 
     all_branches: dict[int, str] = {}
     try:
-        from backend.database.equipment_db import get_all_branches
+        if mode == "sqlserver":
+            from backend.database.equipment_db import get_all_branches
 
-        branches_list = get_all_branches("OBJ-ITINVENT")
+            branches_list = get_all_branches(_BRANCH_CATALOG)
         for branch in branches_list:
             branch_no = branch.get("BRANCH_NO") or branch.get("branch_no")
             branch_name = branch.get("BRANCH_NAME") or branch.get("branch_name")
@@ -1312,7 +1353,7 @@ def _entry_object_guid(entry: Any) -> str | None:
         return None
 
 
-def unlock_ad_user_account(*, login: str, object_guid: str) -> dict[str, Any]:
+def unlock_ad_user_account(*, login: str, object_guid: str, expected_lockout_time: str | None = None) -> dict[str, Any]:
     """Unlock only the object selected in the confirmation card, then verify it.
 
     A GUID-bound LDAP name prevents a delete/recreate or rename between read and
@@ -1359,8 +1400,13 @@ def unlock_ad_user_account(*, login: str, object_guid: str) -> dict[str, Any]:
                 raise RuntimeError("AD вернул некорректный статус блокировки")
             return parsed
 
-        if read_locked_value() == 0:
+        locked = read_locked_value()
+        if locked == 0:
             return {"success": True, "changed": False, "login": normalized_login, "message": "Учётная запись уже не заблокирована"}
+        if expected_lockout_time is not None:
+            current_time = filetime_to_datetime(locked)
+            if current_time is None or current_time.isoformat() != expected_lockout_time:
+                raise ValueError("Блокировка учётной записи изменилась. Подготовьте новую карточку.")
         if not conn.modify(target, {"lockoutTime": [(MODIFY_REPLACE, [0])]}) or (getattr(conn, "result", {}) or {}).get("result") != 0:
             raise RuntimeError("AD не подтвердил разблокировку учётной записи")
         if read_locked_value() != 0:

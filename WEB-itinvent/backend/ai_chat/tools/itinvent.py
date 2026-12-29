@@ -49,8 +49,9 @@ from backend.ai_chat.tools.context import (
     get_available_database_options,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
-from backend.database import connection, equipment_db, queries
-from backend.database.connection import get_db
+from backend.ai_chat import inventory_details, inventory_queries as queries
+from backend.database import equipment_db
+from backend.database.equipment_pg_context import equipment_backend
 from backend.database.equipment_search_reads import SERIAL_SEARCH_LIMIT
 
 
@@ -91,7 +92,30 @@ def _build_source(database_id: str | None) -> dict[str, str]:
 
 def _resolve_tool_database_id(context: AiToolExecutionContext, args: BaseModel | None = None) -> str:
     requested = getattr(args, "database_id", None) if args is not None else None
-    return _normalize_text(context.resolve_tool_database_id(requested))
+    database_id = _normalize_text(context.resolve_tool_database_id(requested))
+    if database_id and equipment_backend() != "sqlserver" and context.is_admin and context.multi_db_mode == "admin_multi_db":
+        configured = context.tool_settings.get("allowed_databases") or []
+        if configured and database_id not in configured:
+            return ""
+    return database_id if database_id and inventory_details.accessible(database_id) else ""
+
+
+def _multi_targets(context: AiToolExecutionContext) -> list[str]:
+    targets = [db for db in context.resolve_multi_db_targets() if db]
+    if equipment_backend() == "sqlserver":
+        return targets
+    # In particular, normalization of an obsolete nonempty list must not
+    # silently fall back to all available PostgreSQL catalogs.
+    configured = context.tool_settings.get("allowed_databases") or []
+    return [db for db in targets if (not configured or db in configured) and inventory_details.accessible(db)]
+
+
+def _read_error(tool_id: str, database_id: str, exc: Exception) -> AiToolResult:
+    if equipment_backend() != "sqlserver":
+        logger.warning("Inventory read failed: tool=%s type=%s", tool_id, type(exc).__name__)
+        return AiToolResult(tool_id=tool_id, ok=False, database_id=database_id,
+                            error="Не удалось прочитать данные инвентаризации.")
+    return AiToolResult(tool_id=tool_id, ok=False, database_id=database_id, error=str(exc))
 
 
 def _database_error(tool_id: str, requested: object = None) -> AiToolResult:
@@ -636,6 +660,14 @@ class EquipmentSearchUniversalArgs(_LimitMixin):
 
 class EquipmentListByBranchArgs(_LimitMixin):
     branch_name: str = Field(..., min_length=1, max_length=180)
+    model_name: Optional[str] = Field(default=None, min_length=1, max_length=220,
+                                      description="Exact model name within this branch, without vendor or branch.")
+    offset: int = Field(default=0, ge=0)
+
+    @field_validator("model_name", mode="before")
+    @classmethod
+    def _normalize_model_name(cls, value):
+        return None if value is None else _normalize_text(value)
 
     @field_validator("branch_name", mode="before")
     @classmethod
@@ -846,29 +878,30 @@ class DatabaseCurrentTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: BaseModel) -> AiToolResult:
         database_id = _resolve_tool_database_id(context, args)
-        database_meta = next(
-            (item for item in get_available_database_options() if _normalize_text(item.get("id")) == database_id),
-            None,
-        )
-        admin_targets = context.resolve_multi_db_targets()
+        if not database_id:
+            return _database_error(self.tool_id, getattr(args, "database_id", None))
+        options = get_available_database_options()
+        database_meta = next((item for item in options if _normalize_text(item.get("id")) == database_id), None)
+        admin_targets = _multi_targets(context)
+        if equipment_backend() != "sqlserver":
+            options = [item for item in options if item["id"] in admin_targets]
         return AiToolResult(
             tool_id=self.tool_id,
-            ok=bool(database_id),
-            database_id=database_id or None,
+            ok=True,
+            database_id=database_id,
             data={
                 "database_id": database_id or None,
                 "database_name": _normalize_text((database_meta or {}).get("name")) or database_id or None,
                 "is_admin": bool(context.is_admin),
                 "multi_db_mode": context.multi_db_mode,
                 "available_databases": (
-                    get_available_database_options()
+                    options
                     if context.is_admin and context.multi_db_mode == "admin_multi_db"
                     else []
                 ),
                 "multi_db_targets": admin_targets,
             },
-            sources=[_build_source(database_id)] if database_id else [],
-            error=None if database_id else _database_error(self.tool_id, getattr(args, "database_id", None)).error,
+            sources=[_build_source(database_id)],
         )
 
 
@@ -1174,7 +1207,7 @@ class EquipmentGetCardTool(AiTool):
 
 class EquipmentListByBranchTool(AiTool):
     tool_id = ITINVENT_TOOL_EQUIPMENT_LIST_BY_BRANCH
-    description = "List branch equipment by exact ITinvent branch name."
+    description = "List equipment by exact ITinvent branch_name. Supply model_name in this same call when known. Pass next_offset as offset until null."
     input_model = EquipmentListByBranchArgs
     stage = "searching_equipment"
 
@@ -1182,7 +1215,15 @@ class EquipmentListByBranchTool(AiTool):
         database_id = _resolve_tool_database_id(context, args)
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
-        rows = equipment_db.get_equipment_by_branch(args.branch_name, page=1, limit=args.limit, db_id=database_id)
+        pg = inventory_details.reader(database_id)
+        if pg is not None:
+            rows = inventory_details.equipment_page(pg, args.limit, branch=args.branch_name,
+                                                    model=args.model_name, offset=args.offset)
+        elif args.model_name or args.offset:
+            rows = inventory_details.legacy_branch_model(database_id, args.branch_name, args.model_name,
+                                                         args.offset, args.limit)
+        else:
+            rows = equipment_db.get_equipment_by_branch(args.branch_name, page=1, limit=args.limit, db_id=database_id)
         total = int((rows or {}).get("total") or len((rows or {}).get("equipment") or []))
         items = [
             _normalize_equipment_item(row, database_id=database_id)
@@ -1195,7 +1236,12 @@ class EquipmentListByBranchTool(AiTool):
             database_id=database_id,
             data={
                 "branch_name": args.branch_name,
+                "model_name": args.model_name,
                 **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
+                "offset": args.offset,
+                "truncated": args.offset + len(items) < total,
+                "has_more": args.offset + len(items) < total,
+                "next_offset": args.offset + len(items) if items and args.offset + len(items) < total else None,
                 "items": items,
             },
             sources=[_build_source(database_id)],
@@ -1295,11 +1341,20 @@ class EmployeeListEquipmentTool(AiTool):
         if (WAREHOUSE_TOOL_BALANCES_SEARCH not in context.enabled_tools
                 or not user_can_use_tool(WAREHOUSE_TOOL_BALANCES_SEARCH, context.user_payload)):
             return {**unavailable, "status": "forbidden", "reason": "Нет доступа к подключённому Складу 1С."}
+        pg = inventory_details.reader(database_id)
+        if pg is not None and pg.scope is not None:
+            # The warehouse summary is catalog-wide. Its counts and quantities
+            # cannot be combined with a user's branch-restricted assignment.
+            return {**unavailable, "status": "forbidden", "reason": "Сверка 1С недоступна с ограничением по филиалам."}
         if not EmployeeListEquipmentTool._comparison_lock.acquire(timeout=30):
             return {**unavailable, "status": "error", "reason_code": "comparison_busy",
                     "reason": "Сверка занята другим запросом; повторите позже."}
         try:
-            payload = run_coroutine(_warehouse_service().get_employee_compare_summary(db_id=database_id))
+            service = _warehouse_service()
+            payload = run_coroutine(
+                inventory_details.compare_uncached(pg, service) if pg is not None
+                else service.get_employee_compare_summary(db_id=database_id)
+            )
         except Exception as exc:
             reason_code = getattr(exc, "reason_code", None)
             if reason_code not in WAREHOUSE_1C_FAILURE_CODES:
@@ -1575,7 +1630,7 @@ class EquipmentSearchMultiDbTool(AiTool):
     stage = "searching_equipment"
 
     def execute(self, *, context: AiToolExecutionContext, args: EquipmentSearchMultiDbArgs) -> AiToolResult:
-        database_ids = [item for item in context.resolve_multi_db_targets() if item]
+        database_ids = _multi_targets(context)
         if not database_ids:
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -1587,6 +1642,7 @@ class EquipmentSearchMultiDbTool(AiTool):
         total = 0
         safe_limit = _safe_limit(args.limit)
         for database_id in database_ids:
+            context.raise_if_cancelled()
             rows = queries.search_equipment_by_serial(args.query, database_id)
             total += len(rows or [])
             if len(items) < safe_limit:
@@ -1607,6 +1663,9 @@ class EquipmentSearchMultiDbTool(AiTool):
             data={
                 "query": args.query,
                 **_result_metadata(returned_count=len(capped_items), total=total, limit=args.limit),
+                "databases_checked": len(database_ids),
+                "searched_databases": database_ids,
+                "partial_scope": len(database_ids) < len(context.allowed_databases or get_available_database_options()),
                 "items": capped_items,
             },
             sources=sources,
@@ -1639,7 +1698,16 @@ class AnalyticsSummaryTool(AiTool):
                 sources=[_build_source(database_id)],
             )
 
-        if scope == "consumables":
+        pg = inventory_details.reader(database_id)
+        if pg is not None:
+            stock = scope == "consumables"
+            page = inventory_details.equipment_page(
+                pg, ANALYTICS_CONSUMABLES_SOURCE_LIMIT if stock else ANALYTICS_EQUIPMENT_SOURCE_LIMIT,
+                stock=stock, positive=stock and args.only_positive_qty,
+            )
+            source_rows, source_total = page["equipment"], page["total"]
+            source_truncated = source_total > len(source_rows)
+        elif scope == "consumables":
             source_rows = list(
                 queries.get_consumables_lookup(
                     db_id=database_id,
@@ -2000,10 +2068,9 @@ class EquipmentHistoryTool(AiTool):
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
-            from backend.database.equipment_act_history_reads import get_equipment_history_by_inv
-            payload = get_equipment_history_by_inv(args.inv_no, database_id) or {}
+            payload = inventory_details.linked(database_id, args.inv_no)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
         rows = list(payload.get("history") or []) if isinstance(payload, dict) else []
         return AiToolResult(
             tool_id=self.tool_id,
@@ -2030,10 +2097,9 @@ class EquipmentActsTool(AiTool):
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
-            from backend.database.equipment_act_history_reads import get_equipment_acts_by_inv
-            payload = get_equipment_acts_by_inv(args.inv_no, database_id) or {}
+            payload = inventory_details.linked(database_id, args.inv_no, acts=True)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
         rows = list(payload.get("acts") or []) if isinstance(payload, dict) else []
         return AiToolResult(
             tool_id=self.tool_id,
@@ -2059,26 +2125,10 @@ class EquipmentModelsSearchTool(AiTool):
         database_id = _resolve_tool_database_id(context, args)
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
-        from backend.database.connection import get_db
-        db = get_db(database_id)
-        query_param = f"%{args.query}%"
-        sql = """
-            SELECT TOP 100
-                m.MODEL_NO as model_no,
-                m.MODEL_NAME as model_name,
-                t.TYPE_NAME as type_name,
-                v.VENDOR_NAME as vendor_name
-            FROM CI_MODELS m
-            LEFT JOIN CI_TYPES t ON t.TYPE_NO = m.TYPE_NO AND t.CI_TYPE = m.CI_TYPE
-            LEFT JOIN VENDORS v ON v.VENDOR_NO = m.VENDOR_NO
-            WHERE m.CI_TYPE = 1
-              AND (m.MODEL_NAME LIKE ? OR v.VENDOR_NAME LIKE ? OR t.TYPE_NAME LIKE ?)
-            ORDER BY m.MODEL_NAME
-        """
         try:
-            rows = db.execute_query(sql, (query_param, query_param, query_param)) or []
+            rows, total = inventory_details.models(database_id, args.query, args.limit)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
         items = [
             {
                 "model_no": row.get("model_no"),
@@ -2095,7 +2145,7 @@ class EquipmentModelsSearchTool(AiTool):
             database_id=database_id,
             data={
                 "query": args.query,
-                **_result_metadata(returned_count=len(items), total=len(rows), limit=args.limit),
+                **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
                 "items": items,
             },
             sources=[_build_source(database_id)],
@@ -2112,20 +2162,10 @@ class DirectoryVendorsTool(AiTool):
         database_id = _resolve_tool_database_id(context, args)
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
-        from backend.database.connection import get_db
-        db = get_db(database_id)
-        query_text = _normalize_text(args.query).lower()
-        sql = "SELECT TOP 500 v.VENDOR_NO as vendor_no, v.VENDOR_NAME as vendor_name FROM VENDORS v ORDER BY v.VENDOR_NAME"
         try:
-            rows = db.execute_query(sql, ()) or []
+            filtered, total = inventory_details.vendors(database_id, _normalize_text(args.query).lower(), args.limit)
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
-        filtered = [
-            row for row in rows
-            if isinstance(row, dict) and (
-                not query_text or query_text in _normalize_text(row.get("vendor_name")).lower()
-            )
-        ]
+            return _read_error(self.tool_id, database_id, exc)
         items = [
             {"vendor_no": row.get("vendor_no"), "vendor_name": _normalize_text(row.get("vendor_name"))}
             for row in _cap_rows(filtered, args.limit)
@@ -2136,7 +2176,7 @@ class DirectoryVendorsTool(AiTool):
             database_id=database_id,
             data={
                 "query": args.query,
-                **_result_metadata(returned_count=len(items), total=len(filtered), limit=args.limit),
+                **_result_metadata(returned_count=len(items), total=total, limit=args.limit),
                 "items": items,
             },
             sources=[_build_source(database_id)],
@@ -2157,7 +2197,7 @@ class DirectoryDepartmentsTool(AiTool):
         try:
             departments = queries.get_owner_departments(limit=500, db_id=database_id) or []
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
         filtered = [d for d in departments if not query_text or query_text in _normalize_text(d).lower()]
         items = filtered[: _safe_limit(args.limit)]
         return AiToolResult(
@@ -2281,23 +2321,7 @@ def _find_exact_owner_match(query: str, database_id: str) -> tuple[dict[str, Any
     if not normalized:
         return None, None, []
     is_localpart = "@" not in normalized and bool(re.fullmatch(r"[A-Za-z0-9._-]{3,160}", normalized))
-    db = get_db(database_id)
-    rows = db.execute_query(
-        """
-        SELECT TOP 20
-            o.OWNER_NO,
-            o.OWNER_DISPLAY_NAME,
-            o.OWNER_DEPT,
-            o.OWNER_EMAIL,
-            o.OWNER_LOGIN
-        FROM OWNERS o
-        WHERE LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_LOGIN, '')))) = LOWER(?)
-           OR LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_EMAIL, '')))) = LOWER(?)
-           OR (? = '1' AND LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_EMAIL, '')))) LIKE LOWER(? + '@%'))
-        ORDER BY o.OWNER_NO
-        """,
-        (normalized, normalized, "1" if is_localpart else "0", normalized if is_localpart else ""),
-    )
+    rows = inventory_details.exact_owners(database_id, normalized, is_localpart)
     deduped: list[dict[str, Any]] = []
     seen: set[int] = set()
     for row in rows or []:
@@ -2309,6 +2333,8 @@ def _find_exact_owner_match(query: str, database_id: str) -> tuple[dict[str, Any
             continue
         seen.add(owner_no)
         deduped.append(dict(row))
+    if any(row.pop("ambiguous", False) for row in deduped):
+        return None, None, deduped
     query_folded = normalized.casefold()
     exact_login = [row for row in deduped if _normalize_text(_row_value(row, "owner_login")).casefold() == query_folded]
     exact_email = [row for row in deduped if _normalize_text(_row_value(row, "owner_email")).casefold() == query_folded]
@@ -2317,7 +2343,9 @@ def _find_exact_owner_match(query: str, database_id: str) -> tuple[dict[str, Any
         if is_localpart and _normalize_text(_row_value(row, "owner_email")).split("@", 1)[0].casefold() == query_folded
     ]
     for candidates, match_type in ((exact_login, "login"), (exact_email, "email"), (localpart_email, "email_localpart")):
-        if len(candidates) == 1:
+        if len(candidates) > 1:
+            return None, None, deduped
+        if candidates:
             return candidates[0], match_type, deduped
     return None, None, deduped
 
@@ -2384,7 +2412,7 @@ class UserByNameTool(AiTool):
                 identity_row, match_type, identity_candidates = _find_exact_owner_match(args.name, database_id)
                 if identity_row:
                     owner_details = dict(identity_row)
-                elif len(identity_candidates) > 1:
+                elif identity_candidates:
                     employees = employees or [_owner_candidate_view(row, database_id=database_id) for row in identity_candidates]
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -2396,12 +2424,12 @@ class UserByNameTool(AiTool):
                     "employees": employees,
                     "exact_match": owner_details,
                     "match_type": match_type,
-                    "ambiguous": owner_details is None and len(employees) != 1,
+                    "ambiguous": owner_details is None and (len(employees) != 1 or equipment_backend() != "sqlserver"),
                 },
                 sources=[_build_source(database_id)],
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
 
 
 class UserFullContextArgs(BaseModel):
@@ -2434,9 +2462,8 @@ class UserFullContextTool(AiTool):
 
         query = args.query
         try:
-            # Step 1: resolve exactly one employee. A fuzzy LIKE hit is never
-            # auto-promoted to a person context: several candidates are explicit,
-            # and one candidate is used only when it is the sole match.
+            # In PG a branch filter can hide a namesake. Only a verified
+            # identity can unlock the composite employee context.
             owner_no = queries.get_owner_no_by_name(query, strict=True, db_id=database_id)
             employee_row = None
             if owner_no:
@@ -2449,12 +2476,12 @@ class UserFullContextTool(AiTool):
                     owner_row = queries.get_owner_by_no(owner_no, db_id=database_id)
                     if isinstance(owner_row, dict):
                         employee_row.update(owner_row)
-                elif len(identity_candidates) > 1:
+                elif identity_candidates:
                     return _ambiguous_user_result(self.tool_id, database_id, query, identity_candidates)
                 else:
                     result = queries.search_employees(query, page=1, limit=5, db_id=database_id)
                     employees = list((result or {}).get("employees") or [])
-                    if len(employees) > 1:
+                    if len(employees) > 1 or (employees and equipment_backend() != "sqlserver"):
                         return _ambiguous_user_result(self.tool_id, database_id, query, employees)
                     if employees:
                         employee_row = employees[0]
@@ -2505,9 +2532,14 @@ class UserFullContextTool(AiTool):
             if not email:
                 email = queries.get_owner_email_by_no(owner_no, db_id=database_id)
 
-            # Derive login from email if not available
+            # A local part may be shared across domains, or belong to a
+            # different login. Verify the account before fetching sessions or AD.
             if not login and email and "@" in email:
                 login = email.split("@", 1)[0]
+            if login and equipment_backend() != "sqlserver":
+                account, _, _ = _find_exact_owner_match(login, database_id)
+                if account is None or int(_row_value(account, "owner_no")) != owner_no:
+                    login = None
 
             employee_section = {
                 "name": name or None,
@@ -2522,7 +2554,11 @@ class UserFullContextTool(AiTool):
             # domain: database.read alone must not expose AD or inventory-agent data.
             from backend.ai_chat.tool_permissions import user_can_use_tool
 
-            can_read_computers = user_can_use_tool(ITINVENT_TOOL_COMPUTERS_SEARCH, context.user_payload)
+            pg = inventory_details.reader(database_id)
+            # A global host lookup by surname or hostname cannot establish
+            # branch membership. Never attach those sessions in a partial scope.
+            can_read_computers = ((pg is None or pg.scope is None)
+                                  and user_can_use_tool(ITINVENT_TOOL_COMPUTERS_SEARCH, context.user_payload))
             can_read_ad = user_can_use_tool(AD_TOOL_USER_PASSWORD_STATUS, context.user_payload)
             section_access = {
                 "employee": "allowed",
@@ -2568,31 +2604,15 @@ class UserFullContextTool(AiTool):
 
                 if can_read_computers and (mac_address or hostname):
                     try:
-                        from backend.services.inventory_read import get_inventory_host as _get_inventory_host, get_inventory_app_store as _get_inventory_app_store
-                        host = None
-                        # 1. Try by MAC address (most reliable)
-                        if mac_address:
-                            host = _get_inventory_host(mac_address)
-                            logger.info("full_context enrichment MAC=%s -> host=%s", mac_address, type(host).__name__ if host else None)
-                        # 2. Fallback: search by hostname
-                        if not isinstance(host, dict) and hostname:
-                            app_store = _get_inventory_app_store()
-                            if app_store is not None:
-                                found_keys = app_store.search_host_keys(
-                                    hostname, {"identity"}
-                                )
-                                logger.info("full_context enrichment hostname=%s -> keys=%s", hostname, found_keys)
-                                if found_keys:
-                                    for found_mac in found_keys:
-                                        host = _get_inventory_host(found_mac)
-                                        if isinstance(host, dict):
-                                            break
+                        hosts = inventory_details.employee_hosts(
+                            context, database_id, hostname=hostname, mac=mac_address,
+                        )
+                        host = hosts[0] if hosts else None
                         if isinstance(host, dict):
                             last_seen_raw = host.get("last_seen_at") or host.get("timestamp")
                             last_seen_at = int(last_seen_raw) if last_seen_raw else 0
                             agent_status = _calculate_agent_status(last_seen_at)
                             if last_seen_at > 0:
-                                from datetime import datetime, timezone
                                 agent_last_seen = datetime.fromtimestamp(
                                     last_seen_at, tz=timezone.utc
                                 ).isoformat()
@@ -2603,9 +2623,7 @@ class UserFullContextTool(AiTool):
                                 host.get("current_user") or host.get("user_login")
                             ) or None
                     except Exception as exc:
-                        # Snapshot unavailable — keep defaults
-                        logger.warning("full_context enrichment failed for inv_no=%s: %s", inv_no, exc)
-                        pass
+                        logger.warning("Employee computer lookup unavailable: %s", type(exc).__name__)
 
                 equipment_list.append({
                     "inv_no": inv_no,
@@ -2622,60 +2640,24 @@ class UserFullContextTool(AiTool):
                     "location": location,
                 })
 
-            # Step 2b: Find active sessions for this employee (hosts where they are logged in)
+            # Match only the exact account in the selected database. A
+            # surname or a punctuation variant could describe another person.
             active_sessions = []
-            try:
-                from backend.services.inventory_read import get_inventory_host as _get_inventory_host, get_inventory_app_store as _get_inventory_app_store
-                app_store = _get_inventory_app_store()
-                if can_read_computers and app_store is not None and (login or name):
-                    # Try login variants first, then surname
-                    search_queries = []
-                    if login:
-                        search_queries.append(login)
-                        if "." in login:
-                            search_queries.append(login.replace(".", "_"))
-                        if "_" in login:
-                            search_queries.append(login.replace("_", "."))
-                    # Add surname (first word of name) as fallback
-                    if name:
-                        surname = name.split()[0] if name.split() else None
-                        if surname and len(surname) >= 3:
-                            search_queries.append(surname)
-
-                    session_keys = set()
-                    for q in search_queries:
-                        session_keys = app_store.search_host_keys(q, {"user"})
-                        if session_keys:
-                            break
-
-                    # Also collect MACs already matched to equipment
-                    equipment_macs = {
-                        item.get("mac_address", "").lower().replace("-", "").replace(":", "")
-                        for item in equipment_list if item.get("mac_address")
-                    }
-
-                    for found_mac in session_keys:
-                        host = _get_inventory_host(found_mac)
-                        if isinstance(host, dict):
-                            last_seen_raw = host.get("last_seen_at") or host.get("timestamp")
-                            last_seen_at = int(last_seen_raw) if last_seen_raw else 0
-                            sess_status = _calculate_agent_status(last_seen_at)
-                            sess_last_seen = None
-                            if last_seen_at > 0:
-                                from datetime import datetime, timezone
-                                sess_last_seen = datetime.fromtimestamp(
-                                    last_seen_at, tz=timezone.utc
-                                ).isoformat()
-                            active_sessions.append({
-                                "hostname": _normalize_text(host.get("hostname")) or None,
-                                "ip_address": _normalize_text(host.get("ip_primary") or host.get("ip_address")) or None,
-                                "mac_address": _normalize_text(host.get("mac_address")) or None,
-                                "agent_status": sess_status,
-                                "agent_last_seen": sess_last_seen,
-                                "current_user": _normalize_text(host.get("current_user") or host.get("user_login")) or None,
-                            })
-            except Exception as exc:
-                logger.warning("full_context active_sessions lookup failed: %s", exc)
+            if can_read_computers and login:
+                try:
+                    for host in inventory_details.employee_hosts(context, database_id, login=login):
+                        last_seen_at = int(host.get("last_seen_at") or host.get("timestamp") or 0)
+                        active_sessions.append({
+                            "hostname": _normalize_text(host.get("hostname")) or None,
+                            "ip_address": _normalize_text(host.get("ip_primary") or host.get("ip_address")) or None,
+                            "mac_address": _normalize_text(host.get("mac_address")) or None,
+                            "agent_status": _calculate_agent_status(last_seen_at),
+                            "agent_last_seen": (datetime.fromtimestamp(last_seen_at, tz=timezone.utc).isoformat()
+                                                if last_seen_at > 0 else None),
+                            "current_user": _normalize_text(host.get("current_user") or host.get("user_login")) or None,
+                        })
+                except Exception as exc:
+                    logger.warning("Employee session lookup unavailable: %s", type(exc).__name__)
 
             # Step 3: Active Directory integration
             ad_section = None
@@ -2728,7 +2710,7 @@ class UserFullContextTool(AiTool):
                             last_pwd_change_str = logon_data.get("last_password_change")
                             if last_pwd_change_str:
                                 try:
-                                    from datetime import datetime, timezone, timedelta
+                                    from datetime import timedelta
                                     pwd_last_set_dt = datetime.fromisoformat(last_pwd_change_str)
                                     if pwd_last_set_dt.tzinfo is None:
                                         pwd_last_set_dt = pwd_last_set_dt.replace(tzinfo=timezone.utc)
@@ -2785,7 +2767,7 @@ class UserFullContextTool(AiTool):
                 sources=[_build_source(database_id)],
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return _read_error(self.tool_id, database_id, exc)
 
 
 for _tool in [

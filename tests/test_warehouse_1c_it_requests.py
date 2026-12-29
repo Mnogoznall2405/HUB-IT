@@ -105,6 +105,46 @@ def test_line_stage_transitions(request_overrides, events, expected):
     assert state["stage"]["key"] == expected
 
 
+def test_reservations_follow_exact_request_lines_and_do_not_imply_issue():
+    lines = [line(quantity=4), line("other", quantity=8, nomenclature_ref="nom-line-1")]
+    view = it_requests.build_request_view(request(), lines, [
+        event("reserved", 1), event("reserved", 3),
+        event("reserved", 2, key="other", nomenclature_ref="nom-line-1"),
+    ], today=TODAY)
+    assert [row["quantities"]["reserved"] for row in view["positions"]] == [4, 2]
+    assert view["item_groups"][0]["qty_reserved"] == 6
+    assert view["stage"]["key"] == "reserved"
+    assert all(not row["completed"] for row in view["positions"])
+
+
+@pytest.mark.parametrize("key,nom", [("", "nom-line-1"), ("line-1", "other")])
+def test_unmatched_reservation_cannot_make_a_line_ready(key, nom):
+    view = it_requests.build_request_view(request(), [line(), line("other", nomenclature_ref="nom-line-1")],
+        [event("reserved", 10, key=key, nomenclature_ref=nom)], today=TODAY)
+    assert [row["quantities"]["reserved"] for row in view["positions"]] == [0, 0]
+    assert view["attention_required"]
+
+
+def test_reserve_for_different_received_product_is_not_stock_of_requested_item():
+    view = it_requests.build_request_view(request(), [line()], [
+        event("received", 3, nomenclature_ref="other"),
+        event("reserved", 3, nomenclature_ref="other", nomenclature_name="Фактический товар", unit_name="уп"),
+    ], today=TODAY)
+    assert view["positions"][0]["quantities"]["reserved"] == 0
+    assert view["stage"]["key"] == "fulfilled"
+    assert view["item_groups"][0]["other_reservations"] == [
+        {"item": "Фактический товар", "qty": 3, "unit": "уп"}
+    ]
+
+
+def test_reserve_in_pieces_does_not_cover_a_request_for_packs():
+    view = it_requests.build_request_view(request(), [line(quantity=1, unit_name="уп", unit_ref="pack")],
+        [event("reserved", 1, unit_name="шт", unit_ref="piece")], today=TODAY)
+    assert view["positions"][0]["quantities"]["reserved"] == 0
+    assert view["positions"][0]["stage"]["key"] != "ready"
+    assert view["item_groups"][0]["other_reservations"][0]["unit"] == "шт"
+
+
 def test_cancelled_overdue_and_quantity_conflict_are_derived_per_line():
     cancelled = it_requests.build_line_state(
         request(),

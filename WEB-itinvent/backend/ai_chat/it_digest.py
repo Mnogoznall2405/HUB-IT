@@ -166,11 +166,14 @@ _SECTIONS: tuple[tuple[str, str, dict[str, Any], Callable[[dict[str, Any]], tupl
 
 def _pending_reboot_data(context) -> dict[str, Any]:
     """Computers of the employee's scope waiting for a reboot (no dedicated tool: same scope as the page)."""
+    from backend.ai_chat.inventory_scope import tool_scope
     from backend.ai_chat.tools.computers import build_computer_view
     from backend.ai_chat.tools.it_reports import _visible_computer_records
 
     items = []
-    for record in _visible_computer_records(context):
+    with tool_scope(context):
+        records = _visible_computer_records(context)
+    for record in records:
         view = build_computer_view(record)
         health = view.get("health") or {}
         if not health.get("pending_reboot"):

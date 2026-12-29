@@ -13,7 +13,8 @@ from threading import RLock
 from typing import Any, Optional
 from urllib.parse import urlencode
 
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text as sql_text
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.appdb.db import get_app_database_url, get_app_engine, initialize_app_schema, is_app_database_configured
 from backend.appdb.sql_compat import SqlAlchemyCompatConnection
@@ -22,7 +23,7 @@ from backend.db_schema import schema_name
 from local_store import get_local_store
 
 from backend.services.app_settings_service import app_settings_service
-from backend.services.hub_service import hub_service
+from backend.services.hub_service import hub_service, inventory_upload_summary
 from backend.services.transfer_service import get_act_record
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class TransferActReminderService:
     _TASKS_TABLE = "hub_tasks"
 
     def __init__(self, *, database_url: str | None = None) -> None:
+        self.inventory_engine = None
         explicit_database_url = str(database_url or "").strip() or None
         self._database_url = get_app_database_url(explicit_database_url) if (explicit_database_url or is_app_database_configured()) else None
         self._use_app_db = bool(self._database_url)
@@ -624,6 +626,17 @@ class TransferActReminderService:
     ) -> list[dict[str, Any]]:
         """Read-only: open reminders (signed act not uploaded yet), oldest first, with pending groups."""
         safe_limit = max(1, min(int(limit or 50), 200))
+        if self.inventory_engine is not None:
+            with self.inventory_engine.begin() as conn:
+                conn.execute(sql_text("SET TRANSACTION READ ONLY"))
+                rows = conn.execute(sql_text("""
+                    SELECT details FROM pilot_ops.reminders
+                    WHERE details->>'status'='pending'
+                      AND db_id=coalesce(:db,db_id) AND actor=coalesce(:actor,actor)
+                    ORDER BY CAST(details->>'created_at' AS timestamptz), id LIMIT :n
+                """), dict(db=_normalize_text(db_id) or None, actor=assignee_user_id or None, n=safe_limit))
+                return [{key: row.get(key) for key in ("reminder_id", "task_id", "db_id", "assignee_user_id",
+                         "new_employee_name", "created_at", "pending_groups")} for row in rows.scalars()]
         where = ["status = 'open'"]
         params: list[Any] = []
         if _normalize_text(db_id):
@@ -663,9 +676,73 @@ class TransferActReminderService:
                 )
         return result
 
-    def enrich_task(self, task: dict[str, Any]) -> dict[str, Any]:
+    def _inventory_reminders(self, items, *, user=None, detail=False) -> dict[str, dict]:
+        # A visible HUB task alone does not grant inventory access.
+        by_task = {_normalize_text(item.get("id")): item for item in items if item.get("id")}
+        result = self._verified_inventory_reminders(by_task, user=user, detail=detail)
+        # Hide only the system-generated URL for this exact task, even during
+        # an inventory outage. These are response copies, never persisted text.
+        for item in items:
+            key = _normalize_text(item.get("id"))
+            if not key or key in result:
+                continue
+            for field in ("description", "description_preview"):
+                summary = inventory_upload_summary(item, field)
+                if summary:
+                    item[field] = summary
+        return result
+
+    def _verified_inventory_reminders(self, by_task, *, user, detail):
+        engine = self.inventory_engine
+        if engine is None or not by_task or user is None:
+            return {}
+        from backend.services.equipment_pg_tasks import visible_uploads
+
+        actor = user.id
+        authorized = [
+            key for key, item in by_task.items() if actor and item.get("created_by_user_id") == actor
+            and item.get("assignee_user_id") == actor
+        ]
+        try:
+            with engine.begin() as conn:
+                conn.execute(sql_text("SET TRANSACTION READ ONLY"))
+                rows = conn.execute(sql_text("""
+                    SELECT r.id, r.task_id, r.db_id,
+                           CASE WHEN e.state='done' THEN r.details END AS details
+                    FROM pilot_ops.reminders r
+                    LEFT JOIN pilot_ops.task_events e ON e.db_id=r.db_id AND e.actor=r.actor
+                        AND e.task_id=r.task_id AND e.action='create' AND r.actor=:actor
+                        AND r.task_id=ANY(CAST(:allowed AS text[]))
+                    WHERE r.task_id=ANY(CAST(:ids AS text[]))
+                """), {"ids": list(by_task), "actor": actor, "allowed": authorized}).mappings().all()
+        except SQLAlchemyError as exc:
+            logger.warning("Cannot load transfer task links: %s", type(exc).__name__)
+            return {}
+        candidates = []
+        for row in rows:
+            info = row["details"]
+            if info:
+                candidates.append(dict(**row, branches=info["branches"],
+                                       equipment=info["pending_groups"] + info["completed_groups"]))
+        result = {}
+        for row in visible_uploads(candidates, user):
+            info = row["details"]
+            result[row["task_id"]] = {
+                "reminder_id": row["id"], "db_id": row["db_id"],
+                "pending_groups_total": info["pending_groups_total"],
+                "completed_groups_total": info["completed_groups_total"],
+                "pending_groups": info["pending_groups"] if detail else [],
+                "upload_url": self._build_upload_url(
+                    reminder_id=row["id"], task_id=row["task_id"], db_id=row["db_id"]),
+            }
+        return result
+
+    def enrich_task(self, task: dict[str, Any], *, user=None) -> dict[str, Any]:
         item = dict(task or {})
-        reminder = self.get_reminder(task_id=_normalize_text(item.get("id")))
+        task_id = _normalize_text(item.get("id"))
+        reminder = self._inventory_reminders([item], user=user, detail=True).get(task_id)
+        if self.inventory_engine is None:
+            reminder = self.get_reminder(task_id=task_id)
         if not reminder:
             item["integration_kind"] = None
             item["integration_payload"] = None
@@ -681,18 +758,22 @@ class TransferActReminderService:
         }
         return item
 
-    def enrich_tasks(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        normalized_tasks = list(tasks or [])
+    def enrich_tasks(self, tasks: list[dict[str, Any]], *, user=None) -> list[dict[str, Any]]:
+        normalized_tasks = [dict(t) for t in (tasks or [])]
         if not normalized_tasks:
             return []
         if len(normalized_tasks) == 1:
-            return [self.enrich_task(normalized_tasks[0])]
-        return self._enrich_tasks_batch(normalized_tasks)
+            return [self.enrich_task(normalized_tasks[0], user=user)]
+        return self._enrich_tasks_batch(normalized_tasks, user=user)
 
-    def _enrich_tasks_batch(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _enrich_tasks_batch(self, tasks: list[dict[str, Any]], *, user=None) -> list[dict[str, Any]]:
         task_ids = [_normalize_text(task.get("id")) for task in tasks if _normalize_text(task.get("id"))]
         if not task_ids:
             return [dict(task) for task in tasks]
+        if self.inventory_engine is not None:
+            inventory = self._inventory_reminders(tasks, user=user)
+            return [dict(task, integration_kind="transfer_act_upload" if task.get("id") in inventory else None,
+                         integration_payload=inventory.get(task.get("id"))) for task in tasks]
         placeholders = ", ".join(["?"] * len(task_ids))
         with self._lock, self._connect() as conn:
             reminder_rows = conn.execute(
@@ -732,10 +813,16 @@ class TransferActReminderService:
                     pending_counts[reminder_id] = int(row["pending_total"] or 0)
                     completed_counts[reminder_id] = int(row["completed_total"] or 0)
 
+        inventory = self._inventory_reminders(tasks, user=user)
         enriched: list[dict[str, Any]] = []
         for task in tasks:
             item = dict(task or {})
-            reminder = reminders_by_task.get(_normalize_text(item.get("id")))
+            task_id = _normalize_text(item.get("id"))
+            if task_id in inventory:
+                item.update(integration_kind="transfer_act_upload", integration_payload=inventory[task_id])
+                enriched.append(item)
+                continue
+            reminder = reminders_by_task.get(task_id)
             if not reminder:
                 item["integration_kind"] = None
                 item["integration_payload"] = None

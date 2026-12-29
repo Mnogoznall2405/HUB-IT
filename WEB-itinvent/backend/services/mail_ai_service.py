@@ -5,20 +5,13 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 _MONOREPO_ROOT = Path(__file__).resolve().parents[3]
 if str(_MONOREPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_MONOREPO_ROOT))
 
 from shared.llm import OpenRouterClientError, openrouter_client, resolve_model
-from shared.llm.env import read_env
 
-from backend.assistant_gateway.profile import (
-    DEFAULT_ASSISTANT_UPSTREAM_BASE_URL,
-    assistant_upstream_base_url,
-    resolve_assistant_models,
-)
 from backend.services.mail_ai_privacy import (
     UNTRUSTED_EMAIL_SYSTEM_RULE,
     MailAiDisabledError,
@@ -123,52 +116,10 @@ def _extract_summary(payload: dict[str, Any] | None) -> str:
     if not isinstance(payload, dict):
         return ""
     for key in ("summary", "text", "message", "content"):
-        value = payload.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        value = _normalize_text(payload.get(key))
+        if value:
+            return value
     return ""
-
-
-def _summary_opencode_url() -> str | None:
-    """Choose a provider before sending content. Never replay mail to another upstream."""
-    provider = (read_env("MAIL_SUMMARY_PROVIDER") or "auto").lower()
-    if provider == "routerai":
-        return None
-    if provider in {"auto", "opencode"}:
-        url = assistant_upstream_base_url()
-        if url in {DEFAULT_ASSISTANT_UPSTREAM_BASE_URL, "https://opencode.ai/zen/go/v1"} and read_env("OPENCODE_GO_API_KEY"):
-            return url
-        if provider == "auto":
-            return None
-    raise MailAiServiceError("Сервис пересказа не настроен.", code="MAIL_AI_CONFIG", status_code=503)
-
-
-def _summarize_with_opencode(user_prompt: str, base_url: str) -> str:
-    # One isolated completion. No history, agent tools, attachment content or mailbox IDs.
-    completion = openrouter_client.complete_chat_completion(
-        purpose="mail",
-        base_url=base_url,
-        model=resolve_assistant_models()["fast"],
-        session_id=f"mail-summary-{uuid4().hex}",
-        temperature=0.2,
-        max_tokens=2048,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Summarize this business email in Russian in 2-4 short factual sentences. "
-                    "Preserve explicit deadlines and action items. Return only the plain text summary, "
-                    "without markdown, JSON or commentary. " + UNTRUSTED_EMAIL_SYSTEM_RULE
-                ),
-            },
-            {"role": "user", "content": user_prompt},
-        ],
-    )
-    choices = getattr(completion, "choices", None)
-    if not choices or getattr(choices[0], "finish_reason", None) != "stop":
-        return ""
-    content = getattr(getattr(choices[0], "message", None), "content", None)
-    return content.strip() if isinstance(content, str) else ""
 
 
 class MailAiService:
@@ -203,40 +154,30 @@ class MailAiService:
         return payload if isinstance(payload, dict) else {}
 
     def summarize_message(self, message: dict[str, Any]) -> dict[str, str]:
-        upstream = _summary_opencode_url()
-        if not upstream and not openrouter_client.is_configured():
-            raise MailAiServiceError("Сервис пересказа не настроен.", code="MAIL_AI_CONFIG", status_code=503)
+        if not openrouter_client.is_configured():
+            raise MailAiServiceError("AI не настроен: проверьте ROUTERAI_API_KEY в .env и перезапустите backend.")
         _subject, user_prompt = _build_message_prompt(message)
         record_mail_ai_call(chars=len(user_prompt))
         try:
-            if upstream:
-                summary = _summarize_with_opencode(user_prompt, upstream)
-            else:
-                payload = self._complete_json(
-                    system_prompt=(
-                        "You summarize business emails in Russian. "
-                        "Return JSON only: {\"summary\": \"...\"}. "
-                        "Keep the summary concise (2-4 sentences), factual, no markdown. "
-                        + UNTRUSTED_EMAIL_SYSTEM_RULE
-                    ),
-                    user_prompt=user_prompt,
-                    temperature=0.2,
-                    max_tokens=400,
-                    response_schema=SUMMARY_SCHEMA,
-                    schema_name="mail_message_summary",
-                )
-                summary = _extract_summary(payload)
-        except OpenRouterClientError as exc:
-            logger.warning("Mail summary provider failed")
-            raise MailAiServiceError(
-                "Не удалось получить пересказ. Повторите попытку позже.",
-                code="MAIL_AI_UNAVAILABLE", status_code=502,
-            ) from exc
-        if not summary:
-            raise MailAiServiceError(
-                "ИИ не вернул полный пересказ. Повторите попытку.",
-                code="MAIL_AI_EMPTY", status_code=502,
+            payload = self._complete_json(
+                system_prompt=(
+                    "You summarize business emails in Russian. "
+                    "Return JSON only: {\"summary\": \"...\"}. "
+                    "Keep the summary concise (2-4 sentences), factual, no markdown. "
+                    + UNTRUSTED_EMAIL_SYSTEM_RULE
+                ),
+                user_prompt=user_prompt,
+                temperature=0.2,
+                max_tokens=400,
+                response_schema=SUMMARY_SCHEMA,
+                schema_name="mail_message_summary",
             )
+        except OpenRouterClientError as exc:
+            logger.warning("Mail summarize failed: %s", exc)
+            raise MailAiServiceError(str(exc) or "Не удалось получить пересказ от AI.") from exc
+        summary = _extract_summary(payload)
+        if not summary:
+            raise MailAiServiceError("AI вернул пустой пересказ.")
         return {"summary": summary}
 
     def smart_replies(self, message: dict[str, Any]) -> dict[str, list[str]]:

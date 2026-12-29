@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from urllib.parse import quote
 
 from backend.api.deps import (
+    get_current_active_user,
     get_current_admin_user,
     get_current_database_id,
     require_permission,
@@ -188,18 +189,97 @@ async def _require_expected_part_no(
         )
 
 
+async def _hub_catalogs(
+    request: Request,
+    db_id: str | None = Depends(get_current_database_id),
+    user: User = Depends(get_current_active_user),
+):
+    from contextlib import AsyncExitStack, asynccontextmanager
+    from dataclasses import replace
+    from backend.api.v1.database import get_all_db_configs
+    from backend.api.v1.equipment import _postgres_reads, postgres_catalog_scope
+    from backend.database.equipment_pg_context import bind_report_catalogs, equipment_backend
+
+    if equipment_backend() == "sqlserver":
+        yield
+        return
+    scope = request.query_params.get("scope", "current") if request.method == "GET" else "current"
+    target, mode = _resolve_scoped_hub_db(
+        current_user=user, selected_db_id=db_id, requested_scope=scope)
+    if mode == "current":
+        async with asynccontextmanager(postgres_catalog_scope)(request, target, user):
+            yield
+        return
+    async with AsyncExitStack() as stack:
+        catalogs = {}
+        for row in allowlisted_reconcile_db_configs(get_all_db_configs()):
+            catalog = row["id"]
+            pg = await stack.enter_async_context(asynccontextmanager(_postgres_reads)(request, catalog, user))
+            if pg is None:
+                raise HTTPException(503, "База оборудования недоступна")
+            catalogs[catalog] = replace(pg, writable=False)
+        with bind_report_catalogs(catalogs, user):
+            yield
+
+
+async def _inventory_service(
+    branch_no: int | None = Query(None, ge=1),
+    db_id: str | None = Depends(get_current_database_id),
+    user: User = Depends(get_current_active_user),
+):
+    """Only a validated HUB catalog + branch can select the secondary read service."""
+    if branch_no is None:
+        return warehouse_1c_service
+    from backend.services.inventory_1c import inventory_source
+
+    target, _ = _resolve_scoped_hub_db(current_user=user, selected_db_id=db_id)
+    from backend.api.v1.equipment import _branch_scope
+
+    allowed = await _branch_scope(user, target)
+    if allowed is not None and branch_no not in allowed:
+        raise HTTPException(403, "Филиал недоступен")
+    if inventory_source(target, branch_no) == "bsbf":
+        from backend.services.warehouse_1c_bsbf import bsbf_service
+
+        return bsbf_service
+    return warehouse_1c_service
+
+
+InventoryService = Annotated[Any, Depends(_inventory_service)]
+
+
+async def _inventory_comparison(
+    request: Request,
+    inventory: InventoryService = warehouse_1c_service,
+    _=Depends(_hub_catalogs),
+):
+    from backend.services.inventory_1c import comparison_source
+
+    if "branch_no" not in request.query_params:
+        yield
+        return
+    if request.query_params.get("scope", "current").strip().lower() != "current":
+        raise HTTPException(422, "Филиал можно сравнивать только в текущем каталоге")
+    token = comparison_source.set(inventory.source_base)
+    try:
+        yield
+    finally:
+        comparison_source.reset(token)
+
+
 @router.get("/nomenclature/search")
 async def search_nomenclature(
     q: str = Query("", min_length=0, max_length=200),
     limit: int = Query(20, ge=1, le=50),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     routing_key = opaque_routing_user_key(
         getattr(current_user, "id", None),
         username=getattr(current_user, "username", None),
     )
     return await _run_or_raise(
-        warehouse_1c_service.search_nomenclature(
+        inventory.search_nomenclature(
             q, limit, routing_user_key=routing_key or None
         )
     )
@@ -209,6 +289,7 @@ async def search_nomenclature(
 async def search_warehouses(
     q: str = Query("", min_length=0, max_length=200),
     limit: int = Query(20, ge=1, le=100),
+    inventory: InventoryService = warehouse_1c_service,
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
 ):
     routing_key = opaque_routing_user_key(
@@ -216,7 +297,7 @@ async def search_warehouses(
         username=getattr(current_user, "username", None),
     )
     return await _run_or_raise(
-        warehouse_1c_service.search_warehouses(
+        inventory.search_warehouses(
             q, limit, routing_user_key=routing_key or None
         )
     )
@@ -227,13 +308,14 @@ async def suggest_nomenclature(
     text: str = Query("", min_length=0, max_length=500),
     limit: int = Query(20, ge=1, le=50),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     routing_key = opaque_routing_user_key(
         getattr(current_user, "id", None),
         username=getattr(current_user, "username", None),
     )
     return await _run_or_raise(
-        warehouse_1c_service.suggest_nomenclature(
+        inventory.suggest_nomenclature(
             text, limit, routing_user_key=routing_key or None
         )
     )
@@ -242,19 +324,23 @@ async def suggest_nomenclature(
 @router.get("/employee-warehouse")
 async def get_employee_warehouse(
     employee_name: str = Query("", max_length=200),
+    branch_no: int | None = Query(None, ge=1),
     warehouse_ref: str = Query("", max_length=64),
     load_balances: bool = Query(True),
     limit: int = Query(200, ge=1, le=500),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
-    return await _run_or_raise(
-        warehouse_1c_service.get_employee_warehouse(
+    result = await _run_or_raise(
+        inventory.get_employee_warehouse(
+            **({"branch_no": branch_no} if inventory.source_base == "bsbf" else {}),
             employee_name=employee_name,
             warehouse_ref=warehouse_ref,
             load_balances=load_balances,
             balances_limit=limit,
         )
     )
+    return {**result, "source_base": inventory.source_base}
 
 
 @router.get("/dismissed-warehouses")
@@ -267,7 +353,7 @@ async def get_dismissed_employee_warehouses(
     )
 
 
-@router.get("/employee-compare-summary")
+@router.get("/employee-compare-summary", dependencies=[Depends(_hub_catalogs)])
 async def get_employee_compare_summary(
     refresh: bool = Query(False),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
@@ -291,9 +377,10 @@ async def get_balances(
     limit: int = Query(200, ge=1, le=500),
     include_meta: bool = Query(False),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     return await _run_or_raise(
-        warehouse_1c_service.get_balances(
+        inventory.get_balances(
             nomenclature_ref=nomenclature_ref,
             warehouse_ref=warehouse_ref,
             text=q,
@@ -303,7 +390,7 @@ async def get_balances(
     )
 
 
-@router.get("/balances-with-hub")
+@router.get("/balances-with-hub", dependencies=[Depends(_inventory_comparison)])
 async def get_balances_with_hub(
     nomenclature_ref: str = Query(..., max_length=64),
     part_no: str = Query("", max_length=200),
@@ -315,6 +402,7 @@ async def get_balances_with_hub(
     scope: str = Query("current", max_length=16),
     db_id: str | None = Depends(get_current_database_id),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     target_db_id, resolved_scope = _resolve_scoped_hub_db(
         current_user=current_user,
@@ -322,7 +410,7 @@ async def get_balances_with_hub(
         requested_scope=scope,
     )
     return await _run_or_raise(
-        warehouse_1c_service.get_balances_with_hub(
+        inventory.get_balances_with_hub(
             nomenclature_ref=nomenclature_ref,
             part_no=part_no,
             nomenclature_code=nomenclature_code,
@@ -365,13 +453,14 @@ def _loose_part_no_key(code: str) -> str:
     return db_queries._normalize_hub_part_no_text(code).translate(_LAT_TO_CYR)
 
 
-@router.get("/missing-warehouse-hints")
+@router.get("/missing-warehouse-hints", dependencies=[Depends(_inventory_comparison)])
 async def get_missing_warehouse_hints(
     codes: str = Query("", max_length=2000),
     inv_nos: str = Query("", max_length=4000),
     employee_name: str = Query("", max_length=300),
     db_id: str | None = Depends(get_current_database_id),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     """Hints for a task when the employee has no matched 1C warehouse.
 
@@ -456,7 +545,7 @@ async def get_missing_warehouse_hints(
         # Сначала резолвим номенклатуру по коду → остатки по ref: текстовый
         # поиск склеивает «ЦБ-00159398» в токен без дефиса и теряет такие коды.
         try:
-            nom_results = await warehouse_1c_service.search_nomenclature(code, limit=10)
+            nom_results = await inventory.search_nomenclature(code, limit=10)
         except Exception:
             nom_results = []
         for nom in nom_results or []:
@@ -466,14 +555,14 @@ async def get_missing_warehouse_hints(
             if not ref:
                 continue
             try:
-                rows = await warehouse_1c_service.get_balances(nomenclature_ref=ref, limit=200)
+                rows = await inventory.get_balances(nomenclature_ref=ref, limit=200)
                 balance_rows.extend(rows or [])
             except Exception as exc:
                 balance_error = str(exc)[:200]
         if not balance_rows:
             for variant in _code_search_variants(code):
                 try:
-                    rows = await warehouse_1c_service.get_balances(text=variant, limit=200)
+                    rows = await inventory.get_balances(text=variant, limit=200)
                     balance_rows.extend(rows or [])
                 except Exception as exc:
                     balance_error = str(exc)[:200]
@@ -573,8 +662,9 @@ async def get_missing_warehouse_hints(
     }
 
 
-@router.get("/nomenclature/match-to-hub")
+@router.get("/nomenclature/match-to-hub", dependencies=[Depends(_inventory_comparison)])
 async def match_nomenclature_to_hub(
+    inventory: InventoryService = warehouse_1c_service,
     nomenclature_code: str = Query("", max_length=200),
     nomenclature_name: str = Query("", max_length=500),
     nomenclature_ref: str = Query("", max_length=64),
@@ -593,7 +683,7 @@ async def match_nomenclature_to_hub(
         requested_scope=scope,
     )
     return await _run_or_raise(
-        warehouse_1c_service.match_nomenclature_to_hub(
+        inventory.match_nomenclature_to_hub(
             nomenclature_code=nomenclature_code,
             nomenclature_name=nomenclature_name,
             nomenclature_ref=nomenclature_ref,
@@ -656,9 +746,10 @@ async def get_movements(
     cursor: str = Query("", max_length=512),
     include_meta: bool = Query(False),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     return await _run_or_raise(
-        warehouse_1c_service.get_movements(
+        inventory.get_movements(
             nomenclature_ref=nomenclature_ref,
             warehouse_ref=warehouse_ref,
             series_ref=series_ref,
@@ -679,9 +770,10 @@ async def get_warehouse_movements(
     limit: int = Query(100, ge=1, le=500),
     cursor: str = Query("", max_length=512),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     return await _run_or_raise(
-        warehouse_1c_service.get_warehouse_movements(
+        inventory.get_warehouse_movements(
             warehouse_ref=warehouse_ref,
             date_from=date_from or None,
             date_to=date_to or None,
@@ -695,8 +787,9 @@ async def get_warehouse_movements(
 async def get_movement_detail(
     registrar_ref: str = Query(..., max_length=64),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
-    return await _run_or_raise(warehouse_1c_service.get_movement_detail(registrar_ref))
+    return await _run_or_raise(inventory.get_movement_detail(registrar_ref))
 
 
 @router.get("/movements/files/{file_ref}")
@@ -704,9 +797,10 @@ async def download_movement_file(
     file_ref: str,
     registrar_ref: str = Query(..., max_length=64),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     payload = await _run_or_raise(
-        warehouse_1c_service.get_movement_file(registrar_ref, file_ref)
+        inventory.get_movement_file(registrar_ref, file_ref)
     )
     filename = str(payload.get("name") or "file.bin")
     ascii_name = filename.encode("ascii", "ignore").decode("ascii") or "file.bin"
@@ -730,12 +824,15 @@ async def get_movement_file_preview(
     file_ref: str,
     registrar_ref: str = Query(..., max_length=64),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
+    branch_no: Annotated[int | None, Query(ge=1)] = None,
 ):
     preview = await run_in_threadpool(
-        warehouse_1c_service.get_movement_file_preview_state,
+        inventory.get_movement_file_preview_state,
         user_id=int(current_user.id),
         registrar_ref=registrar_ref,
         file_ref=file_ref,
+        **({"branch_no": branch_no} if branch_no else {}),
     )
     preview_status = str(preview.get("status") or "queued").strip().lower()
     if preview_status == "ready":
@@ -755,12 +852,15 @@ async def download_movement_file_preview_pdf(
     file_ref: str,
     registrar_ref: str = Query(..., max_length=64),
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
+    branch_no: Annotated[int | None, Query(ge=1)] = None,
 ):
     preview = await run_in_threadpool(
-        warehouse_1c_service.get_movement_file_preview_artifact,
+        inventory.get_movement_file_preview_artifact,
         user_id=int(current_user.id),
         registrar_ref=registrar_ref,
         file_ref=file_ref,
+        **({"branch_no": branch_no} if branch_no else {}),
     )
     preview_status = str(preview.get("status") or "queued").strip().lower()
     if preview_status != "ready":
@@ -818,7 +918,7 @@ async def sync_catalog(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@router.get("/reconcile/coverage")
+@router.get("/reconcile/coverage", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_coverage(
     scope: str = Query("current", max_length=16),
     db_id: str | None = Depends(get_current_database_id),
@@ -836,7 +936,7 @@ async def reconcile_coverage(
     )
 
 
-@router.post("/reconcile/migrate-legacy")
+@router.post("/reconcile/migrate-legacy", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_migrate_legacy_projection(
     dry_run: bool = Query(True),
     confirm: bool = Query(False),
@@ -870,7 +970,7 @@ async def reconcile_migrate_legacy_projection(
     )
 
 
-@router.post("/reconcile/warehouse-owner-links")
+@router.post("/reconcile/warehouse-owner-links", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_set_warehouse_owner_link(
     payload: WarehouseOwnerLinkRequest = Body(...),
     db_id: str | None = Depends(get_current_database_id),
@@ -915,7 +1015,7 @@ async def reconcile_set_warehouse_owner_link(
     return {"hub_db_id": target_db or "", "link": link}
 
 
-@router.post("/reconcile/employee-owner-links")
+@router.post("/reconcile/employee-owner-links", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_set_employee_owner_link(
     payload: EmployeeOwnerLinkRequest = Body(...),
     db_id: str | None = Depends(get_current_database_id),
@@ -960,7 +1060,7 @@ async def reconcile_set_employee_owner_link(
     return {"hub_db_id": target_db or "", "link": link}
 
 
-@router.get("/reconcile/queue")
+@router.get("/reconcile/queue", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_queue(
     queue: str = Query("pending", max_length=32),
     q: str = Query("", max_length=200),
@@ -991,7 +1091,7 @@ async def reconcile_queue(
     )
 
 
-@router.get("/reconcile/owner-mismatches")
+@router.get("/reconcile/owner-mismatches", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_owner_mismatches(
     employee_name: str = Query("", max_length=200),
     warehouse_ref: str = Query("", max_length=64),
@@ -1017,7 +1117,7 @@ async def reconcile_owner_mismatches(
     )
 
 
-@router.get("/reconcile/hub-over-1c")
+@router.get("/reconcile/hub-over-1c", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_hub_over_1c(
     limit: int = Query(50, ge=1, le=200),
     cursor: str = Query("", max_length=512),
@@ -1037,7 +1137,7 @@ async def reconcile_hub_over_1c(
     )
 
 
-@router.get("/reconcile/item-suggestions")
+@router.get("/reconcile/item-suggestions", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_item_suggestions(
     inv_no: str = Query("", max_length=64),
     model_name: str = Query("", max_length=500),
@@ -1071,19 +1171,22 @@ async def reconcile_item_suggestions(
 async def check_part_nos(
     payload: Warehouse1CPartNoCheckRequest = Body(...),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
-    """PART_NO values that have no nomenclature with that code in the 1C snapshot (no 1C call)."""
-    return await run_in_threadpool(warehouse_1c_service.check_nomenclature_codes, payload.codes)
+    if inventory.source_base == "bsbf":
+        return await _run_or_raise(inventory.check_inventory_codes(payload.codes))
+    return await run_in_threadpool(inventory.check_nomenclature_codes, payload.codes)
 
 
 @router.post("/balances/batch")
 async def get_balances_batch(
     payload: Warehouse1CBalanceBatchRequest = Body(...),
     _: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: InventoryService = warehouse_1c_service,
 ):
     """Fetch up to 50 nomenclature balances in one bounded 1C query."""
     return await _run_or_raise(
-        warehouse_1c_service.get_balances_batch(
+        inventory.get_balances_batch(
             nomenclature_refs=payload.nomenclature_refs,
             warehouse_ref=payload.warehouse_ref or "",
             limit_per_nomenclature=payload.limit_per_nomenclature,
@@ -1091,7 +1194,7 @@ async def get_balances_batch(
     )
 
 
-@router.post("/reconcile/apply-part-no")
+@router.post("/reconcile/apply-part-no", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_apply_part_no(
     payload: ReconcileApplyPartNoRequest = Body(...),
     db_id: str | None = Depends(get_current_database_id),
@@ -1136,7 +1239,7 @@ async def reconcile_apply_part_no(
     )
 
 
-@router.post("/reconcile/mark-not-in-1c")
+@router.post("/reconcile/mark-not-in-1c", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_mark_not_in_1c(
     payload: ReconcileMarkNotIn1CRequest = Body(...),
     db_id: str | None = Depends(get_current_database_id),
@@ -1179,7 +1282,7 @@ async def reconcile_mark_not_in_1c(
     )
 
 
-@router.post("/reconcile/auto-link")
+@router.post("/reconcile/auto-link", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_auto_link(
     payload: ReconcileAutoLinkRequest | None = Body(default=None),
     db_id: str | None = Depends(get_current_database_id),
@@ -1214,7 +1317,7 @@ async def reconcile_auto_link(
     )
 
 
-@router.post("/reconcile/ai-suggest")
+@router.post("/reconcile/ai-suggest", dependencies=[Depends(_hub_catalogs)])
 async def reconcile_ai_suggest(
     payload: ReconcileAiSuggestRequest | None = Body(default=None),
     db_id: str | None = Depends(get_current_database_id),

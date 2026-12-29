@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -109,6 +110,33 @@ def _person_identity(person: dict[str, Any]) -> str:
     full_name = normalize_search_text(person.get("full_name"))
     department_code = normalize_text(person.get("department_code")).casefold()
     return f"person:{full_name}|department:{department_code}" if full_name else ""
+
+
+_UNIT_ROLES = {
+    "отдел": "отдела", "управление": "управления", "служба": "службы",
+    "департамент": "департамента", "группа": "группы", "сектор": "сектора",
+    "бюро": "бюро", "участок": "участка", "цех": "цеха", "филиал": "филиала",
+}
+
+
+def _matches_unit_role(title: str, position: str) -> bool:
+    # Only the whole role can match. A shift lead, deputy or project lead
+    # inside a department must never stand in for its department head.
+    if title == "бухгалтерия" and position == "главный бухгалтер":
+        return True
+    for unit in title.split():
+        inflected = _UNIT_ROLES.get(unit)
+        if not inflected:
+            continue
+        roles = {"начальник", "руководитель"}
+        if unit in {"департамент", "филиал"}:
+            roles.add("директор")
+        for role in roles:
+            base = f"{role} {inflected}"
+            if position == base or (title.startswith(unit + " ") and position == base + title[len(unit):]):
+                return True
+        return False
+    return False
 
 
 def _infer_node_type(department: str) -> str:
@@ -808,6 +836,72 @@ class CompanyStructureService:
         if not path.is_file():
             raise ValueError("Photo not found")
         return path
+
+    def find_department_heads(self, queries: list[str]) -> list[dict[str, Any]]:
+        """Resolve a batch against one tree. Never infer a head from child units or title-only links."""
+        nodes = []
+
+        def visit(children, path):
+            for node in children:
+                title = normalize_text(node.get("title"))
+                names = [*path, title]
+                nodes.append((normalize_search_text(title), names, node))
+                visit(node.get("children") or [], names)
+
+        visit(self.get_tree()["items"], [])
+        by_code = {}
+        for person in address_book_service.load_cache().get("items") or []:
+            if isinstance(person, dict) and (code := normalize_text(person.get("department_code"))):
+                by_code.setdefault(code, []).append(person)
+
+        results = []
+        for query in queries:
+            key = normalize_search_text(query)
+            matches = [row for row in nodes if row[0] == key]
+            exact = bool(matches)
+            if not exact:
+                tokens = key.split()
+                numbers = re.findall(r"\d+", key)
+                matches = [
+                    row for row in nodes
+                    if all(token in row[0] for token in tokens)
+                    and (not numbers or re.findall(r"\d+", row[0]) == numbers)
+                ]
+            if not matches:
+                results.append({"query": query, "status": "not_found"})
+                continue
+            if len(queries) > 1 and len(matches) > 1:
+                # A batch represents one row per query. A single lookup returns
+                # the possible paths for disambiguation without guessing a head.
+                results.append({"query": query, "status": "ambiguous", "match_count": len(matches)})
+                continue
+            for title, path, node in matches[:10]:
+                item = {"query": query, "title": path[-1], "path": path, "head_name": None, "head_position": None}
+                results.append(item)
+                if len(matches) > 1:
+                    item.update(status="ambiguous", match_count=len(matches))
+                    continue
+                if not exact:
+                    item["status"] = "partial"
+                    continue
+                if node.get("person_name"):
+                    item.update(status="confirmed", head_name=node["person_name"],
+                                head_position=node.get("person_position") or None)
+                    continue
+                candidates = {}
+                for code in node.get("department_codes") or []:
+                    for person in by_code.get(code, []):
+                        if normalize_text(person.get("full_name")) and _matches_unit_role(
+                            title, normalize_search_text(person.get("position"))
+                        ):
+                            candidates[_person_identity(person)] = person
+                if len(candidates) == 1:
+                    person = next(iter(candidates.values()))
+                    item.update(status="by_position", candidate_name=normalize_text(person["full_name"]),
+                                candidate_position=normalize_text(person["position"]))
+                else:
+                    item["status"] = "multiple_candidates" if candidates else "unknown"
+        return results
 
     def search_directory(self, query: str, *, limit: int = 30) -> dict[str, Any]:
         """Search org nodes and safe employee fields, including work contacts only."""

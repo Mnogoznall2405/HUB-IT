@@ -577,6 +577,51 @@ def test_completion_preserves_offered_tools_regardless_of_phrasing(assistant_run
         assert selected[-1] == wanted
 
 
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("reason", ["repetition", "length", "content_filter", "stop"])
+def test_failed_completion_discards_all_tools(assistant_runtime, monkeypatch, stream, reason):
+    complete = {"index": 0, "id": "call_0", "type": "function",
+                "function": {"name": "docs_create_xlsx", "arguments": "{}"}}
+    call = {"index": 1, "id": "call_1", "type": "function",
+            "function": {"name": "docs_convert_document", "arguments": '{"path":"input/bbbb'}}
+    def provider(**kwargs):
+        if not stream:
+            return {"choices": [{"message": {"tool_calls": [complete, call]}, "finish_reason": reason}]}
+        return iter([
+            {"choices": [{"delta": {"tool_calls": [complete, call]}}]},
+            {"choices": [{"delta": {}, "finish_reason": reason}]},
+        ])
+
+    method = "stream_chat_completion" if stream else "complete_chat_completion"
+    monkeypatch.setattr(assistant_gateway.openrouter_client, method, provider)
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(stream=stream), headers=_grant_headers(assistant_runtime),
+    )
+    assert response.status_code == (200 if stream else 422)
+    assert "input/bbbb" not in response.text and "tool_calls" not in response.text
+    assert "docs_create_xlsx" not in response.text
+    if reason == "repetition":
+        assert "повтор" in response.text
+    if stream:
+        assert response.text.endswith("data: [DONE]\n\n")
+
+
+def test_complete_streamed_tool_keeps_all_arguments(assistant_runtime, monkeypatch):
+    def provider(**kwargs):
+        for part in ('{"column":', '3}'):
+            yield {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": part}}]}}]}
+        yield {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}
+
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", provider)
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions", json=_chat_payload(), headers=_grant_headers(assistant_runtime),
+    )
+    chunks = [json.loads(line[6:])["choices"][0] for line in response.text.splitlines() if line.startswith("data: {")]
+    args = "".join(c["delta"]["tool_calls"][0]["function"]["arguments"] for c in chunks[:-1])
+    assert json.loads(args) == {"column": 3} and chunks[-1]["finish_reason"] == "tool_calls"
+
+
 def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alias(
     assistant_runtime,
     monkeypatch,
@@ -1517,11 +1562,16 @@ def test_history_user_isolation(assistant_runtime, assistant_history_db, monkeyp
     headers = _history_headers(assistant_runtime)
     assert _post_history(assistant_runtime, _reserve(session, "msg_iso", "user a prompt", 0), headers).status_code == 200
 
+    checkpoint = {"session_id": session, "input_id": "msg_iso", "text": "first part", "progress": True,
+                  "work": {"steps": ["docs_read_pages"]}}
+    assert _post_history(assistant_runtime, checkpoint, headers).status_code == 200
     other_jwt = create_access_token({"sub": "assistant-other", "user_id": 77, "session_id": assistant_runtime.session_id})
     other_headers = {
         "Authorization": f"Bearer {other_jwt}",
         "X-Hub-Binding-Id": grants.assistant_binding_id(77, grants.assistant_session_generation(assistant_runtime.session_id)),
     }
+    assert _post_history(assistant_runtime, checkpoint, other_headers).status_code == 409
+    assert assistant_history.pending_prompt(77, session, "msg_iso") is None
     turns = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=other_headers)
     assert turns.status_code == 200
     assert turns.json()["turns"] == []
@@ -1540,6 +1590,179 @@ def test_history_pending_turn_included_and_positions_ascending(assistant_runtime
     turns = response.json()["turns"]
     assert [turn["position"] for turn in turns] == [1, 2]
     assert turns[1]["reply"] is None and turns[1]["completed_ms"] is None
+
+
+def test_history_progress_survives_interruption_across_logins(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("d")
+    headers = _history_headers(assistant_runtime)
+    assistant_runtime.active_sessions.add("second-device")
+    second = _history_headers(assistant_runtime, session_id="second-device")
+    path = f"/api/v1/assistant/history?session_id={session}"
+    uid = assistant_runtime.raw_user["id"]
+    request = _reserve(session, "msg_p", "Подготовь сводку", 0)
+    assert _post_history(assistant_runtime, request, headers).status_code == 200
+    checkpoint = {"session_id": session, "input_id": "msg_p", "text": "Скидка 5%_а", "progress": True}
+    longer = dict(checkpoint, text=checkpoint["text"] + ". Суммы сверены.")
+    for payload in (checkpoint, longer, longer):
+        assert _post_history(assistant_runtime, payload, headers).status_code == 200
+    # Delayed and divergent writes cannot roll back progress, even with SQL wildcards.
+    for payload in (checkpoint, dict(longer, text="Скидка 5руб. А" + "x" * 50)):
+        assert _post_history(assistant_runtime, payload, headers).status_code == 409
+    assert assistant_history.pending_prompt(uid, session, "msg_p") == request["text"]
+    pending, = assistant_runtime.client.get(path, headers=second).json()["turns"]
+    assert pending["progress"] == longer["text"]
+    assert pending["reply"] is pending["reply_id"] is pending["completed_ms"] is None
+    assert _post_history(assistant_runtime, _reserve(session, "msg_next", "Продолжай", 1), second).status_code == 409
+    terminal = _complete(session, "msg_p", "msg_idle", "")
+    for device in (headers, second):
+        assert _post_history(assistant_runtime, terminal, device).status_code == 200
+    assert assistant_history.pending_prompt(uid, session, "msg_p") is None
+    closed, = assistant_runtime.client.get(path, headers=second).json()["turns"]
+    assert closed["reply"].startswith("Ответ прерван.")
+    assert "не повторяйте" in closed["reply"] and closed["reply"].endswith(longer["text"])
+    assert "progress" not in closed and closed["reply_id"] == terminal["reply_id"]
+    assert _post_history(assistant_runtime, dict(terminal, text=closed["reply"]), second).status_code == 409
+    assert _post_history(assistant_runtime, _reserve(session, "msg_next", "Продолжай", 1), second).status_code == 200
+
+
+def test_history_progress_replaced_by_literal_final_reply(assistant_runtime, assistant_history_db) -> None:
+    headers = _history_headers(assistant_runtime)
+    session = _ses("x")
+    assert _post_history(assistant_runtime, _reserve(session, "msg_in", "Сверь", 0), headers).status_code == 200
+    checkpoint = {"session_id": session, "input_id": "msg_in", "text": "📝" * 4096, "progress": True}
+    assert _post_history(assistant_runtime, checkpoint, headers).status_code == 200
+    # Even a literal transcript of the internal marker is a normal assistant
+    # answer, and a delayed empty settlement cannot claim it as a retry.
+    final = _complete(session, "msg_in", "msg_out", "\x1eHUB-assistant:interrupted:пример")
+    assert _post_history(assistant_runtime, final, headers).status_code == 200
+    assert _post_history(assistant_runtime, final, headers).status_code == 200
+    assert _post_history(assistant_runtime, dict(final, text=""), headers).status_code == 409
+    row, = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert row["reply"] == final["text"] and "progress" not in row
+
+
+def test_history_progress_races_final_reply(assistant_runtime, assistant_history_db) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    headers = _history_headers(assistant_runtime)
+    session = _ses("z")
+    assert _post_history(assistant_runtime, _reserve(session, "msg_in", "Сверь", 0), headers).status_code == 200
+    checkpoint = {"session_id": session, "input_id": "msg_in", "text": "📝" * 4096, "progress": True}
+    for bad in (dict(checkpoint, text="x" * 4097), dict(checkpoint, text=" "), dict(checkpoint, reply_id="msg_out"),
+                dict(checkpoint, expected_position=1)):
+        assert _post_history(assistant_runtime, bad, headers).status_code == 422
+    final = _complete(session, "msg_in", "msg_out", "Сверка завершена")
+    barrier = threading.Barrier(2)
+
+    def send(payload):
+        barrier.wait(timeout=10)
+        return _post_history(assistant_runtime, payload, headers).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        progress_status, final_status = pool.map(send, [checkpoint, final])
+    assert progress_status in (200, 409) and final_status == 200
+    assert _post_history(assistant_runtime, checkpoint, headers).status_code == 409
+    row, = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert "progress" not in row and row["reply"] == final["text"] and row["reply_id"] == final["reply_id"]
+
+
+def test_history_work_cross_device_without_granting_actions(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("w")
+    path = f"/api/v1/assistant/history?session_id={session}"
+    headers = _history_headers(assistant_runtime)
+    assistant_runtime.active_sessions.add("second-device")
+    second = _history_headers(assistant_runtime, session_id="second-device")
+    request = _reserve(session, "msg_in", "Сверь показатели.", 0)
+    assert _post_history(assistant_runtime, request, headers).status_code == 200
+    card = "8f02ee91-3f39-4ab8-9d06-b6abf537f8c3"
+    file = {"name": "Итоги.xlsx", "sha256": "a" * 64, "size": 4152}
+    work = {"steps": ["docs_read_pages"], "files": [file], "cards": [card]}
+    part = {"session_id": session, "input_id": "msg_in", "progress": True, "text": "", "work": work}
+    assert _post_history(assistant_runtime, part, _user_headers(assistant_runtime)).status_code == 409
+    assert _post_history(assistant_runtime, part, headers).status_code == 200
+    pending, = assistant_runtime.client.get(path, headers=second).json()["turns"]
+    assert pending["work"] == work and pending["reply"] is None and not pending.get("progress")
+    assert _post_history(assistant_runtime, dict(part, text="Проверяю суммы"), headers).status_code == 200
+    richer = dict(work, steps=[*work["steps"], "docs_read_pages", "docs_edit_xlsx"])
+    assert _post_history(assistant_runtime, dict(part, work=richer), second).status_code == 200
+    # Reading another page uses the same tool. Preserve both executions.
+    stale = dict(work, steps=["docs_read_pages", "docs_edit_xlsx"])
+    assert _post_history(assistant_runtime, dict(part, work=stale), headers).status_code == 409
+    assert _post_history(assistant_runtime, part, headers).status_code == 409
+    current, = assistant_runtime.client.get(path, headers=second).json()["turns"]
+    assert current["work"] == richer and current["progress"] == "Проверяю суммы"
+    final = _complete(session, "msg_in", "msg_reply", "Суммы сверены.")
+    assert _post_history(assistant_runtime, final, second).status_code == 200
+    assert _post_history(assistant_runtime, part, headers).status_code == 409
+    row, = assistant_runtime.client.get(path, headers=headers).json()["turns"]
+    assert row["work"] == richer and row["reply"] == final["text"]
+    assert "_resume_card_id" not in row
+    with assistant_history_db() as db:
+        assert db.scalars(sa_select(AppAssistantTurn)).one().resume_card_id is None
+
+
+def test_history_work_rejects_unsafe_payloads(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("w")
+    headers = _history_headers(assistant_runtime)
+    request = _reserve(session, "msg_in", "Сверь", 0)
+    assert _post_history(assistant_runtime, dict(request, work={"steps": ["docs_read"]}), headers).status_code == 422
+    assert _post_history(assistant_runtime, request, headers).status_code == 200
+    checkpoint = {"session_id": session, "input_id": "msg_in", "progress": True, "text": ""}
+    card = "8f02ee91-3f39-4ab8-9d06-b6abf537f8c3"
+    file = {"name": "Итоги.xlsx", "sha256": "a" * 64, "size": 12}
+    unsafe = [
+        {}, {"steps": ["office mail"]}, {"steps": ["x"] * 25}, {"steps": ["x" * 97]},
+        {"steps": ["mail"], "output": "private result"}, {"cards": ["abc"]}, {"cards": [card.upper()]},
+        {"cards": [card] * 9}, {"files": [file] * 9}, {"files": [dict(file, size=0)]},
+        {"files": [dict(file, size=True)]}, {"files": [dict(file, sha256="F" * 64)]},
+        {"files": [dict(file, path="/files/secret")]}, {"cards": [card], "resume_card_id": card},
+        *({"files": [dict(file, name=name)]} for name in (
+            "../test", "C:\\a.xlsx", "x:stream", ".", "..", "aux.xlsx", "file. ", "x\n.xlsx", "a" * 181,
+            "photo\u202egpj.exe",
+        )),
+    ]
+    for work in unsafe:
+        assert _post_history(assistant_runtime, dict(checkpoint, work=work), headers).status_code == 422
+    assert _post_history(assistant_runtime, dict(checkpoint, text="x", resume_card_id=card), headers).status_code == 422
+    row, = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert not row.get("work") and not row.get("progress")
+
+
+def test_history_work_repeated_steps_survive_final_snapshot(assistant_runtime, assistant_history_db) -> None:
+    session = _ses("r")
+    headers = _history_headers(assistant_runtime)
+    assert _post_history(assistant_runtime, _reserve(session, "msg_i", "Сверь файлы", 0), headers).status_code == 200
+    first = {"session_id": session, "input_id": "msg_i", "progress": True, "text": "", "work": {"steps": ["read"]}}
+    assert _post_history(assistant_runtime, first, headers).status_code == 200
+    steps = ["read", "read", "compare", "read"]
+    final = dict(_complete(session, "msg_i", "msg_r", "Файлы сверены"), work={"steps": steps})
+    assert _post_history(assistant_runtime, final, headers).status_code == 200
+    row, = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert row["work"]["steps"] == steps
+
+
+def test_history_work_completion_race(assistant_runtime, assistant_history_db) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    session = _ses("x")
+    headers = _history_headers(assistant_runtime)
+    assert _post_history(assistant_runtime, _reserve(session, "msg_i", "Сравни документы", 0), headers).status_code == 200
+    part = {"session_id": session, "input_id": "msg_i", "progress": True, "text": "", "work": {"steps": ["read"]}}
+    assert _post_history(assistant_runtime, part, headers).status_code == 200
+    latest = dict(part, work={"steps": ["read", "compare"]})
+    final = dict(_complete(session, "msg_i", "msg_r", "Отчёт подготовлен"), work={"steps": ["report"]})
+    barrier = threading.Barrier(2)
+
+    def send(payload):
+        barrier.wait(timeout=10)
+        return _post_history(assistant_runtime, payload, headers).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        progress_status, final_status = pool.map(send, [latest, final])
+    assert progress_status in (200, 409) and final_status == 200
+    row, = assistant_runtime.client.get(f"/api/v1/assistant/history?session_id={session}", headers=headers).json()["turns"]
+    assert row["work"]["steps"] == (["read", "compare", "report"] if progress_status == 200 else ["read", "report"])
+    assert row["reply"] == final["text"]
 
 
 def test_history_pagination(assistant_runtime, assistant_history_db) -> None:
@@ -1641,6 +1864,9 @@ def test_history_conflicts(assistant_runtime, assistant_history_db) -> None:
             .where(AppAssistantTurn.user_id == uid, AppAssistantTurn.session_id == session)
             .values(created_ms=aged)
         )
+    assert assistant_history.pending_prompt(uid, session, "msg_c1") is None
+    outdated = {"session_id": session, "input_id": "msg_c1", "text": "old", "progress": True}
+    assert _post_history(assistant_runtime, outdated, headers).status_code == 409
     assert _post_history(assistant_runtime, _reserve(session, "msg_c2", "next", 1), headers).status_code == 200
     assert _post_history(assistant_runtime, _complete(session, "msg_c2", "msg_rc2", "done"), headers).status_code == 200
 
@@ -1751,8 +1977,8 @@ def test_history_migration_upgrade_twice_and_downgrade() -> None:
         / "WEB-itinvent/backend/alembic/versions/20261224_0192_assistant_turns.py"
     )
 
-    def migration(connection):
-        namespace = runpy.run_path(str(revision_path))
+    def migration(connection, path=revision_path):
+        namespace = runpy.run_path(str(path))
         operations = Operations(MigrationContext.configure(connection))
         namespace["upgrade"].__globals__["op"] = operations
         namespace["downgrade"].__globals__["op"] = operations
@@ -1776,6 +2002,22 @@ def test_history_migration_upgrade_twice_and_downgrade() -> None:
         assert "ix_app_assistant_turn_recent" in indexes
         # Idempotent re-run (upgrade twice) must not fail or duplicate anything.
         namespace["upgrade"]()
+        work = migration(connection, revision_path.with_name("20261229_0194_assistant_work.py"))
+        table = sa.Table("assistant_turns", sa.MetaData(), autoload_with=connection)
+        connection.execute(table.insert().values(
+            user_id=42, session_id=_ses("x"), input_id="msg_i", position=1, created_ms=5, prompt="Сверь",
+        ))
+        work["upgrade"]()
+        work["upgrade"]()
+        upgraded = sa.Table("assistant_turns", sa.MetaData(), autoload_with=connection)
+        assert connection.execute(sa.select(upgraded.c.work_state_json, upgraded.c.resume_card_id)).one() == (None, None)
+        connection.execute(upgraded.update().values(work_state_json='{"steps":["read"]}'))
+        work["downgrade"]()
+        work["downgrade"]()
+        assert {c["name"] for c in sa.inspect(connection).get_columns("assistant_turns")} == columns
+        assert connection.scalar(sa.select(table.c.prompt)) == "Сверь"
+        assert {tuple(i["column_names"]) for i in sa.inspect(connection).get_unique_constraints("assistant_turns")} == uniques
+        assert {i["name"] for i in sa.inspect(connection).get_indexes("assistant_turns")} == indexes
         namespace["downgrade"]()
         assert not sa.inspect(connection).has_table("assistant_turns")
         # Downgrade is repeatable-safe as well because of the existence guards.

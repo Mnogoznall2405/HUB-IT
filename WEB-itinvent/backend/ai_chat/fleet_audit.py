@@ -488,23 +488,23 @@ def _fleet_workbook_from_audit(audit, database_id, branch):
 
 
 def cleaning_workbook(user, database_id, branch, days, scope="selected"):
+    from backend.ai_chat.inventory_scope import works_manager
     from backend.ai_chat.report_scope import combine_cleaning_reports, report_databases
     from backend.ai_chat.tools.itinvent_works import permitted_branches
-    from backend.json_db.works import WorksManager
 
     targets = report_databases(user, database_id, scope)
     now = datetime.now()
-    manager = WorksManager(strict_inventory=True)
     reports = {}
     for target in targets:
-        allowed = permitted_branches(user, target)
-        if branch:
-            allowed = {branch.casefold()} if allowed is None else allowed & {branch.casefold()}
         try:
-            reports[target] = manager.get_pc_cleaning_statistics(
-                period_days=days, db_name=target, visible_branches=allowed, include_inventory=True,
-                start_at=now - timedelta(days=days), until=now,
-            )
+            with works_manager(target, report=scope == "all") as manager:
+                allowed = permitted_branches(user, target)
+                if branch:
+                    allowed = {branch.casefold()} if allowed is None else allowed & {branch.casefold()}
+                reports[target] = manager.get_pc_cleaning_statistics(
+                    period_days=days, db_name=target, visible_branches=allowed, include_inventory=True,
+                    start_at=now - timedelta(days=days), until=now,
+                )
         except Exception as exc:
             raise ValueError(f"Нет полного отчёта: недоступна база {target}.") from exc
     report = combine_cleaning_reports(reports)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import mimetypes
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ from sqlalchemy import event, inspect, text as sa_text
 
 from backend.appdb.db import get_app_database_url, get_app_engine, initialize_app_schema, is_app_database_configured
 from backend.appdb.sql_compat import SqlAlchemyCompatConnection
+from backend.services import task_control
 from backend.config import config
 from backend.db_schema import schema_name
 from local_store import get_local_store
@@ -170,6 +172,20 @@ class _AfterCommitConnection:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def inventory_upload_summary(task: dict[str, Any], field: str = "description") -> str | None:
+    """Recognize the generated task URL for redaction and denial only, never to grant access."""
+    key = str(task.get("id") or "")
+    text = task.get(field) or ""
+    if not key or not text.startswith("Передано единиц оборудования — "):
+        return None
+    match = re.fullmatch(
+        r"(Передано единиц оборудования — [0-9]+\.) /database\?upload_act=1"
+        r"&reminder_id=[0-9a-f]{32}&source_task_id=" + re.escape(key) + r"&db_id=[-+.A-Za-z0-9_%~]*",
+        text,
+    )
+    return match.group(1) if match else None
 
 
 def _normalize_text(value: Any, default: str = "") -> str:
@@ -611,6 +627,27 @@ class TaskCanvasTooLarge(ValueError):
     """Raised when the serialized task canvas exceeds its storage limit."""
 
 
+ALLOWED_UPLOAD_EXTENSIONS = {
+    "pdf",
+    "doc",
+    "docx",
+    "xls",
+    "xlsx",
+    "ppt",
+    "pptx",
+    "jpg",
+    "jpeg",
+    "png",
+    "txt",
+    "zip",
+}
+
+
+def validate_task_document_name(name: str) -> None:
+    if Path(str(name or "")).suffix.lower().lstrip(".") not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise ValueError("Task attachment: unsupported file type")
+
+
 class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     _DEFAULT_TASK_PROJECT_ID = "general-tasks"
     _DEFAULT_TASK_PROJECT_NAME = "Общие задачи"
@@ -1026,6 +1063,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             self._TASK_COMMENT_READS_TABLE,
             self._TASK_COMMENTS_TABLE,
             self._TASK_STATUS_LOG_TABLE,
+            task_control.LOG,
             self._NOTIF_TABLE,
             self._NOTIF_READS_TABLE,
             self._TASK_EMAIL_OUTBOX_TABLE,
@@ -7531,6 +7569,38 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if not validated_project_id:
             raise ValueError("project_id is required")
 
+    @contextmanager
+    def _initial_task_documents(self, task_id, documents):
+        """Stage private files before SQL. Only the transaction winner owns its files."""
+        staged = []
+        try:
+            for name, content in documents or ():
+                validate_task_document_name(name)
+                if not content:
+                    raise ValueError("Attachment payload is empty")
+                key = str(uuid.uuid4())
+                safe_name = _safe_file_name(name or "file.bin")
+                path = self.task_attachments_root / task_id / f"{key}_{safe_name}"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                relative = path.relative_to(self.data_dir).as_posix()
+                with path.open("xb") as file:
+                    staged.append((key, safe_name, relative, len(content)))
+                    file.write(content)
+            yield staged
+        finally:
+            # The list is cleared only after commit returns. A lost commit ACK
+            # must not turn a successfully created task into a broken download.
+            for key, _, relative, _ in staged:
+                try:
+                    with self._db_conn() as db:
+                        exists = db.execute(
+                            f"SELECT id FROM {self._TASK_ATTACH_TABLE} WHERE task_id = ? AND id = ?", (task_id, key),
+                        ).fetchone()
+                    if not exists:
+                        self._remove_relative_files([relative])
+                except Exception:
+                    logger.warning("task_initial_attachment_cleanup_deferred", extra={"attachment_id": key})
+
     def create_task(
         self,
         *,
@@ -7554,6 +7624,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         initial_status: str = "new",
         inventory_task_id: str | None = None,
         message_request_id: str | None = None,
+        initial_attachments: list[tuple[str, bytes]] | None = None,
     ) -> dict[str, Any]:
         started_at = time.perf_counter()
         stages: dict[str, float] = {}
@@ -7622,7 +7693,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             controller_user_id=controller_id,
         )
         db_started = time.perf_counter()
-        with self._db_conn(write=True) as conn:
+        with self._initial_task_documents(task_id, initial_attachments) as staged, self._db_conn(write=True) as conn:
             self._ensure_task_status_log_table(conn)
             validated_project_id, validated_object_id = self._validate_task_project_object(
                 conn,
@@ -7696,6 +7767,12 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 ):
                     raise MessageTaskConflict("Задача по этому запросу уже существует с другими данными.")
                 return {**self._task_with_latest_report(conn, existing, viewer_user_id=actor_id), "_message_replay": True}
+            for key, safe_name, relative, size in staged:
+                self._insert_task_attachment(
+                    conn=conn, attachment_id=key, task_id=task_id, scope="task",
+                    file_name=safe_name, file_path=relative, file_mime=mimetypes.guess_type(safe_name)[0],
+                    file_size=size, user_id=actor_id, username=_normalize_text(actor.get("username")), uploaded_at=now_iso,
+                )
             self._log_status_change(
                 conn,
                 task_id=task_id,
@@ -7705,6 +7782,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 username=_normalize_text(actor.get("username")),
             )
             conn.commit()
+            staged.clear()
         stages["db_write_ms"] = self._elapsed_ms(db_started)
 
         assignee_recipients = set(normalized_assignee_ids)
@@ -7880,8 +7958,23 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             return None
         actor_id = self._as_int(actor_user_id)
         with self._lock, self._connect() as conn:
+            if "due_at" in payload and self._uses_postgresql():
+                conn.execute("SELECT id FROM hub_tasks WHERE id = ? FOR UPDATE", (normalized_id,))
             task = self._task_access_or_raise(conn, task_id=normalized_id, user_id=actor_id, is_admin=is_admin)
             actor = user_service.get_by_id(actor_id) or {"id": actor_id, "role": "viewer"}
+            summary = inventory_upload_summary(task)
+            if summary:
+                # The editor echoes the current assignee and may see only the redacted summary.
+                payload = dict(payload)
+                if payload.pop("description", summary) not in (summary, task["description"]):
+                    raise PermissionError("The signed-act upload link is managed by inventory")
+                if task.get("status") != "done":
+                    current = self._as_int(task.get("assignee_user_id"))
+                    assigned = payload.pop("assignee_user_ids", [current])
+                    if (not isinstance(assigned, list) or len(assigned) != 1
+                            or self._as_int(assigned[0]) != current
+                            or self._as_int(payload.pop("assignee_user_id", current)) != current):
+                        raise PermissionError("The signed-act assignee is managed by inventory")
             payload_keys = {str(key) for key in (payload or {}).keys()}
             checklist_only = payload_keys and payload_keys <= {"checklist_items"}
             checklist_actor_allowed = (
@@ -8110,6 +8203,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     task_id=normalized_id,
                 )
             next_due_at = _normalize_text(updated.get("due_at")) or None
+            if self._use_app_db and "due_at" in payload:
+                task_control.record_deadline(conn, task, next_due_at, actor, payload.get("deadline_reason"))
             if next_due_at != previous_due_at and next_assignee_ids:
                 deadline_recipients = set(next_assignee_ids)
                 for deadline_assignee_id in next_assignee_ids:
@@ -8402,8 +8497,9 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         actor_id = self._as_int(actor_user_id)
         file_paths: list[str] = []
         with self._lock, self._connect() as conn:
+            row_lock = " FOR UPDATE" if self._uses_postgresql() else ""
             row = conn.execute(
-                f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?",
+                f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?{row_lock}",
                 (normalized_id,),
             ).fetchone()
             if row is None:
@@ -8411,6 +8507,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             if not is_admin and self._as_int(row["created_by_user_id"]) != actor_id:
                 raise PermissionError("Only task creator or admin can delete it")
             task = dict(row)
+            if task.get("status") != "done" and inventory_upload_summary(task):
+                raise PermissionError("Active transfer-act tasks cannot be deleted")
             subtasks_total = self._task_subtask_counts_by_ids(conn, [normalized_id]).get(normalized_id, {}).get(
                 "subtasks_total", 0
             )
@@ -8475,6 +8573,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             conn.execute(f"DELETE FROM {self._TASK_COMMENTS_TABLE} WHERE task_id = ?", (normalized_id,))
             conn.execute(f"DELETE FROM {self._TASK_COMMENT_READS_TABLE} WHERE task_id = ?", (normalized_id,))
             conn.execute(f"DELETE FROM {self._TASK_STATUS_LOG_TABLE} WHERE task_id = ?", (normalized_id,))
+            if self._use_app_db:
+                conn.execute(f"DELETE FROM {task_control.LOG} WHERE task_id = ?", (normalized_id,))
             conn.execute(f"DELETE FROM {self._TASK_CANVAS_TABLE} WHERE task_id = ?", (normalized_id,))
             conn.execute(f"DELETE FROM {self._TASKS_TABLE} WHERE id = ?", (normalized_id,))
             conn.commit()
@@ -9032,6 +9132,13 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         else:
             truncated = True
         return visible_ids, truncated
+
+    def get_task_control(self, current_user):
+        user_id = int(current_user.id)
+        viewer = user_service.get_by_id(user_id) or {"id": user_id, "role": "viewer"}
+        return task_control.projection(
+            self, viewer, user_can_manage_tasks_all(current_user), _TASK_VISIBILITY_SELECT_COLUMNS, user_service
+        )
 
     def get_task_analytics(
         self,
@@ -9720,7 +9827,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         return result
 
     def _can_reopen_task(self, task: dict[str, Any], user: dict[str, Any], *, is_admin: bool = False) -> bool:
-        if _normalize_text(task.get("integration_kind")).lower() == "transfer_act_upload":
+        if inventory_upload_summary(task) or _normalize_text(task.get("integration_kind")).lower() == "transfer_act_upload":
             return False
         if _normalize_text(task.get("status")).lower() != "done":
             return False
@@ -9741,6 +9848,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         is_admin: bool = False,
         due_at: Any = None,
         due_at_provided: bool = False,
+        deadline_reason: str = "",
     ) -> Optional[dict[str, Any]]:
         normalized_id = _normalize_text(task_id)
         if not normalized_id:
@@ -9751,6 +9859,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         expected = set(spec["from"])
         target = str(spec["to"])
         with self._db_conn(write=True) as conn:
+            if due_at_provided and self._uses_postgresql():
+                conn.execute("SELECT id FROM hub_tasks WHERE id = ? FOR UPDATE", (normalized_id,))
             row = conn.execute(f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?", (normalized_id,)).fetchone()
             if row is None:
                 return None
@@ -9805,6 +9915,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 username=_normalize_text(user.get("username")),
             )
             title_text = _normalize_text(task.get("title"))
+            if self._use_app_db and due_at_provided:
+                task_control.record_deadline(conn, task, next_due_at, user, deadline_reason)
             due_label = self._format_task_email_due(next_due_at)
             if due_label and due_label != "Без срока":
                 notification_body = f"{title_text}: возвращено в работу. Новый срок: {due_label}"
@@ -9875,6 +9987,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 if row is None:
                     raise LookupError("Task not found")
                 task = dict(row)
+                if inventory_upload_summary(task):
+                    raise PermissionError("Transfer-act tasks require a signed act")
                 if not self._can_act_as_assignee(task, user_id):
                     raise PermissionError("Only assignee can submit the task")
                 old_status = _normalize_text(task.get("status")).lower()
@@ -10057,6 +10171,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             task = dict(row)
             creator_id = self._as_int(task.get("created_by_user_id"))
             controller_id = self._as_int(task.get("controller_user_id"))
+            if decision_text == "approve" and inventory_upload_summary(task):
+                raise PermissionError("Transfer-act tasks require a signed act")
             if _assignee_cannot_review_as_non_creator(reviewer, task):
                 raise PermissionError("Assignee cannot review a task they did not assign to themselves")
             if not can_review_task(reviewer, task):
@@ -10161,6 +10277,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         actor: dict[str, Any],
         comment: str = "",
         enforce_permission: bool = False,
+        require_inventory_actor: bool = False,
     ) -> Optional[dict[str, Any]]:
         normalized_id = _normalize_text(task_id)
         if not normalized_id:
@@ -10172,12 +10289,20 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         expected = set(spec["from"])
         target = str(spec["to"])
         with self._db_conn(write=True) as conn:
-            row = conn.execute(f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?", (normalized_id,)).fetchone()
+            lock = " FOR UPDATE" if require_inventory_actor and self._uses_postgresql() else ""
+            row = conn.execute(f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?{lock}", (normalized_id,)).fetchone()
             if row is None:
                 return None
             task = dict(row)
             old_status = _normalize_text(task.get("status")).lower()
+            if require_inventory_actor and (
+                actor_id <= 0 or self._as_int(task.get("created_by_user_id")) != actor_id
+                or self._as_int(task.get("assignee_user_id")) != actor_id
+            ):
+                raise PermissionError("Изменился исполнитель задачи передачи")
             if enforce_permission:
+                if inventory_upload_summary(task):
+                    raise PermissionError("Transfer-act tasks cannot be closed manually")
                 if not user_can_close_task(actor, task):
                     if _normalize_text(task.get("integration_kind")).lower() == "transfer_act_upload":
                         raise PermissionError("Transfer-act tasks cannot be closed manually")

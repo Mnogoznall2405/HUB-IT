@@ -239,6 +239,7 @@ def _grant(runtime) -> str:
     # that user's counter as fixture isolation; rate-limit tests use unique ids.
     auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
     auth_runtime_store_service.delete("rate_limit", f"assistant_mcp_tool:{int(runtime.raw_user['id'])}")
+    auth_runtime_store_service.delete("rate_limit", f"assistant_mcp_tools_list:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={},
@@ -1088,6 +1089,22 @@ def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatc
             item.disabled = disabled
             item.filters = filters
         handler.close()
+
+
+def test_tasks_search_includes_project_for_visible_assignments_without_text_match(mcp_runtime) -> None:
+    result = _call(
+        mcp_runtime,
+        _grant(mcp_runtime),
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {
+            "scope": "my", "role_scope": "assignee", "status": "open",
+        }}),
+    )
+    items = _tool_payload(result.json()["result"])["data"]["items"]
+    by_id = {row["id"]: row for row in items}
+    assert mcp_runtime.foreign_task_id not in by_id
+    task = by_id[mcp_runtime.overdue_task_id]
+    assert "MCP-проект" not in task["title"]
+    assert task["project_name"] == "MCP-проект"
 
 
 def test_tools_call_tasks_search_supports_offset_pagination(mcp_runtime) -> None:

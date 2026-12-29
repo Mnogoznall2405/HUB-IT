@@ -584,6 +584,9 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
     still requires the explicit portal confirmation of the new card.
     """
     from backend.ai_chat.access import require_conversation_access
+    from backend.ai_chat import action_cards as cards
+    from backend.ai_chat.draft_documents import task_document_preview
+    from backend.assistant_gateway.mcp import _act_draft_enabled, _act_mail_send_draft_enabled
     from backend.ai_chat.action_cards import SAVED_DOCUMENT_MAX_BYTES, _load_checked_saved_document, _set_expired_if_needed
 
     user_id = int(getattr(current_user, "id", 0) or 0)
@@ -615,13 +618,25 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         )
         login_scoped = run_id_text.startswith(prefix) and payload.get("attachment_scope") == prefix
         action_type = row.action_type
+        task = action_type in cards.TASK_DOCUMENT_ACTIONS
+        if task:
+            if not _act_draft_enabled():
+                raise PermissionError("Action unavailable")
+            if action_type == cards.ACTION_OFFICE_TASK_CREATE:
+                cards._require_permission(current_user, cards.PERM_TASKS_READ)
+                cards._require_any_permission(current_user, (cards.PERM_TASKS_CREATE, cards.PERM_TASKS_WRITE))
+        else:
+            cards._require_permission(current_user, cards.PERM_MAIL_ACCESS)
+            if not _act_mail_send_draft_enabled():
+                raise PermissionError("Mail unavailable")
         reply = action_type == ACTION_OFFICE_MAIL_REPLY
         invalid = (
-            (action_type != ACTION_OFFICE_MAIL_SEND and not (reply and shared_scoped))
+            (not task and action_type != ACTION_OFFICE_MAIL_SEND and not (reply and shared_scoped))
             or not _normalize_text(row.message_id)
             or row.status != "pending"
             or not (shared_scoped or login_scoped)
-            or payload.get("pin_delivery") is not True
+            or (not task and payload.get("pin_delivery") is not True)
+            or "mail_document" in payload
             or payload.get("requires_attachment") is not True
             or isinstance(payload.get("history_documents"), list)
             or isinstance(payload.get("saved_document"), dict) and _normalize_text((payload.get("saved_document") or {}).get("file_id"))
@@ -650,7 +665,7 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         for item in pins
     ]
     if len({item["file_name"].casefold() for item in refs}) != len(refs):
-        raise DesktopMailSourceUnavailable("Файлы с одинаковыми именами нельзя отправить одним письмом.")
+        raise DesktopMailSourceUnavailable("Выберите файлы с разными именами.")
     if sum(item["size"] for item in refs) > SAVED_DOCUMENT_MAX_BYTES:
         raise DesktopMailSourceUnavailable("Суммарный размер вложений превышает ограничение.")
 
@@ -681,24 +696,46 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
         if anchor:
             original_review["recipient_anchor"] = anchor
     try:
-        card = build_office_mail_draft(
-            action_type=action_type,
-            reply_source_pin=source,
-            attachment_turn=payload.get("attachment_turn") if reply else None,
-            conversation_id=conversation_id,
-            run_id=desktop_run_id(
-                DESKTOP_MAIL_RUN_PREFIX.rstrip("-"),
-                SHARED_ACTION_GENERATION if shared_scoped else generation,
-                request.opencode_session_id,
-            ),
-            requester_user_id=user_id,
-            payload=new_payload,
-            pin_delivery=True,
-            saved_document=refs[0],
-            additional_documents=refs[1:] or None,
-            review=original_review or None,
-            attachment_parent_id=normalized_action_id,
-        )
+        if task:
+            # All action fields and the destination stay server-owned. Only the
+            # verified documents change, on a fresh card with a single-winner CAS.
+            bound = dict(payload)
+            bound.pop("requires_attachment")
+            bound.pop("required_attachment_count", None)
+            bound.update(attachment_parent_id=normalized_action_id, saved_document=refs[0])
+            if len(refs) > 1:
+                bound["additional_documents"] = refs[1:]
+            visible = original_preview["task"]
+            visible.pop("requires_attachment", None)
+            visible.pop("required_attachment_count", None)
+            visible.update(task_document_preview(bound))
+            card = cards.create_pending_action(
+                action_type=action_type, conversation_id=conversation_id,
+                run_id=desktop_run_id("mcpact", SHARED_ACTION_GENERATION if shared_scoped else generation,
+                                      request.opencode_session_id),
+                requester_user_id=user_id, database_id=None, payload=bound,
+                preview=original_preview, replace_action_id=normalized_action_id,
+            )
+        else:
+            card = build_office_mail_draft(
+                action_type=action_type,
+                reply_source_pin=source,
+                attachment_turn=payload.get("attachment_turn") if reply else None,
+                conversation_id=conversation_id,
+                run_id=desktop_run_id(
+                    DESKTOP_MAIL_RUN_PREFIX.rstrip("-"),
+                    SHARED_ACTION_GENERATION if shared_scoped else generation,
+                    request.opencode_session_id,
+                ),
+                requester_user_id=user_id,
+                payload=new_payload,
+                pin_delivery=True,
+                helpdesk_mail=payload.get("helpdesk_mail") is True,
+                saved_document=refs[0],
+                additional_documents=refs[1:] or None,
+                review=original_review or None,
+                attachment_parent_id=normalized_action_id,
+            )
     except ValueError as exc:
         # The replacement CAS is the single-winner mechanism for concurrent attach
         # attempts: the loser gets a conflict, never a second delivery path.
@@ -708,7 +745,7 @@ def prepare_desktop_mail_attachment(*, current_user: Any, generation: int, actio
             bot_user_id=int(surface["bot_user_id"]),
             conversation_id=conversation_id,
             action_id=card["id"],
-            body="Проверьте черновик письма с вложением.",
+            body="Проверьте карточку с вложением." if task else "Проверьте черновик письма с вложением.",
         )
     except Exception:
         cancel_orphaned_draft(action_id=card["id"], reason="desktop_mail_attachment_materialization_failed")

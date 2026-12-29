@@ -213,8 +213,8 @@ def test_agent_enrichment_when_snapshot_returns_data(
             return_value=[equip],
         ),
         patch(
-            "backend.services.inventory_read.get_inventory_host",
-            return_value=snapshot,
+            "backend.ai_chat.tools.computers.search_computers",
+            return_value={"items": [dict(snapshot, mac_address=equip["MAC_ADDRESS"], database_id="test-db")]},
         ),
         patch(
             "backend.services.ad_users_service.get_ad_user_logon_history",
@@ -286,18 +286,10 @@ def test_agent_enrichment_when_snapshot_unavailable(
     context = _make_context()
     tool = UserFullContextTool()
 
-    # Simulate either None response or an exception from _get_inventory_host
-    if use_none:
-        snapshot_side_effect = None
-        snapshot_return = None
-    else:
-        snapshot_side_effect = Exception("Snapshot service unavailable")
-        snapshot_return = None
-
+    # A scoped lookup can return an empty page or be unavailable.
     patch_kwargs = (
-        {"side_effect": snapshot_side_effect}
-        if snapshot_side_effect
-        else {"return_value": snapshot_return}
+        {"return_value": {"items": []}} if use_none
+        else {"side_effect": Exception("Snapshot service unavailable")}
     )
 
     with (
@@ -322,7 +314,7 @@ def test_agent_enrichment_when_snapshot_unavailable(
             return_value=[equip],
         ),
         patch(
-            "backend.services.inventory_read.get_inventory_host",
+            "backend.ai_chat.tools.computers.search_computers",
             **patch_kwargs,
         ),
         patch(

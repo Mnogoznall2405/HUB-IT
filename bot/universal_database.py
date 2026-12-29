@@ -20,6 +20,7 @@
 
 import pyodbc
 import logging
+import os
 from typing import List, Dict, Optional, Any
 from dataclasses import dataclass
 from datetime import datetime
@@ -82,6 +83,14 @@ class UniversalInventoryDB:
         connection: Активное подключение к базе данных (pyodbc.Connection)
     """
     
+    def __new__(cls, connection_config):
+        # The bot's catalog descriptors carry no SQL Server credentials in PostgreSQL mode.
+        if getattr(connection_config, "server", None) == "postgresql":
+            from bot.postgres_inventory import PostgresInventory
+
+            return PostgresInventory(connection_config)
+        return super().__new__(cls)
+
     def __init__(self, connection_config: DatabaseConfig):
         """
         Инициализация класса для работы с базой данных
@@ -132,6 +141,10 @@ class UniversalInventoryDB:
         Исключения:
             Exception: При ошибке подключения к базе данных
         """
+        if (os.getenv("HUBIT_BOT_EQUIPMENT_PAUSED", "0").strip().lower() not in {"0", "false", "off", "no"}
+                or os.getenv("HUBIT_EQUIPMENT_BACKEND", "sqlserver").strip().lower() != "sqlserver"):
+            self.close_connection()
+            raise RuntimeError("Операции бота с оборудованием временно приостановлены")
         # Проверяем состояние текущего соединения
         if self.connection is not None:
             try:

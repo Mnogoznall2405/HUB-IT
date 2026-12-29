@@ -27,6 +27,7 @@ import random
 import re
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -302,6 +303,12 @@ def pull_card_snapshot(db_id: str) -> List[Dict[str, Any]]:
     """Один запрос на БД: всё оборудование. Вынесено в функцию, чтобы тесты подменяли её."""
     from backend.database import queries
 
+    from backend.database.equipment_runtime import runtime_reader
+    from backend.database.equipment_pg_integrations import InventoryQueries
+
+    pg = runtime_reader(db_id)
+    if pg:
+        return InventoryQueries(pg, None).list_pc_cards_for_binding()
     return queries.list_pc_cards_for_binding(db_id)
 
 
@@ -413,7 +420,15 @@ def _run_locked(store, db_ids, mode, wanted_keys, pull_fn, size, stats) -> None:
             logger.warning("inventory_binding db_pull_failed db=%s error=%s", db_id, type(exc).__name__)
     ordered_indexes = [indexes[db_id] for db_id in db_ids if db_id in indexes]
 
-    host_by_key = {item["mac_address"]: item for item in identities}
+    # Check the whole inventory even for a single-host tick; never pick a card by MAC sort order.
+    active_names = Counter(
+        _text(item.get("hostname")).lower() for item in identities if item.get("hidden_at") is None
+    )
+    ambiguous_names = {name for name, count in active_names.items() if name and count > 1}
+    host_by_key = {
+        item["mac_address"]: item for item in identities
+        if _text(item.get("hostname")).lower() not in ambiguous_names
+    }
     if refresh:
         bound_rows = _refresh_bound_rows(store, bound_rows, indexes, host_by_key, size, stats)
 
@@ -434,6 +449,11 @@ def _run_locked(store, db_ids, mode, wanted_keys, pull_fn, size, stats) -> None:
             stats["processed_keys"].append(key)
             continue
         if not mac and hostname.lower() in bound_nomac_hosts:
+            stats["processed_keys"].append(key)
+            continue
+        if hostname.lower() in ambiguous_names:
+            stats["hostname_ambiguous"] += 1
+            stats["unassigned"] += 1
             stats["processed_keys"].append(key)
             continue
         if binds_done >= max_binds:

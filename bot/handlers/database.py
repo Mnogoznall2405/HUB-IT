@@ -17,6 +17,7 @@ from bot.utils.pagination import paginate_results, PaginationHandler
 from bot.utils.formatters import format_equipment_info
 from bot.database_manager import database_manager
 from bot.universal_database import UniversalInventoryDB
+from bot.postgres_inventory import PostgresInventory
 
 logger = logging.getLogger(__name__)
 
@@ -921,6 +922,11 @@ async def export_database_to_excel(db_name: str) -> str:
 
         # Создаем подключение к базе
         db = UniversalInventoryDB(config)
+        if isinstance(db, PostgresInventory):
+            rows = await asyncio.to_thread(db.export_rows)
+            if not rows:
+                return None
+            return await asyncio.to_thread(DatabaseExcelExporter().export_database, rows, db_name)
         conn = db._get_connection()
         cursor = conn.cursor()
 

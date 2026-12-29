@@ -141,13 +141,13 @@ def _require_store(database_url: Optional[str]) -> None:
         raise OneCMarkUnavailableError("1C mark store is not configured")
 
 
-def list_marks(db_id: Any, *, database_url: Optional[str] = None) -> dict[str, dict[str, Any]]:
+def list_marks(db_id: Any, *, database_url: Optional[str] = None, session_factory=None) -> dict[str, dict[str, Any]]:
     """inv_no -> mark for one database. Empty when the store or its table is missing."""
-    if not (database_url or is_app_database_configured()):
+    if not (session_factory or database_url or is_app_database_configured()):
         return {}
     try:
-        with app_session(database_url) as session:
-            has_table, has_kind, has_snapshot = _probe(session)
+        with (session_factory() if session_factory else app_session(database_url)) as session:
+            has_table, has_kind, has_snapshot = (True, True, True) if session_factory else _probe(session)
             if not has_table:
                 return {}
             query = _load_options(
@@ -160,6 +160,8 @@ def list_marks(db_id: Any, *, database_url: Optional[str] = None) -> dict[str, d
                 for row in session.scalars(query).all()
             }
     except Exception:
+        if session_factory:
+            raise
         logger.warning("Failed to read equipment 1C marks", exc_info=True)
         return {}
 
@@ -174,6 +176,7 @@ def set_mark(
     part_no: Any = None,
     model: Any = None,
     database_url: Optional[str] = None,
+    session_factory=None,
 ) -> dict[str, Any]:
     """Idempotent: a repeat keeps author and time and only updates the note.
 
@@ -191,11 +194,12 @@ def set_mark(
     clean_note = str(note or "").strip()[:NOTE_MAX_LENGTH]
     if mark_kind == KIND_MISMATCH and not clean_note:
         raise ValueError("Для отметки «не сходится» нужен комментарий")
-    _require_store(database_url)
+    if not session_factory:
+        _require_store(database_url)
     for attempt in range(2):
         try:
-            with app_session(database_url) as session:
-                has_table, has_kind, has_snapshot = _probe(session)
+            with (session_factory() if session_factory else app_session(database_url)) as session:
+                has_table, has_kind, has_snapshot = (True, True, True) if session_factory else _probe(session)
                 if not has_table:
                     raise OneCMarkUnavailableError("1C mark table is not migrated yet")
                 if mark_kind == KIND_MISMATCH and not has_kind:
@@ -260,14 +264,15 @@ def set_mark(
     raise OneCMarkUnavailableError("1C mark could not be stored")
 
 
-def clear_mark(db_id: Any, inv_no: Any, *, database_url: Optional[str] = None) -> bool:
+def clear_mark(db_id: Any, inv_no: Any, *, database_url: Optional[str] = None, session_factory=None) -> bool:
     """Remove the mark; False when there was none (idempotent)."""
     key = normalize_inv_no(inv_no)
     if not key:
         raise ValueError("inv_no is required")
-    _require_store(database_url)
-    with app_session(database_url) as session:
-        if not table_available(session):
+    if not session_factory:
+        _require_store(database_url)
+    with (session_factory() if session_factory else app_session(database_url)) as session:
+        if not session_factory and not table_available(session):
             raise OneCMarkUnavailableError("1C mark table is not migrated yet")
         result = session.execute(
             delete(AppEquipmentOneCMark).where(

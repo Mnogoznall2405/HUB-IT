@@ -279,23 +279,20 @@ def _load_stage_reserves(connection: Any, references: list[Any]) -> list[dict[st
     selection = _execute_rows(
         connection,
         f"""
-ВЫБРАТЬ ПЕРВЫЕ {IT_REQUEST_EVENT_MAX}
-    Остатки.ЗаявкаНаМПЗ КАК СсылкаЗаявки,
-    Остатки.ДокументРезервирования КАК СсылкаДокумента,
-    СУММА(Остатки.КоличествоОборот) КАК КоличествоДокумента
-ИЗ РегистрНакопления.{RESERVE_REGISTER}.Обороты(, , , ЗаявкаНаМПЗ В (&Заявки)) КАК Остатки
-ГДЕ Остатки.КоличествоОборот > 0
-СГРУППИРОВАТЬ ПО
-    Остатки.ЗаявкаНаМПЗ,
-    Остатки.ДокументРезервирования
+ВЫБРАТЬ ПЕРВЫЕ {IT_REQUEST_EVENT_MAX + 1}
+    Р.ЗаявкаНаМПЗ КАК СсылкаЗаявки,
+    ВЫБОР КОГДА МИНИМУМ(Р.КоличествоОстаток) < 0 ТОГДА -1
+        ИНАЧЕ СУММА(Р.КоличествоОстаток) КОНЕЦ КАК КоличествоДокумента
+ИЗ РегистрНакопления.{RESERVE_REGISTER}.Остатки(, ЗаявкаНаМПЗ В (&Заявки)) КАК Р
+СГРУППИРОВАТЬ ПО Р.ЗаявкаНаМПЗ
 """,
         {"Заявки": _make_reference_array(connection, references)},
     )
     rows: list[dict[str, Any]] = []
     while selection.Next():
-        event = _stage_event(connection, selection, "reserved")
-        event["document_number"] = _text(connection, _field(selection, "СсылкаДокумента"))
-        rows.append(event)
+        if len(rows) >= IT_REQUEST_EVENT_MAX:
+            raise RuntimeError("Превышен лимит строк резервов 1С")
+        rows.append(_stage_event(connection, selection, "reserved"))
     return rows
 
 
@@ -306,12 +303,17 @@ def _build_request_summary(
     *,
     today: date,
 ) -> dict[str, Any]:
-    timeline = _aggregate_timeline(events)
+    valid_events = [
+        event for event in events
+        if event.get("type") != "reserved" or _number(event.get("quantity")) > 0
+    ]
+    invalid_reserve = len(valid_events) != len(events)
+    timeline = _aggregate_timeline(valid_events)
     destination = _destination_warehouse(request, timeline)
     event_types = {str(event.get("type") or "") for event in timeline}
     all_cancelled = bool(lines) and all(bool(line.get("cancelled")) for line in lines)
     delivered = bool(request.get("factual_delivery_date")) or _delivery_event(request, timeline) is not None
-    attention_required = not lines or bool(destination.get("mismatch"))
+    attention_required = invalid_reserve or not lines or bool(destination.get("mismatch"))
 
     if not lines:
         overall_stage = _stage("needs_review")
@@ -322,6 +324,9 @@ def _build_request_summary(
     elif delivered:
         overall_stage = _stage("fulfilled")
         is_active = False
+    elif invalid_reserve:
+        overall_stage = _stage("needs_review")
+        is_active = True
     elif "movement_planned" in event_types:
         overall_stage = _stage("movement_planned")
         is_active = True
@@ -384,6 +389,8 @@ def _build_request_summary(
         suppliers,
     )
     diagnostics: list[str] = []
+    if invalid_reserve:
+        diagnostics.append("unmatched_reserve")
     if not lines:
         diagnostics.append("missing_positions")
     if destination.get("mismatch"):
@@ -848,6 +855,15 @@ def query_construction_object_requests(
         force_refresh=refresh,
         nomenclature_lookup=nomenclature_lookup,
     )
+    return page_construction_requests(
+        snapshot, cache, view=view, search=search, stage=stage, overdue=overdue,
+        warehouse_ref=warehouse_ref, buyer=buyer, responsible=responsible, limit=limit, cursor=cursor,
+    )
+
+
+def page_construction_requests(
+    snapshot, cache, *, view, search, stage, overdue, warehouse_ref, buyer, responsible, limit, cursor,
+):
     filter_started = time.perf_counter()
     tokens = str(search or "").strip().casefold().split()
     view_items: list[dict[str, Any]] = []

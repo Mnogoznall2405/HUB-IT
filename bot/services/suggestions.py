@@ -6,6 +6,7 @@
 import logging
 from typing import List
 from bot.database_manager import database_manager
+from bot.postgres_inventory import PostgresInventory
 
 logger = logging.getLogger(__name__)
 
@@ -55,21 +56,26 @@ def get_employee_suggestions(query: str, user_id: int, limit: int = 8) -> List[s
     # Fallback: если по оборудованию ничего не нашли, пробуем OWNERS
     if not uniq:
         logger.info(f"[SUGGESTIONS] Fallback на таблицу OWNERS для '{query}'")
+        cursor = None
         try:
-            conn = user_db._get_connection()
-            cursor = conn.cursor()
-            param = f"%{query}%"
-            cursor.execute(
-                """
-                SELECT DISTINCT o.OWNER_DISPLAY_NAME
-                FROM OWNERS o
-                WHERE o.OWNER_DISPLAY_NAME LIKE ?
-                ORDER BY o.OWNER_DISPLAY_NAME
-                """,
-                (param,)
-            )
-            for row in cursor.fetchall():
-                name = (row[0] or '').strip()
+            if isinstance(user_db, PostgresInventory):
+                names = user_db.owner_names(query)
+            else:
+                conn = user_db._get_connection()
+                cursor = conn.cursor()
+                param = f"%{query}%"
+                cursor.execute(
+                    """
+                    SELECT DISTINCT o.OWNER_DISPLAY_NAME
+                    FROM OWNERS o
+                    WHERE o.OWNER_DISPLAY_NAME LIKE ?
+                    ORDER BY o.OWNER_DISPLAY_NAME
+                    """,
+                    (param,)
+                )
+                names = [row[0] for row in cursor.fetchall()]
+            for name in names:
+                name = (name or '').strip()
                 if not name or name.lower() in {'не назначен', 'не указан', 'неизвестно'}:
                     continue
                 if name not in seen:
@@ -80,7 +86,8 @@ def get_employee_suggestions(query: str, user_id: int, limit: int = 8) -> List[s
             logger.error(f"[SUGGESTIONS] Ошибка получения подсказок из OWNERS: {e}", exc_info=True)
         finally:
             try:
-                cursor.close()
+                if cursor is not None:
+                    cursor.close()
             except Exception:
                 pass
     
@@ -262,44 +269,47 @@ def get_location_suggestions(query: str, user_id: int, limit: int = 8, branch: s
         if not user_db:
             return []
 
-        conn = user_db._get_connection()
-        cursor = conn.cursor()
-        param = f"%{query}%"
+        if isinstance(user_db, PostgresInventory):
+            locations = user_db.locations(query, branch)
+        else:
+            conn = user_db._get_connection()
+            cursor = conn.cursor()
+            param = f"%{query}%"
 
-        # Получаем локации через таблицу LOCATIONS для получения читаемых названий
-        try:
-            if branch:
-                # Фильтруем по филиалу через таблицу BRANCHES
-                cursor.execute(
-                    """
-                    SELECT DISTINCT l.DESCR
-                    FROM ITEMS i
-                    JOIN BRANCHES b ON i.BRANCH_NO = b.BRANCH_NO
-                    LEFT JOIN LOCATIONS l ON i.LOC_NO = l.LOC_NO
-                    WHERE l.DESCR LIKE ? AND l.DESCR IS NOT NULL AND b.BRANCH_NAME = ?
-                    ORDER BY l.DESCR
-                    """,
-                    (param, branch)
-                )
-            else:
-                # Без фильтрации по филиалу
-                cursor.execute(
-                    """
-                    SELECT DISTINCT l.DESCR
-                    FROM LOCATIONS l
-                    WHERE l.DESCR LIKE ?
-                    ORDER BY l.DESCR
-                    """,
-                    (param,)
-                )
-            # Преобразуем в строку перед обработкой (DESCR может быть числом)
-            locations = [str(row[0]).strip() for row in cursor.fetchall() if row[0] and str(row[0]).strip()]
+            # Получаем локации через таблицу LOCATIONS для получения читаемых названий
+            try:
+                if branch:
+                    # Фильтруем по филиалу через таблицу BRANCHES
+                    cursor.execute(
+                        """
+                        SELECT DISTINCT l.DESCR
+                        FROM ITEMS i
+                        JOIN BRANCHES b ON i.BRANCH_NO = b.BRANCH_NO
+                        LEFT JOIN LOCATIONS l ON i.LOC_NO = l.LOC_NO
+                        WHERE l.DESCR LIKE ? AND l.DESCR IS NOT NULL AND b.BRANCH_NAME = ?
+                        ORDER BY l.DESCR
+                        """,
+                        (param, branch)
+                    )
+                else:
+                    # Без фильтрации по филиалу
+                    cursor.execute(
+                        """
+                        SELECT DISTINCT l.DESCR
+                        FROM LOCATIONS l
+                        WHERE l.DESCR LIKE ?
+                        ORDER BY l.DESCR
+                        """,
+                        (param,)
+                    )
+                # Преобразуем в строку перед обработкой (DESCR может быть числом)
+                locations = [str(row[0]).strip() for row in cursor.fetchall() if row[0] and str(row[0]).strip()]
 
-        except Exception as e:
-            logger.error(f"Ошибка при получении локаций: {e}")
-            locations = []
+            except Exception as e:
+                logger.error(f"Ошибка при получении локаций: {e}")
+                locations = []
 
-        cursor.close()
+            cursor.close()
 
         # Фильтруем и сортируем
         uniq = []
@@ -360,6 +370,8 @@ def get_locations_by_branch(user_id: int, branch: str) -> List[str]:
         if not user_db:
             return []
 
+        if isinstance(user_db, PostgresInventory):
+            return user_db.locations("", branch)
         conn = user_db._get_connection()
         cursor = conn.cursor()
 

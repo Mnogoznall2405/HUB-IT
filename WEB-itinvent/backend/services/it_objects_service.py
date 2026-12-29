@@ -1,6 +1,6 @@
 """IT objects: ITINVENT-backed objects with an assigned IT owner and per-section grants.
 
-The object list itself lives in the objects SQL Server database (a branch is one object); this
+The object list itself lives in the objects inventory catalog (a branch is one object). This
 service stores only who is responsible for an object and who else may open its sections.
 """
 from __future__ import annotations
@@ -67,6 +67,24 @@ def objects_database_id() -> str:
 
 
 def _read_branches(db_id: str) -> list[dict[str, Any]]:
+    from backend.database.equipment_pg_context import current, equipment_backend
+
+    mode = equipment_backend()
+    if mode != "sqlserver":
+        from backend.database.equipment_pg_reads import PostgresEquipmentReads
+        from backend.database.equipment_runtime import _open_engine
+
+        # Object ACLs are evaluated against the server's catalog, independently of
+        # the caller's preferred equipment database. Other services also read this list.
+        binding = current()
+        if binding:
+            return PostgresEquipmentReads(binding[0].engine, db_id, None).branches()
+        engine = _open_engine(mode == "postgresql", application_name="hubit-object-directory")
+        try:
+            return PostgresEquipmentReads(engine, db_id, None).branches()
+        finally:
+            engine.dispose()
+
     from backend.database.equipment_directory_reads import get_all_branches
 
     return get_all_branches(db_id)

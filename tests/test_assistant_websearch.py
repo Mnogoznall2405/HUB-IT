@@ -632,6 +632,8 @@ def test_grant_profile_serves_server_instructions_with_consistent_version(runtim
     instructions = response.json()["instructions"]
     markdown = instructions["markdown"]
     assert markdown.startswith("# HUB corporate assistant instructions")
+    assert "For delivery alone, skip skills, OCR and document/page reads" in markdown
+    assert "read every user attachment" not in markdown
     assert instructions["version"] == corporate_instructions_version(markdown)
 
 

@@ -360,7 +360,7 @@ def forget_note_by_text(*, user_id: int, text: object) -> dict:
     return forget_note_by_id(user_id=user_id, memory_id=best[2].id)
 
 
-def build_memory_injection(user_id: int) -> str:
+def build_memory_injection(user_id: int, query: str = "") -> str:
     """Bounded memory lines for server-side injection into assistant prompts.
 
     Returns "" when memory is disabled or empty. Rendering matches the chat
@@ -368,20 +368,30 @@ def build_memory_injection(user_id: int) -> str:
     """
     max_facts = inject_max_facts()
     max_chars = inject_max_chars()
+    # Same five-character inflection tolerance as recall. Rank only a bounded
+    # owner-scoped snapshot, never tool results, assistant turns or attachment data.
+    tokens = {word for word in memory_query_tokens(query) if len(word) >= 4}
+    prefixes = {word[:5] for word in tokens if len(word) >= 5}
     with app_session() as session:
         if not personal_memory_enabled(session, int(user_id)):
             return ""
         rows = list(
             session.execute(
-                select(AppAiUserMemory)
+                select(AppAiUserMemory.category, AppAiUserMemory.content)
                 .where(
                     AppAiUserMemory.user_id == int(user_id),
                     AppAiUserMemory.is_active.is_(True),
                 )
-                .order_by(AppAiUserMemory.updated_at.desc())
-                .limit(max_facts * 2)
-            ).scalars()
+                .order_by(AppAiUserMemory.updated_at.desc(), AppAiUserMemory.id.desc())
+                .limit(user_note_cap() if tokens else max_facts * 2)
+            )
         )
+    if tokens:
+        def score(row):
+            words = memory_query_tokens(row.content)
+            return len(tokens & words) + len(prefixes.intersection(word[:5] for word in words))
+
+        rows.sort(key=score, reverse=True)  # Stable ties preserve newest-first order.
     lines: list[str] = []
     chars = 0
     for row in rows:
@@ -391,7 +401,7 @@ def build_memory_injection(user_id: int) -> str:
             continue
         line = f"- [{row.category}] {normalize_memory_content(row.content)}"
         if chars + len(line) + 1 > max_chars:
-            break
+            continue
         lines.append(line)
         chars += len(line) + 1
     return "\n".join(lines)

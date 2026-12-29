@@ -15,6 +15,7 @@ from backend.ai_chat.tools.context import (
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.database.equipment_db import get_all_equipment_flat
+from backend.database.equipment_pg_context import equipment_backend
 from backend.services.authorization_service import PERM_MFU_READ, authorization_service
 
 
@@ -161,6 +162,13 @@ def _resolve_db(context: AiToolExecutionContext, database_id: str | None) -> str
     return context.resolve_tool_database_id(database_id) or None
 
 
+def _inventory_devices(database_id):
+    if equipment_backend() == "sqlserver":
+        return get_all_equipment_flat(db_id=database_id, limit=5000) or []
+    from backend.ai_chat.inventory_queries import printer_candidates
+    return printer_candidates(database_id, _MFU_KEYWORDS)
+
+
 def _resolve_device_reference(
     *,
     inv_no: str,
@@ -177,7 +185,7 @@ def _resolve_device_reference(
     device_key: str | None = None
     device_info: dict[str, Any] = {}
     try:
-        from backend.database import queries
+        from backend.ai_chat import inventory_queries as queries
         from backend.services.mfu_device_rows import normalize_device_row as _normalize_device_row
 
         if inv_no and database_id:
@@ -185,7 +193,7 @@ def _resolve_device_reference(
                 row = queries.get_equipment_by_inv(inv_no, database_id)
             except Exception:
                 row = None
-            if isinstance(row, dict):
+            if isinstance(row, dict) and (equipment_backend() == "sqlserver" or _is_mfu_row(row)):
                 device_info = _build_device_preview(row, database_id)
                 device_key = _normalize_device_row(row, database_id).get("key")
 
@@ -218,6 +226,8 @@ def _resolve_device_reference(
         # Keep the legacy raw-IP path available even if the inventory lookup is degraded.
         pass
 
+    if not device_key and equipment_backend() != "sqlserver":
+        return None, device_info, "Устройство не найдено в доступном инвентаре."
     if not device_key and ip_address:
         device_key = ip_address
     if not device_key and inv_no and not ip_address:
@@ -260,7 +270,7 @@ class MfuDevicesListTool(AiTool):
         if not database_id:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="ITinvent database is not configured.")
         try:
-            rows = get_all_equipment_flat(db_id=database_id, limit=5000) or []
+            rows = _inventory_devices(database_id)
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
 
@@ -495,7 +505,7 @@ class MfuLowTonerTool(AiTool):
             from backend.services.mfu_device_rows import normalize_device_row as _normalize_device_row
             from backend.services.mfu_monitor_service import mfu_runtime_monitor
 
-            rows = get_all_equipment_flat(db_id=database_id, limit=5000) or []
+            rows = _inventory_devices(database_id)
             states = mfu_runtime_monitor.read_persisted_runtime_states()
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))

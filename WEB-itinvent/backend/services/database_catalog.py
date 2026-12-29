@@ -7,6 +7,7 @@ from typing import List
 
 from backend.config import config
 from backend.database.connection import get_database_config
+from backend.database.equipment_pg_context import equipment_backend
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,9 @@ def get_all_db_configs() -> List[dict]:
         }
     else:
         allowed_ids = {item["id"] for item in _DB_CATALOG}
+
+    if equipment_backend() != "sqlserver":
+        return [dict(item) for item in _DB_CATALOG if item["id"] in allowed_ids]
 
     databases: List[dict] = []
     for item in _DB_CATALOG:

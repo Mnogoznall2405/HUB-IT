@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from backend.api.deps import ensure_user_permission, get_current_database_id, require_permission
 from backend.api.v1.database import get_all_db_configs
+from backend.api.v1.equipment import runtime_catalog_scope
 from backend.appdb.db import ensure_app_schema_initialized, get_app_database_url, get_app_engine, is_app_database_configured
 from backend.appdb import inventory_assignment, inventory_control
 from backend.appdb.inventory_store import AppInventoryStore
@@ -1049,11 +1050,10 @@ def _enrich_monitors_with_inventory(
 
         rows: List[Dict[str, Any]] = []
         for candidate_db_id in candidate_db_ids:
-            for row in queries.get_equipment_items_by_serials(
-                serials,
-                candidate_db_id,
-                include_suffix=True,
-            ) or []:
+            from backend.database.equipment_runtime import host_query
+
+            for row in host_query(candidate_db_id, queries.get_equipment_items_by_serials,
+                                  serials=serials, include_suffix=True) or []:
                 if isinstance(row, dict):
                     row["_inventory_db_id"] = candidate_db_id
                 rows.append(row)
@@ -1327,11 +1327,10 @@ def _resolve_sql_context(mac_address: str, hostname: str, db_id: Optional[str]) 
     try:
         from backend.database import queries
 
-        return queries.resolve_pc_context_by_mac_or_hostname(
-            mac_address=mac_address,
-            hostname=hostname,
-            db_id=db_id,
-        )
+        from backend.database.equipment_runtime import host_query
+
+        return host_query(db_id, queries.resolve_pc_context_by_mac_or_hostname,
+                          mac_address=mac_address, hostname=hostname)
     except Exception as exc:
         logger.debug("SQL context resolution skipped: %s", exc)
         return None
@@ -4942,7 +4941,7 @@ def get_computers(
     return payload["items"]
 
 
-@router.get("/computers/inv-lookup")
+@router.get("/computers/inv-lookup", dependencies=[Depends(runtime_catalog_scope)])
 def lookup_computers_by_inv_nos(
     current_user: User = Depends(require_permission(PERM_COMPUTERS_READ)),
     inv_nos: str = Query("", min_length=0),
@@ -4966,9 +4965,16 @@ def lookup_computers_by_inv_nos(
 
     accessible_db_list = [_normalize_text(item) for item in _get_accessible_db_ids(current_user) if _normalize_text(item)]
     accessible_db_ids = set(accessible_db_list)
+    from backend.database.equipment_pg_context import current
+
+    binding = current()
     explicit_db_id = _normalize_text(db_id)
     configured_default_db_id = _normalize_text(config.database.database)
-    if explicit_db_id:
+    if binding:
+        requested_db_id = binding[0].db_id
+        if explicit_db_id and explicit_db_id != requested_db_id:
+            raise HTTPException(status_code=403, detail="Каталог недоступен")
+    elif explicit_db_id:
         requested_db_id = explicit_db_id
     elif configured_default_db_id in accessible_db_ids:
         requested_db_id = configured_default_db_id
@@ -4984,6 +4990,8 @@ def lookup_computers_by_inv_nos(
 
         rows = queries.get_equipment_items_by_inv_nos(requested, requested_db_id or None)
     except Exception as exc:
+        if binding:
+            raise HTTPException(status_code=503, detail="База оборудования недоступна") from None
         logger.debug("Inventory inv-lookup equipment query skipped: %s", exc)
         rows = []
     # An IT owner maps only equipment of his branches to live computers.
