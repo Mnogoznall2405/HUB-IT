@@ -164,9 +164,9 @@
     "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
-    "kitId": "kit-20261229-103204-125d82e1",
-    "hubitSha": "125d82e1806c102865d5042124b70ab7d4436f42",
-    "generatedUtc": "2026-12-29T10:38:45.1123112Z",
+    "kitId": "kit-20261229-153250-cbd78d23",
+    "hubitSha": "cbd78d237b0615b56442bfaa533aff9e221dba83",
+    "generatedUtc": "2026-12-29T15:32:50.0506582Z",
     "protocols": {
       "frame": 1,
       "pipe": 2
@@ -200,8 +200,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "A69BE4EED074FFF8C83756FFAF99AF6A907FEE131C3E27D61EF7E3725F172B3C",
-      "sizeBytes": 52536734
+      "sha256": "97CB83471DC0D2F5B0502D9282C2910C78928D9FFD14DB412FA934A5F83B18BF",
+      "sizeBytes": 52541363
     },
     {
       "path": "agent-tools/rg.exe",
