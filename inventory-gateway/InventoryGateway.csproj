@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <AssemblyName>InventoryGateway</AssemblyName>
+    <RootNamespace>InventoryGateway</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="8.0.9" />
+    <EmbeddedResource Include="check.sql" LogicalName="check.sql" />
+  </ItemGroup>
+
+  <!-- The Web SDK content globs would otherwise sweep staging, test and lab
+       artifacts into publish; only the compiled assembly and its dependencies
+       are deployment output. -->
+  <ItemGroup>
+    <Content Remove="pilot/**" />
+    <Content Remove="tests/**" />
+    <Content Remove="measurements.jsonl" />
+    <Content Remove="README.md" />
+    <Content Remove="RESULTS.md" />
+    <Content Remove="iis-rule.xml" />
+  </ItemGroup>
+
+</Project>
