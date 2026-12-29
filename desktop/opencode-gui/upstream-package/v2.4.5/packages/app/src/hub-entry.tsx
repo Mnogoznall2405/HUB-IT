@@ -17,7 +17,9 @@ import { useGlobal } from "@/runtime/server/runtime"
 import { useTabs } from "@/shell/tabs/tabs"
 import pkg from "../package.json"
 import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
+import { installNextSteps } from "./hub-next-step-bar"
 import { installHubStartup } from "@/runtime/hub-startup"
+import "@/runtime/hub-shared-startup"
 import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 
 // HUB Assistant employee lockdown. Upstream patch 0006 gates model/provider selection, shell mode, dangerous
@@ -231,8 +233,9 @@ if (canonicalOrigin && !hubCanonicalStorageReady()) {
   throw new Error("HUB OpenCode isolated client storage is unavailable")
 }
 
-// Shared frames have memory-only storage. Keep their startup text in the portal.
+// The desktop editor confirms persistence through its scoped draft store.
 if (canonicalOrigin && hubUserKey) installHubStartup(hubBridgeToken)
+if ((canonicalOrigin || shared) && hubUserKey) installNextSteps(hubBridgeToken)
 
 const platform: Platform = {
   platform: "web",

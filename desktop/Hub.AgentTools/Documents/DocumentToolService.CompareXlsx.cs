@@ -159,12 +159,44 @@ public sealed partial class DocumentToolService
         return buffer.ToArray();
     }
 
-    private static (string Name, WorksheetPart Part) SelectReportSheet(WorkbookPart part, string? sheet)
+    // A cached result can sit in another column, with no formula on that cell.
+    private static void CheckCalculationRanges(Spreadsheet.Worksheet sheet, params int[] columns)
     {
-        var (name, worksheet) = SelectWorksheet(part, sheet);
-        if (worksheet.Worksheet?.Elements<Spreadsheet.MergeCells>().Any(m => m.HasChildren) == true)
-            throw new DocumentToolException("Merged cells are not supported in XLSX reports.");
-        return (name, worksheet);
+        foreach (var formula in sheet.Descendants<Spreadsheet.CellFormula>())
+        {
+            if (formula.Reference?.Value is not { } range) continue;
+            var bounds = ExcelBounds(range);
+            if (columns.Length == 0 || columns.Any(c => c >= bounds.Left && c <= bounds.Right))
+                throw new DocumentToolException("Array or shared formulas overlap the requested columns.");
+        }
+    }
+
+    // A single literal caption across the top is outside the data grid.
+    // Never infer keys or amounts from a merged report row.
+    private static IEnumerable<Spreadsheet.Row> ReportRows(WorksheetPart sheet, string[] strings)
+    {
+        var ranges = sheet.Worksheet!.Descendants<Spreadsheet.MergeCell>()
+            .Select(m => ExcelBounds(m.Reference?.Value ?? "")).Take(9).OrderBy(b => b.Top).ToArray();
+        if (ranges.Length > 8) throw new DocumentToolException("Too many merged report rows.");
+        var index = 0;
+        var lastTitle = 0;
+        foreach (var row in GetXlsxRows(sheet))
+        {
+            if (index == ranges.Length)
+            {
+                if (row.RowIndex?.Value <= lastTitle) throw new DocumentToolException("Unordered report rows.");
+                yield return row;
+                continue;
+            }
+            var b = ranges[index++];
+            var cells = row.Elements<Spreadsheet.Cell>().Where(HasXlsxValue).Take(2).ToList();
+            if (b.Top <= lastTitle || b.Top != b.Bottom || b.Left >= b.Right || b.Top != row.RowIndex?.Value
+                || cells.Count != 1 || ExcelPosition(cells[0].CellReference?.Value ?? "") != (b.Top, b.Left)
+                || string.IsNullOrWhiteSpace(ComparisonText(cells[0], strings, true)))
+                throw new DocumentToolException("Only leading horizontal titles may be merged in reports.");
+            lastTitle = b.Top;
+        }
+        if (index != ranges.Length) throw new DocumentToolException("Missing merged report title.");
     }
 
     private static (string Name, WorksheetPart Part) SelectWorksheet(WorkbookPart part, string? sheet)
@@ -178,18 +210,22 @@ public sealed partial class DocumentToolService
 
     private static ComparisonSource ReadComparisonSource(
         Stream stream, string path, string? sheet, string key, string? value,
-        TableExtractionBudget budget, ref int rowsRead, CancellationToken cancellationToken)
+        TableExtractionBudget budget, ref int rowsRead, CancellationToken cancellationToken, bool numeric = false)
     {
         ValidateOpenXmlBudget(stream);
         using var workbook = SpreadsheetDocument.Open(stream, false, CreateOpenXmlOpenSettings());
         var part = GetWorkbookPart(workbook);
-        var (name, worksheet) = SelectReportSheet(part, sheet);
+        var (name, worksheet) = SelectWorksheet(part, sheet);
         var strings = ReadXlsxSharedStrings(part);
         var result = new ComparisonSource(path, name);
+        var formats = numeric
+            ? part.WorkbookStylesPart?.Stylesheet?.CellFormats?.Elements<Spreadsheet.CellFormat>().ToArray() ?? []
+            : Array.Empty<Spreadsheet.CellFormat>();
+        var plainCustomFormats = numeric ? PlainAmountFormats(part) : null;
         var keyIndex = 0;
         var valueIndex = 0;
         uint lastRow = 0;
-        foreach (var row in GetXlsxRows(worksheet))
+        foreach (var row in ReportRows(worksheet, strings))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var number = row.RowIndex?.Value ?? 0;
@@ -207,6 +243,8 @@ public sealed partial class DocumentToolService
                 if (++count > MaxTableColumns || column <= previous)
                     throw new DocumentToolException("Too many, unordered or duplicate XLSX cells in a comparison row.");
                 previous = column;
+                if (cell.CellReference?.Value is not { } reference || ExcelPosition(reference) != (number, column))
+                    throw new DocumentToolException("Inconsistent report cell address.");
                 if (!header && column != keyIndex && column != valueIndex) continue;
                 var text = ComparisonText(cell, strings, header || column == keyIndex);
                 characters += text.Length;
@@ -224,7 +262,9 @@ public sealed partial class DocumentToolService
                     }
                 }
                 else if (column == keyIndex) keyText = text.Trim();
-                else valueText = text;
+                else valueText = numeric
+                    ? ParseAmount(cell, text.Trim(), formats, number, plainCustomFormats)?.ToString(CultureInfo.InvariantCulture) ?? ""
+                    : text;
             }
             if (!budget.TryAddRow(count, characters))
                 throw new DocumentToolException("XLSX comparison input limit exceeded. No partial report was written.");
@@ -232,6 +272,7 @@ public sealed partial class DocumentToolService
             {
                 if (keyIndex == 0 || (value is not null && valueIndex == 0))
                     throw new DocumentToolException("The first populated row must contain the requested column headers.");
+                CheckCalculationRanges(worksheet.Worksheet!, keyIndex, valueIndex);
                 continue;
             }
             rowsRead++;

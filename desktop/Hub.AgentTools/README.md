@@ -55,6 +55,34 @@ The recommended editing flow is:
 
 The original file remains unchanged. Formatting, slides, tables, charts and unrelated package parts are preserved to the extent implemented by OfficeAgent.NET and verified by artifact validation; any limitation must be reported rather than hidden.
 
+## Bulk filling existing Excel and Word tables
+
+Use `edit_xlsx` or `edit_docx` with a new output path and a standalone `fillByKey` operation in `planJson`. For example, the following Excel plan fills empty cells headed “Head” for every matching “Unit” on the named worksheet.
+
+```json
+[{"op":"fillByKey","sheet":"Plan","key":"Unit","target":"Head","values":{"Sales":"A. Lee"}}]
+```
+
+For Word replace `"sheet":"Plan"` with `"table":1` for the first body table. Use unique headers and set optional `headerRow` to their 1-based row number below a title. Literal map matching ignores case and surrounding whitespace. Keys and values are literal text. The worker has no access to the directory. Resolve names with the authorized HUB tools and omit ambiguous matches.
+
+- Set the tool argument `preview=true` and omit `values` for up to 50 distinct keys with empty targets. If `truncated` is true, use the returned `nextOffset` as `offset` in the next preview operation.
+- Commit with `preview=false`, no offset, up to 200 unique pairs and at most 10,000 changed rows. Keys are limited to 200 characters and values to 512. The worker rejects unknown or duplicate keys and leaves populated targets and formulas untouched. For subsequent batches use the last verified copy as input and a fresh output path.
+- Check artifact validity, `report.filled`, `verified`, `occupied`, `unmatchedRows` and `formulaKeysSkipped`. The worker reopens the in-memory copy, verifies the changed keys and values and validates the package. Blank keys are ignored. Formula results need recalculation by Excel.
+- Use rectangular data with simple text. Vertical key groups are supported when each row is present. Destinations must be unmerged. Protected documents, shifted Word rows, complex Word targets, and Excel array or shared formula ranges crossing the selected columns may require manual handling.
+
+### Join from a workbook
+
+Replace the literal values map with a source object for a local, case-sensitive match after trimming keys.
+
+    [{"op":"fillByKey","sheet":"Order","headerRow":2,"key":"Code","target":"Cost",
+      "source":{"path":"input/prices.xlsx","sheet":"Prices","key":"SKU","value":"Price","numeric":true}}]
+
+Use text codes to preserve leading zeros. Only unique source keys with nonblank values are transferred. Duplicate source keys are skipped even when their values agree. The report lists up to 20 unmatched and duplicate keys. Numeric mode is for plain amounts with at most two decimal places. Other values are literal text. The same source can fill Word table cells. Source, comparison and analysis sheets allow up to eight leading single-cell titles merged horizontally, followed by one plain header row. Choose the sheet when a workbook has multiple sheets.
+
+### Plain Word contracts
+
+Use inspect_template to discover ContractFields, then fill_template with named scalarValues. Double-braced fields such as {{Number}} can repeat in paragraphs, table cells, headers and footers. Values inherit the first run's formatting. The worker verifies the affected paragraphs after reopening. Default Fail requires nonempty values for every field. Tagged controls and repeating records use their native workflow. Avoid mixing them with these plain markers.
+
 ## Targeted Excel and Word reads
 
 Use the existing read-only MCP tool `read_document` for staged files. Plain reads still return bounded previews. For table cells longer than 2,000 characters, check `truncated` on the preview or on each table returned by `extract_tables`. Use the selectors below to inspect the full cell or paragraph within `maxChars`.
@@ -119,10 +147,10 @@ Optional `analysis.chart` creates a native Excel chart on the first sheet `Об�
 
 `path` is the first workbook, `additionalPaths` carries 1..4 further distinct workspace paths. `sheet` selects one common worksheet name in every workbook; omit it only if each workbook has exactly one worksheet. Semantics:
 
-- the first populated row of each sheet is the header; key/value headers match case-insensitively, keys themselves are trimmed, case-sensitive text with leading zeros preserved (use text-formatted cells for formatted identifiers);
+- the first populated row after any merged titles is the header; key/value headers match case-insensitively, keys themselves are trimmed, case-sensitive text with leading zeros preserved (use text-formatted cells for formatted identifiers);
 - `valueColumn` is optional: without it the report groups keys by presence only; with it, raw stored cell text is compared and rows are grouped as match/difference/missing/duplicate;
 - duplicate keys are never paired with a single value — every duplicate source position is reported, and the missing-key and duplicate-key counters may overlap; blank keys are counted separately and empty physical rows are skipped;
-- selected key/value fields must be literal cells — formulas and error values in the selected columns are rejected, merged sheets are rejected, and nothing is recalculated;
+- selected key/value fields must be literal cells — formulas and error values in the selected columns are rejected, only leading horizontal title merges are accepted, and nothing is recalculated;
 - bounds: 5000 populated rows including headers, 50000 populated cells and 250000 selected characters across all inputs combined, 50000 output cells and 100000 output characters; the report either fits whole or fails — there is no partial truncation.
 
 The report shows source row numbers for every verdict and the structured result carries a `comparison` summary (workbooks, rows read, distinct/matched/changed/missing/duplicate keys, blank rows).

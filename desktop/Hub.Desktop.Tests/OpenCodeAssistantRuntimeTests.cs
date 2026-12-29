@@ -136,6 +136,51 @@ public sealed class OpenCodeAssistantRuntimeTests
             && rule.GetProperty("effect").GetString() == "allow");
     }
 
+    [Theory]
+    [InlineData("general")]
+    [InlineData("explore")]
+    public void ChildAgentCanReadButCannotPrepareWritesOrPromptForConsent(string agent)
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig", "2099-01-01T00:00:00Z", "auto", ["auto"]));
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var agents = document.RootElement.GetProperty("agents");
+        Assert.False(agents.GetProperty("build").TryGetProperty("permissions", out _));
+        var rules = agents.GetProperty(agent).GetProperty("permissions").EnumerateArray().ToArray();
+
+        // OpenCode matches flattened tool IDs, including those dispatched via execute.
+        bool Denied(string tool) => rules.Any(rule =>
+            rule.GetProperty("effect").GetString() == "deny"
+            && rule.GetProperty("resource").GetString() == "*"
+            && System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(
+                rule.GetProperty("action").GetString(), tool, ignoreCase: false));
+
+        foreach (var tool in new[]
+        {
+            "hub_hub_office_action_mail_send_draft", "hub_hub_chat_action_message_send_draft",
+            "hub_hub_helpdesk_request_draft", "hub_hub_office_action_task_create_draft",
+            "hub_hub_memory_save", "hub_hub_memory_forget", "docs_create_xlsx", "docs_edit_docx",
+            "docs_fill_template", "docs_convert_document", "webfetch", "websearch", "browser",
+            "question", "subagent", "automation_create", "automation_delete", "opencode_session_interrupt",
+            "opencode_artifact_update", "opencode_worktree_create", "machine_copy", "machine_forward",
+        })
+        {
+            Assert.True(Denied(tool), tool);
+        }
+        foreach (var tool in new[]
+        {
+            "read", "grep", "glob", "skill", "execute", "docs_read_document", "docs_extract_tables",
+            "docs_inspect_template", "docs_validate_artifact", "hub_hub_memory_recall",
+            "hub_hub_office_mail_search", "hub_hub_office_mail_get_message", "hub_hub_me_files_read",
+            "automation_list", "opencode_session_read", "opencode_artifact_read", "machine_list",
+        })
+        {
+            Assert.False(Denied(tool), tool);
+        }
+    }
+
     [Fact]
     public void InstructionsMaterializationReferencesSealedRuntimeFileWithoutChangingSharedRuntimeParts()
     {

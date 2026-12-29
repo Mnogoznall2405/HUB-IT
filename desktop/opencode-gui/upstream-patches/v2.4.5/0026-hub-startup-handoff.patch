@@ -46,10 +46,10 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
 +            const save = startup.drafts.get(store)
 +            if (!save) return false
 +            const plain = current.map((part) => part.type === "text" ? part.content : "").join("")
-+            // An interrupted frame may already have appended this fragment. If intent is
-+            // ambiguous, preserve both copies in their own editors for user review.
-+            if (plain.endsWith("\n\n" + text)) return false
-+            if (plain !== text || current.some((part) => !isAttachment(part) && part.type !== "text")) {
++            // A retry or a second request for the same suffix still needs a
++            // verified save and receipt. Preserve existing text and attachments.
++            const appended = plain.endsWith("\n\n" + text)
++            if (!appended && (plain !== text || current.some((part) => !isAttachment(part) && part.type !== "text"))) {
 +              const typed = [{ type: "text" as const, content: text, start: 0, end: text.length }]
 +              const next = promptLength(current) ? appendPrompt(current, typed) : [...current.filter(isAttachment), ...typed]
 +              prompt.set(next, promptLength(next))

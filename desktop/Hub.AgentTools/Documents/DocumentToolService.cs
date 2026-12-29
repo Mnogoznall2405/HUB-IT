@@ -133,6 +133,11 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("findText requires an XLSX or DOCX document and 1..200 characters.");
         if (slides is not null && (payload.Extension != ".pptx" || slides.Length > 256))
             throw new DocumentToolException("slides requires a PPTX document and a bounded range such as '1-3,7'.");
+        // Resolve, freeze and hash on every call, even if the same path was just read.
+        var reusable = payload.Extension is ".docx" or ".xlsx" && sheet is null && cellRange is null
+            && paragraphRange is null && findText is null && slides is null;
+        if (reusable && ReuseOfficeRead(payload, maxChars) is { } previous)
+            return previous;
         var warnings = new List<string>();
 
         string text;
@@ -180,7 +185,7 @@ public sealed partial class DocumentToolService
             text = SafePrefix(text, maxChars);
         }
 
-        return new DocumentReadResult(
+        var result = new DocumentReadResult(
             payload.RelativePath,
             FormatName(payload.Extension),
             text,
@@ -195,6 +200,9 @@ public sealed partial class DocumentToolService
                 ? ReadDelimitedCounts(text, payload.Extension, cancellationToken)
                 : null,
         };
+        if (reusable)
+            RememberOfficeRead(result);
+        return result;
     }
 
     public Task<DocumentPagesResult> ReadPagesAsync(
@@ -674,10 +682,11 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("create_docx requires at least one paragraph or table.");
         }
 
+        var ignoredKeyWarnings = CollectIgnoredTableKeyWarnings(tables);
         var bytes = BuildDocx(title, normalizedParagraphs, normalizedTables);
         var output = await _workspace.WriteNewFileAsync(path, DocxOutputExtensions, bytes, cancellationToken);
-        var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
-        var ignoredKeyWarnings = CollectIgnoredTableKeyWarnings(tables);
+        var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken,
+            new WordContent(title, normalizedParagraphs, normalizedTables));
         return ignoredKeyWarnings.Count == 0
             ? result
             : result with { Warnings = result.Warnings.Concat(ignoredKeyWarnings).ToArray() };
@@ -696,6 +705,18 @@ public sealed partial class DocumentToolService
             var extra = tables[index].AdditionalProperties;
             if (extra is { Count: > 0 })
             {
+                // Empty extensions retain the legacy warning. Never silently lose
+                // populated rows (for example rows2) in an otherwise valid document.
+                if (extra.Values.Any(value => value.ValueKind switch
+                {
+                    System.Text.Json.JsonValueKind.Null => false,
+                    System.Text.Json.JsonValueKind.Array => value.GetArrayLength() > 0,
+                    System.Text.Json.JsonValueKind.Object => value.EnumerateObject().Any(),
+                    System.Text.Json.JsonValueKind.String => !string.IsNullOrEmpty(value.GetString()),
+                    _ => true,
+                }))
+                    throw new DocumentToolException($"Table {index + 1} has data outside rows. Put all rows in the rows array or use separate tables. No file was written.");
+
                 var keys = string.Join(", ", extra.Keys.OrderBy(key => key, StringComparer.Ordinal));
                 warnings.Add($"create_docx table {index + 1} carried unknown keys that were ignored: {keys}. Only 'rows' is read; if content is missing, reissue the create call once with the corrected tables array.");
             }
@@ -728,7 +749,8 @@ public sealed partial class DocumentToolService
         var numericColumnSet = ValidateNumericColumns(numericColumns);
         var bytes = BuildXlsx(normalizedSheetName, normalizedRows, numericColumnSet, hasHeader);
         var output = await _workspace.WriteNewFileAsync(path, XlsxOutputExtensions, bytes, cancellationToken);
-        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken,
+            new SheetContent(normalizedSheetName, normalizedRows, numericColumnSet, hasHeader));
     }
 
     public Task<ValidateArtifactResult> ValidateArtifactAsync(
@@ -742,7 +764,8 @@ public sealed partial class DocumentToolService
     private async Task<ValidateArtifactResult> ValidateArtifactCoreAsync(
         string path,
         bool deep,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CreatedContent? expected = null)
     {
         using var payload = await LoadDocumentAsync(path, cancellationToken);
         var errors = new List<ArtifactValidationError>();
@@ -779,11 +802,11 @@ public sealed partial class DocumentToolService
                         reopenedOk = true;
                         break;
                     case ".docx":
-                        structure = ValidateWordprocessing(stream, errors, cancellationToken);
+                        structure = ValidateWordprocessing(stream, errors, cancellationToken, expected as WordContent);
                         reopenedOk = true;
                         break;
                     case ".xlsx":
-                        structure = ValidateSpreadsheet(stream, errors, cancellationToken);
+                        structure = ValidateSpreadsheet(stream, errors, cancellationToken, expected as SheetContent);
                         reopenedOk = true;
                         break;
                     case ".pptx":
@@ -839,10 +862,13 @@ public sealed partial class DocumentToolService
             structure);
     }
 
-    private async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(string path, CancellationToken cancellationToken)
+    internal async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(
+        string path, CancellationToken cancellationToken, CreatedContent? expected = null)
     {
-        var validation = await ValidateArtifactCoreAsync(path, deep: true, cancellationToken);
+        var validation = await ValidateArtifactCoreAsync(path, deep: true, cancellationToken, expected);
         var errors = validation.Errors.ToList();
+        if (expected is WordContent && validation.Format != "docx" || expected is SheetContent && validation.Format != "xlsx")
+            errors.Add(Mismatch("document format"));
         if (validation.SizeBytes > MaxExportArtifactBytes)
         {
             errors.Add(new ArtifactValidationError(
@@ -862,7 +888,10 @@ public sealed partial class DocumentToolService
             errors,
             validation.Warnings,
             valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null,
-            validation.Structure);
+            validation.Structure)
+        {
+            ContentVerified = expected is null ? null : valid && validation.ReopenedOk,
+        };
     }
 
     private static CreateArtifactDownload? CreateDownloadMetadata(string path, long sizeBytes)
@@ -2836,12 +2865,15 @@ public sealed partial class DocumentToolService
         return new ArtifactStructureEcho(Pages: pdf.NumberOfPages);
     }
 
-    private static ArtifactStructureEcho ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidateWordprocessing(
+        Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken, WordContent? expected = null)
     {
         ValidateOpenXmlBudget(stream);
         using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
         var body = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
         AddOpenXmlValidationErrors(document, errors, cancellationToken);
+        if (expected is not null && errors.Count == 0 && CheckWordContent(body, expected, cancellationToken) is { } mismatch)
+            errors.Add(mismatch);
         // Measured on the reopened artifact: this is the evidence that the caller's batched
         // paragraphs/tables actually landed, making post-create inspect/read-back unnecessary.
         var paragraphs = body.Descendants<DocumentFormat.OpenXml.Wordprocessing.Paragraph>().Count();
@@ -2850,7 +2882,8 @@ public sealed partial class DocumentToolService
         return new ArtifactStructureEcho(Paragraphs: paragraphs, Tables: tables, TableRows: tableRows);
     }
 
-    private static ArtifactStructureEcho ValidateSpreadsheet(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidateSpreadsheet(
+        Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken, SheetContent? expected = null)
     {
         ValidateOpenXmlBudget(stream);
         using var document = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
@@ -2862,6 +2895,8 @@ public sealed partial class DocumentToolService
         }
 
         AddOpenXmlValidationErrors(document, errors, cancellationToken);
+        if (expected is not null && errors.Count == 0 && CheckSheetContent(workbookPart, expected, cancellationToken) is { } mismatch)
+            errors.Add(mismatch);
         var rows = 0;
         foreach (var worksheetPart in worksheetParts)
         {

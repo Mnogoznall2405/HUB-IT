@@ -48,6 +48,38 @@ public sealed class OpenCodeDocumentResultsTests
         Assert.Equal("edited.docx", result!.Name);
     }
 
+    [Theory]
+    [InlineData(72, true, true)]
+    [InlineData(72, false, false)]
+    [InlineData(1000, true, false)]
+    public void ExcelEditReceiptRequiresCommittedBoundedReport(int count, bool committed, bool accepted)
+    {
+        const string mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        using var artifact = JsonDocument.Parse(ArtifactJson("schedule.xlsx", "xlsx", mime));
+        var output = JsonSerializer.Serialize(new
+        {
+            valid = true,
+            committed,
+            artifact = artifact.RootElement,
+            report = new { changes = Enumerable.Range(1, count).Select(i => new
+            {
+                operation = "setCell", target = new { sheetId = 1, address = $"B{i}" },
+                description = "Changed one value while preserving the original worksheet."
+            }) }
+        });
+        using var json = JsonDocument.Parse(PartJson("docs_edit_xlsx", "outputPath", "schedule.xlsx", output, "input/source.xlsx"));
+        var result = OpenCodeDocumentResults.ParseCompletedTool("msg_test", json.RootElement);
+        if (!accepted)
+        {
+            Assert.Null(result);
+            return;
+        }
+        Assert.NotNull(result);
+        Assert.Equal("schedule.xlsx", result.Name);
+        Assert.Equal(Digest.ToUpperInvariant(), result.Sha256);
+        Assert.Equal("input/source.xlsx", Assert.Single(result.SourcePaths));
+    }
+
     [Fact]
     public void RejectsNestedArtifactWhenNotCommittedOrInputPointsElsewhere()
     {

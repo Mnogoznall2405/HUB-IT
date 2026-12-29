@@ -169,8 +169,14 @@
     {
       "path": "upstream-patches/v2.4.5/0026-hub-startup-handoff.patch",
       "appliesTo": "packages/app/src/composer/model.ts, packages/app/src/runtime/persistence/storage.ts",
-      "sha256": "4E7DEB2BDBA2A9695E727DBB22DAC6C795F8F0D4034E569EFA4BF08F830DBB4E",
-      "sizeBytes": 5490
+      "sha256": "1D1200D863722D2CF6DED37F092BB690BD1A08B7F8858D548BD56B08B8DF1C1B",
+      "sizeBytes": 5488
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0027-hub-next-steps.patch",
+      "appliesTo": "packages/app/src/session/composer/region.tsx",
+      "sha256": "B8F5E94BFA1E4D0DE4B6FED4893EE4F82F57C6634901D162FAFC7AA5980A61F5",
+      "sizeBytes": 735
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

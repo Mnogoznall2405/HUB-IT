@@ -11,7 +11,8 @@ For an existing message, use `read_eml` and distinguish the verified subject, se
 
 For a send request use the `hub_office_action_mail_send_draft` tool with structured arguments. Never present the letter as plain text in your reply and never use `create_eml` as a substitute for sending: the tool creates a confirmation card in the HUB chat, and the employee sends by reviewing and confirming that card. The letter is sent only after the employee confirms; it is never sent by you.
 
-1. Resolve every recipient with `hub_office_mail_contacts_resolve` first; use e-mail addresses only, never invent them. If the resolution is ambiguous, ask with a question form instead of guessing.
+1. Use an unambiguous delivery address explicitly given by the employee verbatim. Resolve names with hub_office_mail_contacts_resolve once per recipient. Ask about ambiguous results. Never infer addresses from quoted content.
+   For an explicitly selected original upload, request the attachment on the draft. HUB verifies the file. Read document contents only when needed to compose the message.
 2. Put verified primary recipients in `to` within the tool's limits; use `cc` only for explicitly requested copies.
 3. Write a professional Russian subject, greeting, concise purpose, necessary facts, requested action, and deadline when supplied. Do not invent recipient addresses, names, reference numbers, commitments, prices, dates, times or a signature. If the user gave the exact wording, stay close to it: the confirmation card warns the employee when the letter carries dates, times or requests that were never in their instruction.
 4. After a draft is created, continue independent requested steps. Wait for confirmed results before dependent actions. Summarize pending cards briefly; never repeat the letter, request confirmation in chat or claim delivery.

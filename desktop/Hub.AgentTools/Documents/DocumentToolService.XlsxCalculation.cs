@@ -1,0 +1,187 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using ClosedXML.Excel;
+using DocumentFormat.OpenXml.Packaging;
+using S = DocumentFormat.OpenXml.Spreadsheet;
+
+namespace Hub.AgentTools.Documents;
+
+public sealed partial class DocumentToolService
+{
+    private sealed partial class XlsxTemplateChecks
+    {
+        private const string LocalCell = @"\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}";
+        private static readonly Regex Token = new(
+            $@"\G *(?:SUM\( *(?<first>{LocalCell}) *: *(?<last>{LocalCell}) *\)|(?<cell>{LocalCell})|(?<number>[0-9]+(?:\.[0-9]+)?)|(?<op>[()+*/-]))",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private readonly Dictionary<Address, double?> _results = [];
+        private int _remaining = MaxOpenXmlElements;
+        private int _textSums;
+
+        public void CacheFormulas(XLWorkbook book, MemoryStream stream, List<string> diagnostics, CancellationToken token)
+        {
+            if (_formulas.Count == 0) return;
+            foreach (var (at, _) in _formulas)
+            {
+                token.ThrowIfCancellationRequested();
+                Compute(book.Worksheet(at.Sheet).Cell(at.Row, at.Column), 0, token);
+            }
+
+            stream.Position = 0;
+            ValidateOpenXmlBudget(stream);
+            stream.Position = 0;
+            using var package = SpreadsheetDocument.Open(stream, true, CreateOpenXmlOpenSettings());
+            var part = package.WorkbookPart!;
+            foreach (var sheet in part.Workbook!.Sheets!.Elements<S.Sheet>())
+            {
+                if (part.GetPartById(sheet.Id!.Value!) is not WorksheetPart tab) continue;
+                var source = book.Worksheet(sheet.Name!.Value!);
+                var changed = false;
+                foreach (var cell in tab.Worksheet!.Descendants<S.Cell>().Where(c => c.CellFormula is not null))
+                {
+                    token.ThrowIfCancellationRequested();
+                    var pos = source.Cell(cell.CellReference!.Value!).Address;
+                    var value = _results.GetValueOrDefault(new(source.Position, pos.RowNumber, pos.ColumnNumber));
+                    // Never retain an old template cache when recalculation is incomplete.
+                    cell.CellValue = value.HasValue ? new S.CellValue(value.Value) : null;
+                    cell.DataType = null;
+                    changed = true;
+                }
+                if (changed) tab.Worksheet!.Save();
+            }
+            var count = _results.Values.Count(v => v.HasValue);
+            diagnostics.Add($"Формулы Excel: пересчитано {count} из {_formulas.Count}." +
+                (count == _formulas.Count ? "" : $" Без кэша {_formulas.Count - count}, в том числе SUM по тексту {_textSums}. Проверьте непересчитанные формулы в Excel."));
+        }
+
+        private double? Compute(IXLCell cell, int depth, CancellationToken token)
+        {
+            var at = new Address(cell.Worksheet.Position, cell.Address.RowNumber, cell.Address.ColumnNumber);
+            if (_results.TryGetValue(at, out var cached)) return cached;
+            if (depth >= 32 || --_remaining < 0 || !cell.HasFormula || cell.HasArrayFormula) return null;
+            _results[at] = null; // Reject circular references, including cycles through SUM.
+            return _results[at] = Evaluate(cell.Worksheet, cell.FormulaA1.Trim(), depth, token);
+        }
+
+        private static IXLCell? Local(IXLWorksheet sheet, string reference)
+        {
+            var address = reference.Replace("$", "").ToUpperInvariant();
+            // Strings such as XFE1 may be workbook names, not cell references.
+            // Never let an out-of-grid address fall through to name resolution.
+            var column = 0;
+            var index = 0;
+            while (index < address.Length && char.IsAsciiLetterUpper(address[index]))
+                column = column * 26 + address[index++] - 'A' + 1;
+            return column is >= 1 and <= 16_384 &&
+                int.TryParse(address.AsSpan(index), NumberStyles.None, CultureInfo.InvariantCulture, out var row) &&
+                row is >= 1 and <= 1_048_576 ? sheet.Cell(row, column) : null;
+        }
+
+        // Excel retains at most 15 significant decimal digits. Do not silently
+        // collapse two distinct identifiers to the same floating-point operand.
+        private static bool TryOperand(string text, out double value)
+        {
+            value = 0;
+            var digits = 0;
+            foreach (var ch in text)
+            {
+                if (!char.IsAsciiDigit(ch) || ch == '0' && digits == 0) continue;
+                if (++digits > 15) return false;
+            }
+            return double.TryParse(text, NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out value) && double.IsFinite(value) && (digits == 0 || double.IsNormal(value));
+        }
+
+        // Only numeric literals and operators reach ClosedXML's standalone evaluator.
+        // Never evaluate the input workbook or use a cached formula as an operand.
+        private double? Evaluate(IXLWorksheet sheet, string formula, int depth, CancellationToken token)
+        {
+            if (formula.Length is 0 or > 256) return null;
+            var expression = new StringBuilder();
+            var needsValue = true;
+            var parentheses = 0;
+            var hasText = false;
+            var arithmetic = false;
+            for (var index = 0; index < formula.Length;)
+            {
+                if (--_remaining < 0) return null;
+                var match = Token.Match(formula, index);
+                if (!match.Success) return null;
+                index += match.Length;
+                if (match.Groups["op"].Success)
+                {
+                    var op = match.Groups["op"].Value[0];
+                    if (op == '(')
+                    {
+                        if (!needsValue || ++parentheses > 24) return null;
+                    }
+                    else if (op == ')')
+                    {
+                        if (needsValue || --parentheses < 0) return null;
+                    }
+                    else
+                    {
+                        if (needsValue && op is not ('+' or '-')) return null;
+                        arithmetic = needsValue = true;
+                    }
+                    expression.Append(op);
+                    continue;
+                }
+                if (!needsValue) return null;
+                needsValue = false;
+                double? value;
+                if (match.Groups["number"].Success)
+                {
+                    if (!TryOperand(match.Groups["number"].Value, out var number))
+                        return null;
+                    value = number;
+                }
+                else if (match.Groups["cell"].Success)
+                {
+                    var source = Local(sheet, match.Groups["cell"].Value);
+                    if (source is null) return null;
+                    var literal = source.CachedValue;
+                    if (source.HasFormula) value = Compute(source, depth + 1, token);
+                    else if (literal.IsNumber) value = literal.GetNumber();
+                    else if (literal.IsBlank || literal.IsText && literal.GetText() == "") value = 0;
+                    else if (literal.IsText && TryOperand(literal.GetText(), out var input))
+                    {
+                        value = input;
+                        hasText = true;
+                    }
+                    else return null;
+                }
+                else
+                {
+                    var first = Local(sheet, match.Groups["first"].Value)?.Address;
+                    var last = Local(sheet, match.Groups["last"].Value)?.Address;
+                    if (first is null || last is null || first.RowNumber > last.RowNumber || first.ColumnNumber > last.ColumnNumber ||
+                        (long)(last.RowNumber - first.RowNumber + 1) * (last.ColumnNumber - first.ColumnNumber + 1) > Math.Min(_remaining, 10000))
+                        return null;
+                    value = 0;
+                    for (var r = first.RowNumber; r <= last.RowNumber; r++)
+                    for (var c = first.ColumnNumber; c <= last.ColumnNumber; c++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (--_remaining < 0) return null;
+                        var source = sheet.Cell(r, c);
+                        if (source.HasFormula) value += Compute(source, depth + 1, token);
+                        else if (source.CachedValue.IsNumber) value += source.CachedValue.GetNumber();
+                        else if (!source.CachedValue.IsBlank)
+                        {
+                            if (source.CachedValue.IsText) _textSums++;
+                            return null;
+                        }
+                        if (!value.HasValue) return null;
+                    }
+                }
+                if (!value.HasValue || !double.IsFinite(value.Value)) return null;
+                expression.Append('(').Append(value.Value.ToString("R", CultureInfo.InvariantCulture)).Append(')');
+            }
+            if (needsValue || parentheses != 0 || hasText && !arithmetic) return null;
+            var result = XLWorkbook.EvaluateExpr(expression.ToString());
+            return result.IsNumber && double.IsFinite(result.GetNumber()) ? result.GetNumber() : null;
+        }
+    }
+}

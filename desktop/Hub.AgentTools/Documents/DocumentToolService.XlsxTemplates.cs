@@ -22,7 +22,7 @@ public sealed partial class DocumentToolService
             var cell = TryFirstCell(name);
             if (cell is not null)
             {
-                slots.Add(new { Name = name.Name, Kind = "namedRange", Occurrences = 1, Bindable = true, CurrentText = cell.GetString() });
+                slots.Add(new { Name = name.Name, Kind = "namedRange", Occurrences = 1, Bindable = true, CurrentText = cell.HasFormula ? cell.CachedValue.ToString() : cell.GetString() });
             }
         }
 
@@ -34,11 +34,7 @@ public sealed partial class DocumentToolService
             foreach (var row in sheet.RowsUsed())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fields = row.CellsUsed()
-                    .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(value => value, StringComparer.Ordinal)
-                    .ToArray();
+                var fields = XlsxRepeatingFields(row);
                 if (fields.Length > 1)
                 {
                     repeating.Add(new { TablePath = $"sheet#{sheetIndex}/row#{row.RowNumber()}", TemplateRowIndex = row.RowNumber() - 1, Fields = fields, Confirmed = false, TableRowCount = 1 });
@@ -90,6 +86,18 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("Missing XLSX template value: " + string.Join(", ", missing));
         }
 
+        var diagnostics = new List<string>();
+        var orderedTables = repeating
+            .Select(table => (Table: table, Location: ParseXlsxRepeatingTableLocation(workbook, table)))
+            .OrderBy(item => item.Location.SheetIndex)
+            .ThenBy(item => item.Location.RowNumber)
+            .ToArray();
+        if (orderedTables.Select(item => item.Location).Distinct().Count() != orderedTables.Length)
+        {
+            throw new DocumentToolException("XLSX repeating table paths must be unique.");
+        }
+
+        var checks = new XlsxTemplateChecks(workbook, namedCells, scalarMap, orderedTables, missingBehavior, cancellationToken);
         foreach (var (name, cell) in namedCells)
         {
             if (scalarMap.TryGetValue(name, out var value))
@@ -100,17 +108,6 @@ public sealed partial class DocumentToolService
             {
                 cell.Clear(XLClearOptions.Contents);
             }
-        }
-
-        var diagnostics = new List<string>();
-        var orderedTables = repeating
-            .Select(table => (Table: table, Location: ParseXlsxRepeatingTableLocation(workbook, table)))
-            .OrderBy(item => item.Location.SheetIndex)
-            .ThenBy(item => item.Location.RowNumber)
-            .ToArray();
-        if (orderedTables.Select(item => item.Location).Distinct().Count() != orderedTables.Length)
-        {
-            throw new DocumentToolException("XLSX repeating table paths must be unique.");
         }
 
         var insertedRowsBySheet = new Dictionary<int, int>();
@@ -129,10 +126,20 @@ public sealed partial class DocumentToolService
 
         using var output = new MemoryStream();
         workbook.SaveAs(output);
-        var bytes = output.ToArray();
+        checks.CacheFormulas(workbook, output, diagnostics, cancellationToken);
+        var bytes = NormalizeWorkbookFonts(output.ToArray(), cancellationToken);
+        EnsureOfficeOutputWithinTransferEnvelope(bytes);
+        var verified = checks.Verify(workbook, bytes, cancellationToken);
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var written = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
         var validation = await ValidateCreatedArtifactAsync(written.RelativePath, cancellationToken);
+        if (!string.Equals(validation.Sha256, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), StringComparison.OrdinalIgnoreCase))
+            throw new DocumentToolException("XLSX template changed during validation. No download is available.");
+        validation = validation with
+        {
+            ContentVerified = !validation.Valid || !validation.ReopenedOk ? false
+                : verified && rejectUnknownValues && missingBehavior != MissingTemplateValueBehavior.Ignore ? true : null,
+        };
         var report = JsonSerializer.SerializeToElement(new
         {
             Items = new[] { new { OutputName = Path.GetFileName(outputPath), Committed = validation.Valid, Diagnostics = diagnostics } },
@@ -141,10 +148,18 @@ public sealed partial class DocumentToolService
         return new OfficeEditResult(validation.Valid, validation.Valid, validation, report);
     }
 
+    private static string[] XlsxRepeatingFields(IXLRow row) =>
+        row.CellsUsed().Where(cell => !cell.HasFormula && cell.DataType == XLDataType.Text)
+            .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+
     private static (int SheetIndex, int RowNumber) ParseXlsxRepeatingTableLocation(XLWorkbook workbook, TemplateRepeatingTableInput table)
     {
         var parts = table.TablePath.Split('/');
-        if (parts.Length != 2 ||
+        if (parts.Length != 2 || !parts[0].StartsWith("sheet#", StringComparison.Ordinal) ||
+            !parts[1].StartsWith("row#", StringComparison.Ordinal) ||
             !int.TryParse(parts[0]["sheet#".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var sheetIndex) ||
             !int.TryParse(parts[1]["row#".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var rowNumber) ||
             sheetIndex < 0 || sheetIndex >= workbook.Worksheets.Count || rowNumber < 1 || rowNumber - 1 != table.TemplateRowIndex)
@@ -152,6 +167,9 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("XLSX repeating table path does not match the inspected template location.");
         }
 
+        var row = workbook.Worksheets.ElementAt(sheetIndex).Row(rowNumber);
+        if (XlsxRepeatingFields(row).Length < 2)
+            throw new DocumentToolException("XLSX repeating table must match a row discovered by inspect_template.");
         return (sheetIndex, rowNumber);
     }
 
@@ -167,25 +185,40 @@ public sealed partial class DocumentToolService
     {
         var sheet = workbook.Worksheets.ElementAt(sheetIndex);
         var templateRow = sheet.Row(rowNumber);
-        var templateCells = templateRow.CellsUsed()
-            .Select(cell => (
-                ColumnNumber: cell.Address.ColumnNumber,
-                Style: cell.Style,
-                Text: cell.GetString(),
-                FormulaA1: cell.HasFormula ? cell.FormulaA1 : null))
-            .ToArray();
         var records = table.Records;
         if (records.Count == 0)
         {
-            templateRow.Clear(XLClearOptions.Contents);
-            return;
+            // An empty selection removes markers only. Preserve literal labels,
+            // numeric defaults, formulas and the row's layout.
+            records = [new TemplateRepeatingRowInput([])];
+            missingBehavior = MissingTemplateValueBehavior.Empty;
         }
 
         if (records.Count > 1)
         {
+            var merges = sheet.MergedRanges.Select(range => range.RangeAddress)
+                .Where(range => range.FirstAddress.RowNumber == rowNumber && range.LastAddress.RowNumber == rowNumber)
+                .Select(range => (Start: range.FirstAddress.ColumnNumber, End: range.LastAddress.ColumnNumber))
+                .ToArray();
             templateRow.InsertRowsBelow(records.Count - 1);
+            for (var offset = 1; offset < records.Count; offset++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var (start, end) in merges)
+                    sheet.Range(rowNumber + offset, start, rowNumber + offset, end).Merge();
+            }
         }
 
+        // Inserting rows shifts references to cells below the template, including
+        // absolute references. Capture the source formula only after this shift.
+        var templateCells = sheet.Row(rowNumber).CellsUsed()
+            .Select(cell => (
+                ColumnNumber: cell.Address.ColumnNumber,
+                Style: cell.Style,
+                Text: cell.HasFormula ? string.Empty : cell.GetString(),
+                Value: cell.HasFormula ? default : cell.Value,
+                Formula: cell.HasFormula ? cell.FormulaR1C1 : null))
+            .ToArray();
         var placeholderNames = templateCells
             .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.Text).Select(match => match.Groups["name"].Value))
             .Distinct(StringComparer.Ordinal)
@@ -215,13 +248,18 @@ public sealed partial class DocumentToolService
                 {
                     var target = row.Cell(templateCell.ColumnNumber);
                     target.Style = templateCell.Style;
-                    if (templateCell.FormulaA1 is not null)
+                    if (templateCell.Formula is not null)
                     {
-                        target.FormulaA1 = TranslateTemplateRowFormula(templateCell.FormulaA1, rowNumber, recordIndex);
+                        // Excel adjusts relative references on copy and keeps absolute references fixed.
+                        target.FormulaR1C1 = templateCell.Formula;
+                    }
+                    else if (templateCell.Value.IsText)
+                    {
+                        SetCellValue(target, templateCell.Text);
                     }
                     else
                     {
-                        target.Value = templateCell.Text;
+                        target.Value = templateCell.Value;
                     }
                 }
             }
@@ -230,6 +268,8 @@ public sealed partial class DocumentToolService
             foreach (var cell in row.CellsUsed())
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (cell.HasFormula || cell.DataType != XLDataType.Text)
+                    continue;
                 var text = cell.GetString();
                 var replaced = XlsxPlaceholderPattern.Replace(text, match =>
                 {
@@ -246,47 +286,13 @@ public sealed partial class DocumentToolService
                 }
             }
 
-            if (missingBehavior != MissingTemplateValueBehavior.Ignore && row.CellsUsed().Any(cell => XlsxPlaceholderPattern.IsMatch(cell.GetString())))
+            if (missingBehavior != MissingTemplateValueBehavior.Ignore && row.CellsUsed().Any(cell => !cell.HasFormula && XlsxPlaceholderPattern.IsMatch(cell.GetString())))
             {
                 throw new DocumentToolException("XLSX template output still contains unresolved {{placeholder}} fields.");
             }
         }
 
         ExpandTemplateRowRanges(sheet, rowNumber, records.Count - 1);
-    }
-
-    private static string TranslateTemplateRowFormula(string formula, int templateRowNumber, int rowOffset)
-    {
-        if (rowOffset == 0)
-        {
-            return formula;
-        }
-
-        return RewriteOutsideFormulaLiterals(formula, segment => XlsxA1ReferencePattern.Replace(segment, match =>
-        {
-            if (match.Index > 0 && segment[match.Index - 1] == '!')
-            {
-                return match.Value;
-            }
-
-            string RewriteRow(string rowText)
-            {
-                if (!int.TryParse(rowText.TrimStart('$'), NumberStyles.None, CultureInfo.InvariantCulture, out var row) || row != templateRowNumber)
-                {
-                    return rowText;
-                }
-
-                return (rowText.StartsWith('$') ? "$" : string.Empty) + (templateRowNumber + rowOffset).ToString(CultureInfo.InvariantCulture);
-            }
-
-            var rewritten = match.Groups["startCol"].Value + RewriteRow(match.Groups["startRow"].Value);
-            if (match.Groups["endCol"].Success)
-            {
-                rewritten += ":" + match.Groups["endCol"].Value + RewriteRow(match.Groups["endRow"].Value);
-            }
-
-            return rewritten;
-        }));
     }
 
     private static void ExpandTemplateRowRanges(IXLWorksheet sheet, int templateRowNumber, int insertedRowCount)
@@ -385,7 +391,7 @@ public sealed partial class DocumentToolService
 
     private static void SetCellValue(IXLCell cell, string value)
     {
-        cell.Value = value;
+        cell.Value = value.StartsWith('\'') ? "'" + value : value;
     }
 
     private static IXLCell? TryFirstCell(IXLDefinedName name)

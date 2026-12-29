@@ -13,6 +13,10 @@ internal sealed record OpenCodeDocumentResult(string MessageId, string ToolId, s
 internal static class OpenCodeDocumentResults
 {
     internal const int MaxFileBytes = 8 * 1024 * 1024;
+    // A committed Excel edit includes a change record per cell in addition to
+    // the artifact. Keep this in sync with opencodeDocumentCandidates.js.
+    private const int MaxExcelEditResultChars = 64 * 1024;
+    private const int MaxToolResultChars = 8192;
     private const int PageSize = 16;
     private const int MaxPages = 8;
     private const int MaxResults = 16;
@@ -175,7 +179,8 @@ internal static class OpenCodeDocumentResults
             || !Property(state, "input", JsonValueKind.Object, out var input)
             || !Property(state, "content", JsonValueKind.Array, out var content)
             || content.GetArrayLength() != 1 || Text(content[0], "type") != "text"
-            || Text(content[0], "text") is not { Length: > 0 and <= 8192 } output)
+            || Text(content[0], "text") is not { Length: > 0 } output
+            || output.Length > (toolName == "docs_edit_xlsx" ? MaxExcelEditResultChars : MaxToolResultChars))
             return null;
 
         try

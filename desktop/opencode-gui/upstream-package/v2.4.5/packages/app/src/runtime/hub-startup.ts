@@ -1,5 +1,5 @@
-// The portal owns the startup text until the original editor confirms insertion.
-// This one-shot channel carries no submit command and no access to the server.
+// The portal retains the draft until the active composer confirms insertion.
+// This channel has no submit command and no access to the server.
 type Editor = {
   visible: () => boolean
   insert: (text: string, focus: boolean) => Promise<boolean>
@@ -13,13 +13,25 @@ type Startup = {
 const scope = globalThis as typeof globalThis & { __HUB_STARTUP__?: Startup }
 export const hubStartup = () => scope.__HUB_STARTUP__
 
-export function installHubStartup(token: string) {
+// The sandboxed web editor stores drafts in memory. Its insert() still checks
+// the prompt store identity and reads the text back before acknowledging it.
+class MemoryDrafts extends WeakMap<object, () => Promise<boolean>> {
+  override get(store: object) {
+    return super.get(store) ?? (async () => true)
+  }
+}
+
+export function installHubStartup(token: string, memoryOnly = false) {
   const parent = window.parent
   if (parent === window || !/^[0-9a-f]{32}$/.test(token) || hubStartup()) return
-  const origin = location.ancestorOrigins?.[0]
-  if (!origin || origin === "null") return
-  let target: Editor | undefined
-  let accepted: string | undefined
+  const origin = location.ancestorOrigins?.[0] ?? (memoryOnly ? location.origin : undefined)
+  if (!origin || origin === "null" || (memoryOnly && origin !== location.origin)) return
+  const editors = new Set<Editor>()
+  const accepted = new Set<string>()
+  const active = () => {
+    const visible = [...editors].filter((editor) => editor.visible())
+    return visible.length === 1 ? visible[0] : undefined
+  }
   let inserting = false
   let announced = false
   let sentReady = false
@@ -33,47 +45,51 @@ export function installHubStartup(token: string) {
         m.version !== 1 || m.token !== token || m.type !== "opencode.startupHandoff" ||
         typeof m.handoffId !== "string" || !/^hnd_[a-f0-9]{32}$/.test(m.handoffId) ||
         typeof m.text !== "string" || m.text.length > 128 * 1024 + 1 || typeof m.focus !== "boolean") return
-    if (accepted === undefined) {
-      if (inserting || !announced) return
-      // An empty startup field has no content to lose or redirect. A renderer
-      // refresh during tab restore must not hold the cover until the ACK timeout.
-      if (!m.text) {
-        accepted = m.handoffId
-        post({ type: "opencode.startupHandoffApplied", handoffId: accepted })
-        if (m.focus && target?.visible()) await target.insert("", true).catch(() => false)
-        return
-      }
-      if (!target?.visible()) return
-      const editor = target
-      inserting = true
-      try {
-        if (!await editor.insert(m.text, m.focus) || editor !== target || !editor.visible()) return
-        accepted = m.handoffId
-      } catch {
-        // Leave the original in the portal if storage failed or this frame was replaced.
-        return
-      }
+    const acknowledge = () => post({ type: "opencode.startupHandoffApplied", handoffId: m.handoffId })
+    if (accepted.has(m.handoffId)) return acknowledge()
+    if (inserting || !announced) return
+    // Resolve the visible editor for this request only. Never follow a tab
+    // switch while awaiting the draft save, or replay a delivery on another tab.
+    const editor = active()
+    if (!m.text) {
+      accepted.add(m.handoffId)
+      acknowledge()
+      if (m.focus && editor) await editor.insert("", true).catch(() => false)
+      return
     }
-    if (accepted === m.handoffId) post({ type: "opencode.startupHandoffApplied", handoffId: accepted })
+    if (!editor) return
+    inserting = true
+    try {
+      // Notify the portal of input in the sandboxed shared editor before draft insertion.
+      if (memoryOnly) window.dispatchEvent(new Event("input"))
+      if (!await editor.insert(m.text, m.focus)) return
+      accepted.add(m.handoffId)
+      acknowledge()
+    } catch {
+      // The portal retains the original when the editor cannot confirm the save.
+    } finally {
+      inserting = false
+    }
   }
   window.addEventListener("message", receive)
 
-  // A late reply must never be redirected to a different tab or editor.
-  let readyEditor: Editor | undefined
+  const ready = new WeakSet<Editor>()
   const notifyReady = () => {
-    if (!announced || !target || target !== readyEditor || sentReady || !target.visible()) return
+    if (!announced || sentReady) return
+    const editor = active()
+    if (!editor || !ready.has(editor)) return
     sentReady = true
     phase("composer")
   }
   scope.__HUB_STARTUP__ = {
-    drafts: new WeakMap(),
+    drafts: memoryOnly ? new MemoryDrafts() : new WeakMap(),
     ready(editor) {
-      if (target && target !== editor) return
-      readyEditor = editor
+      ready.add(editor)
       notifyReady()
     },
     attach(editor) {
-      if (announced) return () => {}
+      editors.add(editor)
+      if (announced) return () => { editors.delete(editor) }
       let settled = false
       let frame = 0
       let timer = 0
@@ -95,7 +111,6 @@ export function installHubStartup(token: string) {
           timer = window.setTimeout(show, 35)
           return
         }
-        target = editor
         announced = true
         phase("shell")
         notifyReady()
@@ -105,8 +120,7 @@ export function installHubStartup(token: string) {
       timer = window.setTimeout(show, 50)
       return () => {
         stop()
-        if (target === editor) target = undefined
-        if (readyEditor === editor) readyEditor = undefined
+        editors.delete(editor)
       }
     },
   }

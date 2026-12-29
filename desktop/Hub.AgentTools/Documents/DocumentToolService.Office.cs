@@ -83,7 +83,7 @@ public sealed partial class DocumentToolService
         bool preview,
         CancellationToken cancellationToken)
     {
-        ValidateOfficePlan(planJson, requiredExtension);
+        var fill = ValidateOfficePlan(planJson, requiredExtension);
         if (!requiredExtension.Equals(Path.GetExtension(outputPath), StringComparison.OrdinalIgnoreCase))
             throw new DocumentToolException($"Output path must end with {requiredExtension}.");
 
@@ -92,6 +92,9 @@ public sealed partial class DocumentToolService
         {
             throw new DocumentToolException($"This tool requires a {requiredExtension} input document.");
         }
+
+        if (fill is not null)
+            return await fill.ApplyAsync(this, payload.ReadAllBytes(), requiredExtension, outputPath, preview, cancellationToken);
 
         var response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
             Convert.ToBase64String(payload.ReadAllBytes()), planJson, preview, cancellationToken);
@@ -143,7 +146,8 @@ public sealed partial class DocumentToolService
         string? templatePath,
         CancellationToken cancellationToken)
     {
-        ValidateOfficePlan(planJson, requiredExtension);
+        if (ValidateOfficePlan(planJson, requiredExtension) is not null)
+            throw new DocumentToolException("Use fillByKey only with edit_xlsx or edit_docx.");
         var outputName = Path.GetFileName(outputPath.Replace('\\', '/'));
         if (!outputName.EndsWith(requiredExtension, StringComparison.OrdinalIgnoreCase))
         {
@@ -202,6 +206,13 @@ public sealed partial class DocumentToolService
                 fields["TextBookmarks"] = JsonSerializer.SerializeToElement(names);
                 details = JsonSerializer.SerializeToElement(fields);
             }
+            if (payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase)
+                && ListContractFields(payload.ReadAllBytes()) is { Length: > 0 } markers)
+            {
+                var fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(details)!;
+                fields["ContractFields"] = JsonSerializer.SerializeToElement(markers);
+                details = JsonSerializer.SerializeToElement(fields);
+            }
             return new TemplateInspectResult(
                 payload.RelativePath,
                 payload.Extension.TrimStart('.'),
@@ -255,32 +266,52 @@ public sealed partial class DocumentToolService
             return await FillXlsxTemplateCoreAsync(payload, outputPath, scalarMap, repeating, missingBehavior, rejectUnknownValues, cancellationToken);
         }
 
+        var template = payload.ReadAllBytes();
+        var binding = new TemplateBinding
+        {
+            Values = scalarMap,
+            RepeatingTables = repeating.Select(table => new RepeatingTableBinding
+            {
+                TablePath = table.TablePath,
+                TemplateRowIndex = table.TemplateRowIndex,
+                Records = table.Records.Select(record => (IReadOnlyDictionary<string, string?>)record.Fields.ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal)).ToArray(),
+            }).ToArray(),
+            MissingValueBehavior = missingBehavior,
+            RejectUnknownValues = rejectUnknownValues,
+            Mode = ChangeMode.Direct,
+        };
+
+        async Task<OfficeEditResult> WriteWordAsync(byte[] bytes, JsonElement report, WordBinding kind)
+        {
+            var verified = VerifyWordTemplate(template, bytes, kind, binding, cancellationToken);
+            var expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+            var result = await WriteTemplateOutputAsync(bytes, outputPath, report, cancellationToken);
+            var artifact = result.Artifact!;
+            if (!expectedHash.Equals(artifact.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new DocumentToolException("Saved Word template differs from the verified output.");
+            return result with { Artifact = artifact with { ContentVerified = verified ? artifact.Valid && artifact.ReopenedOk : null } };
+        }
+
         if (payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase) && repeating.Count == 0
-            && BindTextBookmarks(payload.ReadAllBytes(), scalarMap, missingBehavior, rejectUnknownValues, out var names) is { } filled)
+            && BindTextBookmarks(template, scalarMap, missingBehavior, rejectUnknownValues, out var names) is { } filled)
         {
             var report = JsonSerializer.SerializeToElement(new { FilledBookmarks = names });
-            return await WriteTemplateOutputAsync(filled, outputPath, report, cancellationToken);
+            return await WriteWordAsync(filled, report, WordBinding.Bookmarks);
+        }
+
+        if (payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase) && repeating.Count == 0
+            && BindContract(template, scalarMap, missingBehavior, rejectUnknownValues, cancellationToken, out var replaced) is { } contract)
+        {
+            var report = JsonSerializer.SerializeToElement(new { filled = replaced, verified = replaced });
+            return await WriteWordAsync(contract, report, WordBinding.Contract);
         }
 
         var runtime = SharedOfficeAgentTools.Value;
         var inputName = "fill-template-" + Guid.NewGuid().ToString("N") + payload.Extension;
-        var reference = runtime.Memory.Add(inputName, payload.ReadAllBytes());
+        var reference = runtime.Memory.Add(inputName, template);
         var generated = new List<DocumentReference>();
         try
         {
-            var binding = new TemplateBinding
-            {
-                Values = scalarMap,
-                RepeatingTables = repeating.Select(table => new RepeatingTableBinding
-                {
-                    TablePath = table.TablePath,
-                    TemplateRowIndex = table.TemplateRowIndex,
-                    Records = table.Records.Select(record => (IReadOnlyDictionary<string, string?>)record.Fields.ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal)).ToArray(),
-                }).ToArray(),
-                MissingValueBehavior = missingBehavior,
-                RejectUnknownValues = rejectUnknownValues,
-                Mode = ChangeMode.Direct,
-            };
             var request = new TemplateBatchRequest
             {
                 Items = [new TemplateBatchItem
@@ -310,7 +341,10 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException("Template population was rejected: " + details);
             }
 
-            return await WriteTemplateOutputAsync(runtime.Memory.Read(item.Document.ItemId), outputPath, report, cancellationToken);
+            var bytes = runtime.Memory.Read(item.Document.ItemId);
+            return payload.Extension.Equals(".docx", StringComparison.OrdinalIgnoreCase)
+                ? await WriteWordAsync(bytes, report, WordBinding.Controls)
+                : await WriteTemplateOutputAsync(bytes, outputPath, report, cancellationToken);
         }
         finally
         {
@@ -622,7 +656,7 @@ public sealed partial class DocumentToolService
         }
     }
 
-    private static void ValidateOfficePlan(string planJson, string extension)
+    private static KeyFill? ValidateOfficePlan(string planJson, string extension)
     {
         if (string.IsNullOrWhiteSpace(planJson))
         {
@@ -655,6 +689,20 @@ public sealed partial class DocumentToolService
             {
                 ValidateSpreadsheetPlanFormulas(document.RootElement);
             }
+
+            var root = document.RootElement;
+            if (extension is ".xlsx" or ".docx" && root.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in root.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("op", out var op)
+                        || op.ValueKind != JsonValueKind.String || op.GetString() != "fillByKey") continue;
+                    if (root.GetArrayLength() != 1)
+                        throw new DocumentToolException("Use fillByKey as a standalone operation.");
+                    return new KeyFill(item, extension == ".xlsx");
+                }
+            }
+            return null;
         }
     }
 

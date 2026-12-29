@@ -23,6 +23,25 @@ internal sealed class OpenCodeDocumentExport(
     private readonly object _commitLock = new();
     private bool _revoked;
     private int _actionInProgress;
+
+    // Automatic publication reserves the receipt before the file is renamed and
+    // closed. A click during that interval must wait before checking either file.
+    // Fixed stripes bound memory even for a long history of distinct tool IDs.
+    private static readonly SemaphoreSlim[] PublicationGates =
+        Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
+    private sealed class PublicationLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
+    private static async Task<PublicationLease> AcquirePublicationAsync(string key, CancellationToken token)
+    {
+        var gate = PublicationGates[(uint)StringComparer.Ordinal.GetHashCode(key) % PublicationGates.Length];
+        await gate.WaitAsync(token).ConfigureAwait(false);
+        return new PublicationLease(gate);
+    }
+
     private string Receipts => Path.Combine(desktopDataRoot, $"opencode-receipts-u{userId}");
 
     internal void OnExecutionSucceeded(string sessionId, string idleId) => _turns.Writer.TryWrite((sessionId, idleId));
@@ -75,6 +94,7 @@ internal sealed class OpenCodeDocumentExport(
         OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentResult result, CancellationToken cancellationToken)
     {
         var key = ReceiptName(sessionId, result.MessageId, result.ToolId);
+        using var lease = await AcquirePublicationAsync(key, cancellationToken).ConfigureAwait(false);
         if (File.Exists(Path.Combine(Receipts, key)))
             return;
 
@@ -160,6 +180,11 @@ internal sealed class OpenCodeDocumentExport(
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var key = ReceiptName(sessionId, action.MessageId, action.ToolId);
+            using var lease = await AcquirePublicationAsync(key, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!broker.IsFamilySession(sessionId))
+                return (404, null);
             if (action.Action == "save")
                 return await RunSaveActionAsync(broker, sessionId, action, cancellationToken).ConfigureAwait(false);
 

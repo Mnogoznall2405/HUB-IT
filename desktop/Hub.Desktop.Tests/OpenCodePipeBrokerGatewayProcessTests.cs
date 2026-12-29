@@ -127,7 +127,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             }
 
             var mainRequests = gateway.ChatRequests.Where(body => body.Contains("\"tools\"", StringComparison.Ordinal)).ToList();
-            Assert.Contains(mainRequests, body => body.Contains("Use docs tools to read every user attachment under input/", StringComparison.Ordinal));
+            Assert.Contains(mainRequests, body => body.Contains("For delivery alone, skip skills, OCR and document/page reads", StringComparison.Ordinal));
             for (var index = 1; index <= 3; index++)
             {
                 var marker = $"ping-{index}";

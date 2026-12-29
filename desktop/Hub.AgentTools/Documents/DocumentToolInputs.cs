@@ -79,6 +79,9 @@ public sealed record CreateArtifactResult(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public XlsxAnalysisSummary? Analysis { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ContentVerified { get; init; }
+
     public const string SuccessStatus = "success";
     public const string ErrorStatus = "error";
     public const string ReadyValidatedCompletion = "artifact_ready_validated";

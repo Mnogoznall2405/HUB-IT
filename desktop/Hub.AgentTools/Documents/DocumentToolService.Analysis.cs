@@ -114,14 +114,16 @@ public sealed partial class DocumentToolService
         ValidateOpenXmlBudget(stream);
         using var workbook = SpreadsheetDocument.Open(stream, false, CreateOpenXmlOpenSettings());
         var part = GetWorkbookPart(workbook);
-        var (name, worksheet) = SelectReportSheet(part, sheet);
+        var (name, worksheet) = SelectWorksheet(part, sheet);
+        CheckCalculationRanges(worksheet.Worksheet!);
         var source = $"{path} [{name}]";
         var strings = ReadXlsxSharedStrings(part);
         var formats = part.WorkbookStylesPart?.Stylesheet?.CellFormats?.Elements<Spreadsheet.CellFormat>().ToArray() ?? [];
+        var plainCustomFormats = PlainAmountFormats(part);
         var date1904 = part.Workbook?.WorkbookProperties?.Date1904?.Value == true;
         Dictionary<int, int>? mapping = null;
         uint previous = 0;
-        foreach (var row in GetXlsxRows(worksheet))
+        foreach (var row in ReportRows(worksheet, strings))
         {
             token.ThrowIfCancellationRequested();
             var number = row.RowIndex?.Value ?? 0;
@@ -131,6 +133,8 @@ public sealed partial class DocumentToolService
             var cells = EnumerateXlsxCells(row).Take(MaxTableColumns + 1).ToArray();
             if (cells.Length > MaxTableColumns - 3 || cells.Zip(cells.Skip(1)).Any(p => p.First.Column >= p.Second.Column))
                 throw new DocumentToolException("Too many, unordered or duplicate cells in an analysis row.");
+            if (cells.Any(c => c.Cell.CellReference?.Value is not { } reference || ExcelPosition(reference) != (number, c.Column)))
+                throw new DocumentToolException("Inconsistent report cell address.");
             if (mapping is null)
             {
                 var headers = cells.Select(c => ComparisonText(c.Cell, strings, true).Trim()).ToArray();
@@ -171,7 +175,7 @@ public sealed partial class DocumentToolService
                     : ComparisonText(cell, strings, label);
                 if (index == columns.Amount)
                 {
-                    amount = ParseAmount(cell, text.Trim(), formats, number);
+                    amount = ParseAmount(cell, text.Trim(), formats, number, plainCustomFormats);
                     text = amount?.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
                 }
                 fields[index] = label ? text.Trim() : text;
@@ -183,17 +187,29 @@ public sealed partial class DocumentToolService
         return mapping is not null && layout is not null ? layout : throw new DocumentToolException("Missing worksheet header.");
     }
 
-    private static decimal? ParseAmount(Spreadsheet.Cell cell, string text, Spreadsheet.CellFormat[] formats, uint row)
+    // ClosedXML can store a built-in decimal pattern under a custom ID.
+    private static HashSet<uint>? PlainAmountFormats(WorkbookPart workbook) =>
+        workbook.WorkbookStylesPart?.Stylesheet?.NumberingFormats?
+            .Elements<Spreadsheet.NumberingFormat>().Where(f => f.NumberFormatId?.Value >= 164)
+            .GroupBy(f => f.NumberFormatId!.Value)
+            .Where(g => g.Count() == 1 && g.First().FormatCode?.Value is "0" or "0.00" or "#,##0" or "#,##0.00")
+            .Select(g => g.Key).ToHashSet();
+
+    private static void CheckAmountFormat(uint style, Spreadsheet.CellFormat[] formats, uint row,
+        HashSet<uint>? plainCustomFormats)
+    {
+        var format = style < formats.Length ? formats[style].NumberFormatId?.Value ?? 0 : 0;
+        if ((style != 0 && style >= formats.Length) || (format is not (<= 8 or >= 37 and <= 44) && plainCustomFormats?.Contains(format) != true))
+            throw new DocumentToolException($"Use plain numbers, not dates, percentages or custom formats, for the amount in row {row}.");
+    }
+
+    private static decimal? ParseAmount(Spreadsheet.Cell cell, string text, Spreadsheet.CellFormat[] formats, uint row,
+        HashSet<uint>? plainCustomFormats)
     {
         if (text.Length == 0) return null;
         var type = cell.DataType?.Value;
         if (type is null || type == Spreadsheet.CellValues.Number)
-        {
-            var style = cell.StyleIndex?.Value ?? 0;
-            var format = style < formats.Length ? formats[style].NumberFormatId?.Value ?? 0 : 0;
-            if ((style != 0 && style >= formats.Length) || format is not (<= 8 or >= 37 and <= 44))
-                throw new DocumentToolException($"Use plain numbers, not dates, percentages or custom formats, for the amount in row {row}.");
-        }
+            CheckAmountFormat(cell.StyleIndex?.Value ?? 0, formats, row, plainCustomFormats);
         else if (type != Spreadsheet.CellValues.InlineString && type != Spreadsheet.CellValues.SharedString && type != Spreadsheet.CellValues.String)
             throw new DocumentToolException($"Unsupported amount type in row {row}.");
         if (!Regex.IsMatch(text, @"\A[+-]?[0-9]{1,13}([.,][0-9]{1,2})?\z", RegexOptions.CultureInvariant))

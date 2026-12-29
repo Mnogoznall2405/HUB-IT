@@ -1,0 +1,15 @@
+diff --git a/packages/app/src/session/composer/region.tsx b/packages/app/src/session/composer/region.tsx
+--- a/packages/app/src/session/composer/region.tsx
++++ b/packages/app/src/session/composer/region.tsx
+@@ -8,4 +8,5 @@
+ import { Match } from "effect"
+ import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
++import { HubNextSteps } from "@/hub-next-step-bar"
+ import { Composer } from "@/composer/composer"
+ import { VoiceComposer } from "@/voice/composer"
+@@ -664,4 +665,5 @@
+                 }
+               >
++                <HubNextSteps session={props.session} model={props.model} />
+                 <VoiceComposer session={props.session.data.info()}>
+                   <Composer
