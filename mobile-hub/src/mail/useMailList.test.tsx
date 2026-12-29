@@ -58,6 +58,7 @@ function Harness() {
       <Pressable testID="reset" onPress={() => { void list.load({ reset: true }); }} />
       <Pressable testID="more" onPress={() => { void list.load({ reset: false }); }} />
       <Text testID="error">{list.error}</Text>
+      <Text testID="notice">{list.searchNotice}</Text>
       <Text testID="count">{list.items.length}</Text>
       <Text testID="keys">{list.items.map((item) => item.key).join(',')}</Text>
     </>
@@ -142,7 +143,8 @@ it('warns when the server skipped folders during search', async () => {
   }));
   const view = await render(<Harness />);
   await act(async () => { fireEvent.press(view.getByTestId('reset')); });
-  expect(view.getByTestId('error').props.children).toContain('недоступн');
+  expect(view.getByTestId('error').props.children).toBe('');
+  expect(view.getByTestId('notice').props.children).toContain('недоступн');
 });
 
 it('ignores repeated end-of-list events while the same mail page is in flight', async () => {

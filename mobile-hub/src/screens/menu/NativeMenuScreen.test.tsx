@@ -1,5 +1,8 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import { Dimensions } from 'react-native';
+import { createContext } from 'react';
 import { router } from 'expo-router';
+import * as dashboardFormat from '../../dashboard/dashboardFormat';
 import { NativeMenuScreen } from './NativeMenuScreen';
 import { openPortalPath } from '../../navigation/moduleRegistry';
 import { hasPendingMobileUpdate } from '../../updates/useMobileUpdater';
@@ -17,6 +20,7 @@ const mockUpdaterState = {
   message: '',
   canOpenInstallerSettings: false,
 };
+const mockUpdateContext = createContext(mockUpdaterState);
 
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
@@ -41,7 +45,7 @@ jest.mock('../../navigation/moduleRegistry', () => ({
 jest.mock('../../updates/useMobileUpdater', () => ({
   ...jest.requireActual('../../updates/useMobileUpdater'),
   useMobileUpdater: () => ({
-    state: mockUpdaterState,
+    state: require('react').useContext(mockUpdateContext),
     installUpdate: mockInstallUpdate,
     openInstallerSettings: mockOpenInstallerSettings,
   }),
@@ -124,6 +128,64 @@ describe('NativeMenuScreen', () => {
     expect(view.getByText('Версия 1.1.21 · 64 МБ')).toBeTruthy();
     await fireEvent.press(view.getByTestId('mobile-menu-update'));
     expect(mockInstallUpdate).toHaveBeenCalled();
+  });
+
+  it('keeps menu search and profile stable as the keyboard moves, and reflows for a different width', async () => {
+    const original = Dimensions.get('window');
+    const subtitle = jest.spyOn(dashboardFormat, 'getAccountSubtitle');
+    const normal = { ...original, width: 400, fontScale: 1, height: 800 };
+    try {
+      Dimensions.set({ window: normal });
+      const view = await render(<NativeMenuScreen />);
+      await fireEvent.changeText(view.getByLabelText('Поиск по меню'), 'Профиль');
+      subtitle.mockClear();
+      for (const height of [720, 600, 480, 600, 720, 800]) {
+        await act(async () => { Dimensions.set({ window: { ...normal, height } }); });
+      }
+      const repeats = subtitle.mock.calls.length;
+      subtitle.mockClear();
+      await act(async () => { Dimensions.set({ window: { ...normal, width: 245 } }); });
+      expect(subtitle).toHaveBeenCalled();
+      expect(view.getByLabelText('Поиск по меню').props.value).toBe('Профиль');
+      expect(view.getByTestId('mobile-menu-profile-card')).toBeTruthy();
+      expect(repeats).toBe(0);
+    } finally {
+      await act(async () => { Dimensions.set({ window: original }); });
+      subtitle.mockRestore();
+    }
+  });
+
+  it('updates download progress without rebuilding the profile on every tick', async () => {
+    const subtitle = jest.spyOn(dashboardFormat, 'getAccountSubtitle');
+    try {
+      const menu = <NativeMenuScreen />;
+      const renderProgress = (mb: number) => (
+        <mockUpdateContext.Provider value={{
+          ...mockUpdaterState, status: 'downloading', progress: mb / 16,
+          feed: { version: '1.1.21', versionCode: 23, sizeBytes: 16 * 1024 * 1024 },
+          bytesWritten: mb * 1024 * 1024, totalBytes: 16 * 1024 * 1024,
+        }}>{menu}</mockUpdateContext.Provider>
+      );
+      const view = await render(renderProgress(0));
+      expect(subtitle).toHaveBeenCalled();
+      subtitle.mockClear();
+      for (let mb = 1; mb <= 12; mb++) await view.rerender(renderProgress(mb));
+      expect(view.getByText('75% · 12 МБ из 16 МБ')).toBeTruthy();
+      expect(view.getByTestId('mobile-menu-update')).toBeDisabled();
+      expect(subtitle).not.toHaveBeenCalled();
+    } finally { subtitle.mockRestore(); }
+  });
+
+  it('labels the second progress bar as verification before install', async () => {
+    Object.assign(mockUpdaterState, {
+      status: 'verifying',
+      feed: { version: '1.1.21', versionCode: 23, sizeBytes: 64 * 1024 * 1024 },
+      progress: 0.999, bytesWritten: 64 * 1024 * 1024 - 1, totalBytes: 64 * 1024 * 1024,
+    });
+    const view = await render(<NativeMenuScreen />);
+    expect(view.getByTestId('mobile-menu-update-progress').props.accessibilityValue.now).toBe(99);
+    expect(view.getByText(/Проверка APK · 99%/)).toBeTruthy();
+    expect(view.getByTestId('mobile-menu-update')).toBeDisabled();
   });
 
   it('shows resumable download progress without losing the partial APK', async () => {

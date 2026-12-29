@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as databaseApi from '../../api/databaseApi';
 import type { ConsumableRecord, EquipmentAct, EquipmentRecord } from '../../api/databaseApi';
+import { readNativeCollectionSnapshot } from '../../cache/nativeSnapshotCache';
 import { NativeDatabaseScreen } from './NativeDatabaseScreen';
 
 const mockScreenRender = jest.fn();
@@ -91,11 +92,14 @@ jest.mock('../../components/database/NativeConsumableRow', () => {
 
 jest.mock('../../components/database/NativeEquipmentActCard', () => {
   const React = require('react');
-  const { Text } = require('react-native');
+  const { Text, View } = require('react-native');
   return {
-    NativeEquipmentActCard: React.memo(({ act }: { act: { doc_no: number; doc_number: string } }) => {
+    NativeEquipmentActCard: React.memo(({ act }: { act: EquipmentAct }) => {
       mockActCardRender(act.doc_no);
-      return React.createElement(Text, null, act.doc_number);
+      return React.createElement(View, null,
+        React.createElement(Text, null, act.doc_number),
+        React.createElement(Text, null, act.items[0]?.model_name),
+      );
     }),
   };
 });
@@ -290,4 +294,27 @@ it('does not rerender mounted acts for a draft keystroke or refresh spinner', as
     draftTypingRenders: 0,
     refreshSpinnerRenders: 0,
   });
+});
+
+it('updates only the changed act after a successful refresh with a cached page', async () => {
+  mockParams = { mode: 'acts' };
+  const view = await render(<NativeDatabaseScreen />);
+  await view.findByText('Act 09');
+  expect(mockActCardRender.mock.calls.length).toBeGreaterThan(1);
+  mockActCardRender.mockClear();
+  const copyActs = (): EquipmentAct[] => JSON.parse(JSON.stringify(acts));
+  (readNativeCollectionSnapshot as jest.Mock).mockResolvedValueOnce({
+    data: { acts: copyActs(), total: acts.length, page: 1 },
+  });
+  let finish!: (value: databaseApi.EquipmentActsResponse) => void;
+  mockedApi.searchEquipmentActs.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => { view.getByTestId('native-database-results').props.onRefresh(); });
+  const cachedRenders = mockActCardRender.mock.calls.length;
+  mockActCardRender.mockClear();
+  const updated = copyActs();
+  updated[0].items[0].model_name = 'Updated computer';
+  await act(async () => finish({ acts: updated, total: updated.length }));
+  expect(await view.findByText('Updated computer')).toBeTruthy();
+  expect(cachedRenders).toBe(0);
+  expect(mockActCardRender.mock.calls).toEqual([[acts[0].doc_no]]);
 });

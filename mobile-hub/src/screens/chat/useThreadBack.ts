@@ -1,11 +1,11 @@
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { Keyboard } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as chatApi from '../../api/chatApi';
 import type { ChatMessage } from '../../api/types';
 import { findLatestIncomingMessage } from '../../chat/chatState';
 import { notifyNativeChatConversationRead } from '../../chat/chatActiveConversation';
-import { nextChatThreadBackAction } from '../../chat/chatGestures';
+import { CHAT_BACK_RECOVERY_MS, nextChatThreadBackAction } from '../../chat/chatGestures';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import type { useThreadSheets } from './useThreadSheets';
 import type { useThreadComposerState } from './useThreadComposerState';
@@ -24,6 +24,7 @@ type Attachments = ReturnType<typeof useThreadAttachments>;
 /** Back/layer dispatcher: closes the topmost overlay in priority order or
  * leaves the thread via the unsaved-draft guard. */
 export function useThreadBack({
+  onEmbeddedBack,
   conversationId,
   userId,
   offlineMode,
@@ -44,6 +45,7 @@ export function useThreadBack({
   search,
   attachments,
 }: {
+  onEmbeddedBack?: () => void;
   conversationId: string;
   userId?: number;
   offlineMode: boolean;
@@ -64,6 +66,17 @@ export function useThreadBack({
   search: Search;
   attachments: Attachments;
 }) {
+  const focusRef = useRef<{ unlock?: ReturnType<typeof setTimeout> } | null>(null);
+  useFocusEffect(useCallback(() => {
+    const focus: NonNullable<typeof focusRef.current> = {};
+    focusRef.current = focus;
+    leaveInFlightRef.current = false;
+    return () => {
+      if (focus.unlock !== undefined) clearTimeout(focus.unlock);
+      focusRef.current = null;
+    };
+  }, [conversationId, userId, leaveInFlightRef]));
+
   const {
     attachmentActionTarget,
     setAttachmentActionTarget,
@@ -115,13 +128,22 @@ export function useThreadBack({
   const backWorkspace = workspaceParam === 'ai' || workspaceParam === 'chats' ? workspaceParam : '';
 
   const leaveThread = useCallback(() => {
-    if (leaveInFlightRef.current) return;
+    const focus = focusRef.current;
+    if (!focus || leaveInFlightRef.current) return;
     requestLeave(() => {
-      if (leaveInFlightRef.current || !mountedRef.current) return;
+      if (focusRef.current !== focus || leaveInFlightRef.current || !mountedRef.current) return;
       leaveInFlightRef.current = true;
+      // Android can ignore back during a stack transition. Permit another
+      // guarded tap only if this same route stayed focused; never replay it.
+      if (!onEmbeddedBack) {
+        focus.unlock = setTimeout(() => {
+          if (focusRef.current === focus && mountedRef.current) leaveInFlightRef.current = false;
+        }, CHAT_BACK_RECOVERY_MS);
+      }
       const latest = findLatestIncomingMessage(messagesRef.current, userId);
       Keyboard.dismiss();
-      if (backWorkspace) {
+      if (onEmbeddedBack) onEmbeddedBack();
+      else if (backWorkspace) {
         const inbox = `/(shell)/chat?workspace=${backWorkspace}`;
         // navigate pops to the inbox already in the stack and refreshes its params.
         if (router.canGoBack?.()) router.navigate(inbox as never);
@@ -138,7 +160,7 @@ export function useThreadBack({
         else void chatApi.markConversationRead(conversationId, latest.id).catch(() => undefined);
       }
     });
-  }, [backWorkspace, conversationId, markReadRef, nearBottomRef, offlineMode, requestLeave, userId]);
+  }, [onEmbeddedBack, backWorkspace, conversationId, markReadRef, nearBottomRef, offlineMode, requestLeave, userId]);
 
   const closeThreadLayer = useCallback((layer: ReturnType<typeof nextChatThreadBackAction>) => {
     if (layer === 'viewer') {

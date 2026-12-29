@@ -109,6 +109,11 @@ export function useThreadHistory({
   const [hasOlder, setHasOlder] = useState(false);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const loadGenerationRef = useRef(0);
+  const liveDetailsGeneration = useRef<number | null>(null);
+  const detailsRequest = useRef<{
+    generation: number;
+    promise: Promise<ChatConversationSummary | null>;
+  } | null>(null);
   const historyNavigationRef = useRef(0);
   const accumulatedMessagesRef = useRef<ChatMessage[]>([]);
   const historyMayHaveGapsRef = useRef(false);
@@ -133,6 +138,25 @@ export function useThreadHistory({
     setTitle('Chat');
     setHoldVisiblePosition(false);
   }, [conversationId, userId, leaveInFlightRef, setConversation, setHoldVisiblePosition, setMessages, setTitle]);
+
+  // The header and the profile sheet share a request. Apply the result as
+  // soon as it arrives, even if the message page is slow or unavailable.
+  const refreshConversation = useCallback(() => {
+    if (offlineMode || !mountedRef.current) return null;
+    const generation = loadGenerationRef.current;
+    if (detailsRequest.current?.generation === generation) return detailsRequest.current.promise;
+    const promise = chatApi.getConversation(conversationId).then((details) => {
+      if (!mountedRef.current || loadGenerationRef.current !== generation || details.id !== conversationId) return null;
+      liveDetailsGeneration.current = generation;
+      setConversation(details);
+      setTitle(details.title || 'Chat');
+      return details;
+    }).catch(() => null).finally(() => {
+      if (detailsRequest.current?.generation === generation) detailsRequest.current = null;
+    });
+    detailsRequest.current = { generation, promise };
+    return promise;
+  }, [conversationId, mountedRef, offlineMode, setConversation, setTitle]);
 
   const loadInitial = useCallback(async () => {
     const generation = ++loadGenerationRef.current;
@@ -191,12 +215,7 @@ export function useThreadHistory({
             });
       // A cancelled load may return before ever awaiting the page request.
       void pagePromise?.catch(() => undefined);
-      const conversationResultPromise = offlineMode
-        ? null
-        : chatApi.getConversation(conversationId).then(
-          (value) => ({ value, error: null as unknown }),
-          (error: unknown) => ({ value: null, error }),
-        );
+      const conversationResultPromise = refreshConversation();
       const cached = await snapshotPromise;
       if (!isCurrentLoad()) return;
       logChatDevice('thread_cache', { ms: Date.now() - openedAt, hit: Boolean(cached) });
@@ -207,8 +226,10 @@ export function useThreadHistory({
         historyMayHaveGapsRef.current = Boolean(cached.data.historyMayHaveGaps);
         knownMessageIdsRef.current = new Set(normalized.map((entry) => entry.id));
         setMessages((current) => mergeMessages(normalized, current, userId));
-        setConversation(cached.data.conversation || null);
-        setTitle(cached.data.title || cached.data.conversation?.title || 'Chat');
+        if (liveDetailsGeneration.current !== generation) {
+          setConversation(cached.data.conversation || null);
+          setTitle(cached.data.title || cached.data.conversation?.title || 'Chat');
+        }
         setHasOlder(Boolean(cached.data.hasOlder));
         setOlderCursor(cached.data.olderCursor || null);
         setHasNewer(Boolean(cached.data.hasNewer));
@@ -312,12 +333,9 @@ export function useThreadHistory({
         markRead(findLatestIncomingMessage(normalized, userId));
       }
 
-      const conversationResult = await conversationResultPromise!;
+      const liveConversation = await conversationResultPromise;
       if (!isCurrentLoad()) return;
-      if (conversationResult.value) {
-        const liveConversation = conversationResult.value;
-        setConversation(liveConversation);
-        setTitle(liveConversation.title || 'Chat');
+      if (liveConversation) {
         if (liveConversation.pinned_message_id !== undefined) {
           const serverPinnedMessageId = String(liveConversation.pinned_message_id || '').trim() || null;
           serverPinKnownRef.current = true;
@@ -342,7 +360,7 @@ export function useThreadHistory({
       if (isCurrentLoad()) setLoading(false);
     }
   }, [conversationId, markRead, messageId, mountedRef, nearBottomRef, offlineMode, outbox,
-    requestBottomAnchor, userId]);
+    refreshConversation, requestBottomAnchor, userId]);
 
   const pendingHistoryWriteRef = useRef<{
     userId: number; conversationId: string; generation: number;
@@ -593,6 +611,7 @@ export function useThreadHistory({
     setHasOlder,
     setOlderCursor,
     loadInitial,
+    refreshConversation,
     loadOlder,
     loadNewer,
     syncLatestMessages,

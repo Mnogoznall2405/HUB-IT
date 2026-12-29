@@ -228,9 +228,8 @@ function mailContrastRatio(first: ParsedMailColor, second: ParsedMailColor): num
     / (Math.min(firstLuminance, secondLuminance) + 0.05);
 }
 
-function shouldAdaptDarkMailText(value: unknown): boolean {
+function shouldAdaptDarkMailText(value: unknown, surface: ReturnType<typeof parseMailCssColor>): boolean {
   const color = parseMailCssColor(value);
-  const surface = parseMailCssColor(DARK_MAIL_SURFACE);
   if (!color || !surface || color.a <= 0.05) return false;
   return mailContrastRatio(color, surface) < DARK_MAIL_MIN_TEXT_CONTRAST
     || mailRelativeLuminance(color) < 0.34;
@@ -241,12 +240,13 @@ function shouldAdaptDarkMailBackground(value: unknown): boolean {
   return Boolean(color && color.a > 0.05 && mailRelativeLuminance(color) >= LIGHT_MAIL_BACKGROUND_LUMINANCE);
 }
 
-function normalizeDarkMailColors(html: string, foreground: string, background: string): string {
+function normalizeDarkMailColors(html: string, foreground: string, background: string, canvas: string): string {
+  const surface = parseMailCssColor(canvas);
   const declarationsNormalized = html.replace(
     /((?:^|[;{"'])\s*)(color|background-color|background)\s*:\s*([^;}"']+)/gi,
     (match, prefix: string, property: string, rawValue: string) => {
       const isText = property.toLowerCase() === 'color';
-      if (isText ? !shouldAdaptDarkMailText(rawValue) : !shouldAdaptDarkMailBackground(rawValue)) return match;
+      if (isText ? !shouldAdaptDarkMailText(rawValue, surface) : !shouldAdaptDarkMailBackground(rawValue)) return match;
       const important = /!important/i.test(rawValue) ? ' !important' : '';
       const replacement = isText ? foreground : background;
       return `${prefix}${property}:${replacement}${important}`;
@@ -256,7 +256,7 @@ function normalizeDarkMailColors(html: string, foreground: string, background: s
     let normalized = tag;
     const color = readAttribute(normalized, 'color');
     const backgroundColor = readAttribute(normalized, 'bgcolor');
-    if (shouldAdaptDarkMailText(color)) normalized = removeAttribute(normalized, 'color');
+    if (shouldAdaptDarkMailText(color, surface)) normalized = removeAttribute(normalized, 'color');
     if (shouldAdaptDarkMailBackground(backgroundColor)) normalized = setAttribute(normalized, 'bgcolor', background);
     return normalized;
   });
@@ -286,7 +286,9 @@ export function sanitizeNativeMailEditableHtml(value: string): string {
 export function prepareNativeMailHtml(
   rawHtml: unknown,
   attachments: MailAttachment[] = [],
-  { allowExternalImages = false, dark = false }: { allowExternalImages?: boolean; dark?: boolean } = {},
+  { allowExternalImages = false, dark = false, readerSurface }: {
+    allowExternalImages?: boolean; dark?: boolean; readerSurface?: string;
+  } = {},
 ): PreparedNativeMailHtml {
   const source = String(rawHtml || '').trim().slice(0, MAX_MAIL_HTML_LENGTH);
   const inlineByCid = new Map<string, { dataUrl: string; ref: string }>();
@@ -333,14 +335,15 @@ export function prepareNativeMailHtml(
   });
 
   const foreground = dark ? DARK_MAIL_TEXT : '#242424';
-  const background = dark ? DARK_MAIL_SURFACE : '#ffffff';
+  const panel = readerSurface && /^#[0-9a-f]{6}$/i.test(readerSurface) ? readerSurface : undefined;
+  const background = panel ?? (dark ? DARK_MAIL_SURFACE : '#ffffff');
   const secondary = dark ? '#b8b8b8' : '#616161';
   const border = dark ? '#454545' : '#d7d7d7';
   const link = dark ? DARK_MAIL_LINK : '#0f6cbd';
   const linkPriority = dark ? '!important' : '';
   const nestedLinkRule = dark ? `a *{color:${link}!important}` : '';
   const imageSources = allowExternalImages ? 'data: https: http:' : 'data:';
-  if (dark) html = normalizeDarkMailColors(html, foreground, DARK_MAIL_SURFACE_SOFT);
+  if (dark) html = normalizeDarkMailColors(html, foreground, panel ?? DARK_MAIL_SURFACE_SOFT, background);
   const csp = [
     "default-src 'none'",
     `img-src ${imageSources}`,
@@ -356,7 +359,7 @@ export function prepareNativeMailHtml(
     "navigate-to 'none'",
   ].join('; ');
   const document = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>
-    html,body{margin:0;padding:0;background:${background};color:${foreground};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.55;overflow-wrap:anywhere;word-break:break-word}
+    html,body{margin:0;padding:0;background:${background}${panel ? '!important' : ''};color:${foreground};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-size:16px;line-height:1.55;overflow-wrap:anywhere;word-break:break-word}
     body{padding:12px}*{max-width:100%;box-sizing:border-box}p{margin:0 0 1em}img{height:auto;display:block}
     table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
     table:not([role="presentation"]) > :is(thead,tbody,tfoot) > tr > :is(td,th){overflow-wrap:normal;word-break:normal}

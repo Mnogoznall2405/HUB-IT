@@ -1,6 +1,9 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChatGalleryCalendar, galleryDate } from './ChatGalleryCalendar';
+import { rememberPhotoOrigin } from '../../chat/chatPhotoOrigin';
+import { useGalleryFileSearch } from '../../chat/useGalleryFileSearch';
+import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as chatApi from '../../api/chatApi';
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { buildInviteLink, describeGroupActivity, type ChatGroupActivityItem } from '../../chat/chatGroupActivity';
@@ -24,7 +27,7 @@ import { ChatPersonProfileFields } from './ChatParticipantProfileSheet';
 import { PresenceAvatar } from './PresenceAvatar';
 import { ChatAuthenticatedImage } from './ChatAuthenticatedImage';
 import { ChatBottomSheet } from './ChatBottomSheet';
-import { formatChatFileSize } from './ChatDocumentAttachment';
+import { formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachment';
 
 type SettingKey = 'is_muted' | 'is_pinned' | 'is_archived';
 
@@ -71,13 +74,22 @@ export function ChatConversationInfoSheet({
   const [materials, setMaterials] = useState(false);
   const [manage, setManage] = useState(false);
   const [fileQuery, setFileQuery] = useState('');
+  const [calendar, setCalendar] = useState(false);
+  const [dateFilter, setDateFilter] = useState('');
+  const [pageStart, setPageStart] = useState(0);
+  const pageSize = 24;
+  const pageLock = useRef(false);
+  const seenCursors = useRef(new Set<string>());
+  const seenItems = useRef(new Set<string>());
   const galleryRequest = useRef(0);
   const [gallery, setGallery] = useState<ChatConversationAttachment[]>([]);
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryLoadingMore, setGalleryLoadingMore] = useState(false);
+  const [galleryError, setGalleryError] = useState(false);
+  const [galleryAttempt, setGalleryAttempt] = useState(0);
   const [galleryHasMore, setGalleryHasMore] = useState(false);
   const [galleryCursor, setGalleryCursor] = useState<string | null>(null);
-  const members = conversation?.members || conversation?.member_preview || [];
+  const members = visible ? conversation?.members || conversation?.member_preview || [] : [];
   const isGroup = conversation?.kind === 'group' || conversation?.is_group;
   const isAi = isAiConversation(conversation);
   const role = conversation?.viewer_member_role || members.find(
@@ -130,14 +142,27 @@ export function ChatConversationInfoSheet({
   ) => {
     const page = await chatApi.getConversationAttachments(conversationId, {
       kind,
-      limit: 24,
+      limit: beforeAttachmentId ? 100 : pageSize,
       beforeAttachmentId: beforeAttachmentId || undefined,
     });
     return page;
   }, []);
 
   useEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
+
+  useEffect(() => {
     galleryRequest.current += 1;
+    pageLock.current = false;
+    seenCursors.current.clear();
+    seenItems.current.clear();
+    setPageStart(0);
+    setCalendar(false);
+    setDateFilter('');
+    setGalleryHasMore(false);
+    setGalleryCursor(null);
+    setGalleryError(false);
     setGalleryLoadingMore(false);
     if (!visible || !conversation?.id) {
       setGallery([]);
@@ -153,12 +178,15 @@ export function ChatConversationInfoSheet({
     void loadGallery(conversation.id, galleryKind)
       .then((page) => {
         if (!active) return;
+        if (page.has_more && !page.next_before_attachment_id) throw new Error('Missing gallery cursor');
+        page.items.forEach(item => seenItems.current.add(item.id));
         setGallery(page.items);
         setGalleryHasMore(page.has_more);
         setGalleryCursor(page.next_before_attachment_id);
       })
       .catch(() => {
         if (!active) return;
+        setGalleryError(true);
         setGallery([]);
         setGalleryHasMore(false);
         setGalleryCursor(null);
@@ -168,31 +196,63 @@ export function ChatConversationInfoSheet({
       });
     return () => {
       active = false;
+      galleryRequest.current += 1;
     };
-  }, [conversation?.id, galleryKind, loadGallery, visible, isGroup, materials]);
+  }, [conversation?.id, galleryKind, loadGallery, visible, isGroup, materials, galleryAttempt]);
 
-  const loadMoreGallery = async () => {
-    if (!conversation?.id || !galleryHasMore || galleryLoadingMore) return;
+  const loadMoreGallery = useCallback(async () => {
+    if (!conversation?.id || !galleryHasMore || !galleryCursor || pageLock.current) return;
     const request = galleryRequest.current;
+    pageLock.current = true;
+    setGalleryError(false);
     setGalleryLoadingMore(true);
     try {
       const page = await loadGallery(conversation.id, galleryKind, galleryCursor);
       if (request !== galleryRequest.current) return;
-      setGallery((current) => [...current, ...page.items]);
+      const next = page.next_before_attachment_id;
+      if (page.has_more && (!next || next === galleryCursor || seenCursors.current.has(next))) {
+        throw new Error('Gallery cursor did not advance');
+      }
+      seenCursors.current.add(galleryCursor);
+      const added = page.items.filter(item => {
+        if (seenItems.current.has(item.id)) return false;
+        seenItems.current.add(item.id);
+        return true;
+      });
+      if (added.length) setGallery(current => current.concat(added));
       setGalleryHasMore(page.has_more);
       setGalleryCursor(page.next_before_attachment_id);
     } catch {
-      if (request === galleryRequest.current) setGalleryHasMore(false);
+      if (request === galleryRequest.current) setGalleryError(true);
     } finally {
-      if (request === galleryRequest.current) setGalleryLoadingMore(false);
+      if (request === galleryRequest.current) {
+        pageLock.current = false;
+        setGalleryLoadingMore(false);
+      }
     }
-  };
+  }, [conversation?.id, galleryCursor, galleryHasMore, galleryKind, loadGallery]);
 
-  const filter = fileQuery.trim().toLocaleLowerCase('ru-RU');
-  const shown = galleryKind === 'file' && filter
-    ? gallery.filter(item => item.file_name?.toLocaleLowerCase('ru-RU').includes(filter)) : gallery;
+  const filter = galleryKind === 'file' ? fileQuery.trim().toLocaleLowerCase('ru-RU') : '';
+  const canSearch = Boolean(visible && !manage && (!isGroup || materials) && galleryHasMore && !galleryError);
+  const { result, loadNext } = useGalleryFileSearch(conversation?.id, filter, canSearch);
+  const fallback = result?.state === 'fallback';
+  const oldestDate = galleryDate(gallery[gallery.length - 1]?.created_at);
+  const partialDate = Boolean(dateFilter && oldestDate.startsWith(dateFilter));
+  const indexing = galleryLoadingMore && (calendar || partialDate);
+  const searching = filter && canSearch && (!result || result.state === 'searching');
+  const results = useMemo(() => {
+    if (!filter) return dateFilter ? gallery.filter(item => galleryDate(item.created_at).startsWith(dateFilter)) : gallery;
+    const local = gallery.filter(item => item.file_name?.toLocaleLowerCase('ru-RU').includes(filter));
+    if (!result?.files.length) return local;
+    return [...new Map([...local, ...result.files].map(item => [item.id, item])).values()];
+  }, [gallery, filter, dateFilter, result]);
+  // Keep the gallery tab and cleanup effects, but don't build hidden member
+  // rows on every incoming message or keystroke.
+  if (!visible) return null;
+  const shown = results.slice(pageStart, pageStart + pageSize);
+  const moreLoaded = results.length > pageStart + pageSize;
   const tabs = (
-    <View style={styles.galleryTabs}>
+    <View style={styles.galleryTabs} accessibilityRole="tablist">
       {isGroup ? <Pressable style={[styles.galleryTab, !materials && styles.galleryTabActive]}
         accessibilityRole="tab" accessibilityState={{ selected: !materials }} onPress={() => setMaterials(false)}>
         <Text style={[styles.galleryTabText, !materials && styles.galleryTabTextActive]}>Участники</Text>
@@ -226,8 +286,9 @@ export function ChatConversationInfoSheet({
               <MaterialCommunityIcons name={manage ? 'close' : 'dots-horizontal'} size={24} color={chatTokens.textPrimary} />
             </Pressable> : null}
           </View>
-          <ScrollView key={manage ? 'manage' : 'profile'} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-            {!manage ? <>
+          <ScrollView key={manage ? 'manage' : 'profile'} keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag" stickyHeaderIndices={manage ? undefined : [1]} contentContainerStyle={styles.content}>
+            {!manage ? <View>
             <View style={styles.profile}>
               <PresenceAvatar
                 label={conversation?.title || 'Чат'}
@@ -282,8 +343,9 @@ export function ChatConversationInfoSheet({
                 <ChatPersonProfileFields user={conversation.direct_peer} />
               </View>
             ) : null}
-            {tabs}
-            {isGroup && !materials ? (
+            </View> : null}
+            {!manage ? <View style={styles.galleryHeader}>{tabs}</View> : null}
+            {!manage && isGroup && !materials ? (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>В беседе: {conversation?.member_count || members.length}</Text>
@@ -349,7 +411,6 @@ export function ChatConversationInfoSheet({
               </View>
             ) : null}
 
-            </> : null}
             {manage && isGroup && canManage ? (
               <View style={styles.section}>
                 <ActionRow
@@ -393,42 +454,103 @@ export function ChatConversationInfoSheet({
               <ActionRow icon="exit-to-app" label="Покинуть группу" onPress={onLeave} disabled={busy} danger />
             ) : null}
 
-            {!manage && (!isGroup || materials) ? <View style={styles.section}>
-              {galleryKind === 'file' ? <TextInput placeholder="Найти в загруженных файлах" accessibilityLabel="Поиск в загруженных файлах"
-                placeholderTextColor={chatTokens.textSecondary} style={styles.filter} value={fileQuery} onChangeText={setFileQuery} /> : null}
+            {!manage && (!isGroup || materials) ? <View>
+              {galleryKind === 'file' ? (
+                <View style={styles.filterBar}>
+                  <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
+                  <TextInput placeholder="Поиск по имени файла" accessibilityLabel="Поиск файлов по всей истории"
+                    autoCapitalize="none" autoCorrect={false} returnKeyType="search"
+                    placeholderTextColor={chatTokens.textSecondary} style={styles.filter} value={fileQuery}
+                    onChangeText={value => { setPageStart(0); setFileQuery(value); }} />
+                  {fileQuery ? <Pressable accessibilityRole="button" accessibilityLabel="Очистить поиск файлов"
+                    style={styles.iconButton} onPress={() => { setPageStart(0); setFileQuery(''); }}>
+                    <MaterialCommunityIcons name="close-circle" size={19} color={chatTokens.textSecondary} />
+                  </Pressable> : null}
+                </View>
+              ) : <ChatGalleryCalendar items={gallery} selected={dateFilter} expanded={calendar}
+                onToggle={() => {
+                  // Warm a single older page. The cursor changing must never
+                  // trigger an unbounded walk through the entire archive.
+                  if (!calendar && canSearch && !seenCursors.current.size) void loadMoreGallery();
+                  setCalendar(!calendar);
+                }}
+                onSelect={value => {
+                  setPageStart(0);
+                  setDateFilter(value);
+                  setCalendar(value.length === 7);
+                  if (value && canSearch && oldestDate.startsWith(value)) void loadMoreGallery();
+                }} />}
+              {calendar && canSearch && !galleryLoadingMore ? (
+                <Pressable style={styles.galleryMore} accessibilityRole="button"
+                  accessibilityLabel="Загрузить предыдущие даты" onPress={() => void loadMoreGallery()}>
+                  <Text style={styles.galleryMoreText}>Загрузить предыдущие даты</Text>
+                </Pressable>
+              ) : null}
+              {indexing || searching ? <View style={styles.indexProgress}>
+                <ActivityIndicator size="small" color={chatTokens.accentText} />
+                <Text style={styles.fileDetails}>{filter ? 'Ищем файлы · найдено ' + results.length : 'Загружаем даты · ' + gallery.length}</Text>
+              </View> : null}
+              {pageStart > 0 ? <Pressable style={styles.galleryMore} accessibilityRole="button"
+                onPress={() => setPageStart(start => Math.max(0, start - pageSize))}>
+                <Text style={styles.galleryMoreText}>Предыдущие {pageSize}</Text>
+              </Pressable> : null}
               {galleryLoading ? (
                 <ActivityIndicator style={styles.galleryLoader} color={chatTokens.composerActionBg} />
               ) : gallery.length ? (
                 <>
-                  <View style={styles.gallery}>
-                    {!shown.length ? <Text style={styles.empty}>Среди загруженных файлов совпадений нет</Text> : null}
+                  <View style={galleryKind === 'file' ? styles.fileList : styles.gallery}>
+                    {!shown.length && !galleryError && (!galleryHasMore || result?.state === 'done')
+                      ? <Text style={styles.empty}>Файлы не найдены</Text> : null}
                     {shown.map((attachment, index) => {
                       const previewUrl = resolveAttachmentUrl(pickChatAttachmentPreviewUrl(attachment));
                       const isFile = galleryKind === 'file';
+                      const ext = isFile ? getChatFileExtension(attachment.file_name, attachment.mime_type) : '';
+                      const fileColor = ext === 'PDF' ? chatTokens.dangerText
+                        : ['XLS', 'XLSX', 'CSV'].includes(ext) ? chatTokens.online : chatTokens.accentText;
                       const date = new Date(attachment.created_at || '');
                       const valid = Number.isFinite(date.getTime());
                       const newDay = valid && date.toDateString() !== new Date(shown[index - 1]?.created_at || '').toDateString();
                       return (
                         <Fragment key={attachment.id}>
-                        {newDay ? <Text style={styles.day}>{date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })}</Text> : null}
+                        {newDay ? <Text accessibilityRole="header" style={styles.day}>{date.toLocaleDateString('ru-RU', {
+                          day: 'numeric', month: 'long', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+                        })}</Text> : null}
                         <Pressable
-                          onPress={() => onOpenAttachment?.(attachment, gallery)}
-                          style={isFile ? styles.galleryFile : styles.galleryItem}
+                          onPress={event => {
+                            if (galleryKind === 'image') rememberPhotoOrigin(attachment, event?.currentTarget);
+                            onOpenAttachment?.(attachment, results);
+                          }}
+                          style={({ pressed }) => [isFile ? styles.galleryFile : styles.galleryItem, pressed && styles.pressed]}
                           accessibilityRole="button"
                           accessibilityLabel={chatGalleryItemLabel(attachment)}
                         >
-                          {previewUrl && !isFile ? (
+                          {isFile ? (
+                            <>
+                              <View style={[styles.fileBadge, { backgroundColor: fileColor + '20' }]}>
+                                <MaterialCommunityIcons color={fileColor} size={24} name={ext === 'PDF' ? 'file-pdf-box'
+                                  : ['XLS', 'XLSX', 'CSV'].includes(ext) ? 'file-excel-outline'
+                                  : ['DOC', 'DOCX'].includes(ext) ? 'file-word-outline'
+                                  : ['JPG', 'JPEG', 'PNG', 'WEBP'].includes(ext) ? 'file-image-outline' : 'file-document-outline'} />
+                              </View>
+                              <View style={styles.galleryFileInner}>
+                                <Text style={styles.galleryFileName} numberOfLines={2}>{attachment.file_name || 'Файл'}</Text>
+                                <Text style={styles.fileDetails}>{[ext, formatChatFileSize(attachment.file_size),
+                                  valid ? date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '',
+                                ].filter(Boolean).join(' · ')}</Text>
+                              </View>
+                              <MaterialCommunityIcons name="chevron-right" size={19} color={chatTokens.textSecondary} />
+                            </>
+                          ) : previewUrl ? (
                             <ChatAuthenticatedImage
                               uri={previewUrl}
                               style={styles.galleryImage}
                               accessible={false}
                             />
                           ) : (
-                            <View style={isFile ? styles.galleryFileInner : styles.galleryFallback}>
+                            <View style={styles.galleryFallback}>
                               <Text style={styles.galleryFileName} numberOfLines={2}>
                                 {attachment.file_name || 'Файл'}
                               </Text>
-                              {isFile ? <Text style={styles.subtitle}>{[attachment.file_size ? formatChatFileSize(attachment.file_size) : '', valid ? date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ')}</Text> : null}
                             </View>
                           )}
                         </Pressable>
@@ -436,25 +558,46 @@ export function ChatConversationInfoSheet({
                       );
                     })}
                   </View>
-                  {galleryHasMore ? (
+                  {moreLoaded ? (
+                    <Pressable accessibilityRole="button" style={styles.galleryMore}
+                      onPress={() => setPageStart(start => start + pageSize)}>
+                      <Text style={styles.galleryMoreText}>Дальше · {pageStart + pageSize} из {results.length}</Text>
+                    </Pressable>
+                  ) : result?.state === 'more' ? (
+                    <Pressable accessibilityRole="button" style={styles.galleryMore} onPress={loadNext}>
+                      <Text style={styles.galleryMoreText}>Продолжить поиск файлов</Text>
+                    </Pressable>
+                  ) : galleryHasMore && !galleryError && !calendar && (!dateFilter || partialDate) && (!filter || !result || fallback) ? (
                     <Pressable
                       onPress={() => void loadMoreGallery()}
                       disabled={galleryLoadingMore}
                       style={({ pressed }) => [styles.galleryMore, pressed && styles.pressed]}
                       accessibilityRole="button"
-                      accessibilityLabel="Загрузить ещё медиа"
+                      accessibilityLabel={galleryKind === 'file' ? 'Загрузить ещё файлы' : 'Загрузить ещё медиа'}
                     >
                       {galleryLoadingMore ? (
                         <ActivityIndicator color={chatTokens.composerActionBg} />
                       ) : (
-                        <Text style={styles.galleryMoreText}>Ещё</Text>
+                        <Text style={styles.galleryMoreText}>{galleryKind === 'file' ? 'Загрузить ещё файлы' : 'Ещё'}</Text>
                       )}
                     </Pressable>
                   ) : null}
                 </>
-              ) : (
+              ) : galleryError ? null : (
                 <Text style={styles.empty}>{chatGalleryEmptyLabel(galleryKind)}</Text>
               )}
+              {result?.state === 'failed' ? <Pressable accessibilityRole="button" style={styles.galleryMore} onPress={loadNext}>
+                <Text style={styles.galleryMoreText}>Повторить поиск по всей истории</Text>
+              </Pressable> : null}
+              {galleryError ? (
+                <View>
+                  <Text accessibilityRole="alert" style={styles.empty}>Не удалось загрузить вложения</Text>
+                  <Pressable accessibilityRole="button" style={styles.galleryMore}
+                    onPress={() => gallery.length ? void loadMoreGallery() : setGalleryAttempt(value => value + 1)}>
+                    <Text style={styles.galleryMoreText}>Повторить загрузку</Text>
+                  </Pressable>
+                </View>
+              ) : null}
             </View> : null}
           </ScrollView>
     </ChatBottomSheet>
@@ -514,10 +657,11 @@ function ActionRow({ icon, label, onPress, disabled, danger = false }: {
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
-  sheet: { height: '96%', maxHeight: '96%', backgroundColor: chatTokens.panelBg },
+  sheet: { flex: 1, backgroundColor: chatTokens.panelBg },
   iconButton: { height: 44, width: 44, justifyContent: 'center', alignItems: 'center' },
-  filter: { minHeight: 46, margin: 8, paddingHorizontal: 12, borderRadius: 20, color: chatTokens.textPrimary, backgroundColor: chatTokens.panelBg },
-  day: { width: '100%', paddingVertical: 8, color: chatTokens.accentText, fontSize: 14, fontWeight: '600' },
+  filterBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, borderRadius: 14, backgroundColor: chatTokens.sidebarSearchBg },
+  filter: { flex: 1, minWidth: 0, minHeight: 44, paddingVertical: 8, fontSize: 15, color: chatTokens.textPrimary },
+  day: { width: '100%', paddingTop: 14, paddingBottom: 4, color: chatTokens.textSecondary, fontSize: 13, fontWeight: '600' },
   shortcuts: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 8 },
   shortcutText: { color: chatTokens.accentText, fontWeight: '600', textAlign: 'center', fontSize: 12 },
   content: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 28 },
@@ -545,32 +689,34 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   actionRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 13, marginTop: 8, paddingHorizontal: 14, borderRadius: 16, backgroundColor: chatTokens.sidebarSearchBg },
   danger: { color: chatTokens.dangerText },
   empty: { padding: 16, color: chatTokens.textSecondary, textAlign: 'center' },
-  galleryTabs: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: chatTokens.borderSoft },
+  galleryHeader: { backgroundColor: chatTokens.panelBg, paddingVertical: 10 },
+  galleryTabs: { flexDirection: 'row', flexWrap: 'wrap', borderRadius: 14, padding: 3, backgroundColor: chatTokens.sidebarSearchBg },
   galleryTab: {
+    flexGrow: 1,
     minHeight: 44,
-    paddingHorizontal: 5,
-    minWidth: 44,
+    paddingHorizontal: 6,
+    minWidth: 52,
+    borderRadius: 11,
+    alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'transparent',
   },
-  galleryTabActive: { borderBottomWidth: 3, borderColor: chatTokens.accentText },
+  galleryTabActive: { backgroundColor: chatTokens.panelBg },
   galleryTabText: { color: chatTokens.textSecondary, fontSize: 14, fontWeight: '600' },
   galleryTabTextActive: { color: chatTokens.accentText },
   galleryLoader: { marginVertical: 16 },
-  gallery: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8, paddingBottom: 10, gap: 6 },
+  indexProgress: { minHeight: 40, flexDirection: 'row', gap: 8, alignItems: 'center' },
+  gallery: { flexDirection: 'row', flexWrap: 'wrap', paddingBottom: 10, gap: 6 },
   galleryItem: { width: '31%', aspectRatio: 1, borderRadius: 10, overflow: 'hidden', backgroundColor: chatTokens.borderSoft },
   galleryImage: { width: '100%', height: '100%' },
   galleryFallback: { flex: 1, backgroundColor: chatTokens.borderSoft },
-  galleryFile: {
-    width: '100%',
-    minHeight: 44,
-    borderRadius: 10,
-    justifyContent: 'center',
-    paddingHorizontal: 12,
-    backgroundColor: chatTokens.panelBg,
-  },
-  galleryFileInner: { flex: 1, justifyContent: 'center' },
-  galleryFileName: { color: chatTokens.textPrimary, fontSize: 14 },
+  fileList: { paddingBottom: 8 },
+  fileBadge: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  galleryFile: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: chatTokens.borderSoft },
+  galleryFileInner: { flex: 1, minWidth: 0, gap: 3 },
+  galleryFileName: { color: chatTokens.textPrimary, fontSize: 14, fontWeight: '600' },
+  fileDetails: { color: chatTokens.textSecondary, fontSize: 12, lineHeight: 16 },
   galleryMore: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   galleryMoreText: { color: chatTokens.accentText, fontSize: 15, fontWeight: '700' },
   pressed: { opacity: 0.72 },

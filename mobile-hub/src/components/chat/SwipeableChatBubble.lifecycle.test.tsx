@@ -3,27 +3,48 @@ import { lockChatVoiceSurface, unlockChatVoiceSurface } from '../../chat/chatVoi
 import {
   applySwipeResistance,
   fireSwipe,
-  resolveSwipeRelease,
-  REPLY_THRESHOLD,
   SwipeableChatBubble,
 } from './SwipeableChatBubble';
 
 let mockReducedMotion = false;
+let mockPan: { handlers: Record<string, (...args: unknown[]) => void> };
+jest.mock('react-native-gesture-handler', () => ({
+  ...jest.requireActual('react-native-gesture-handler'),
+  GestureDetector: ({ gesture, children }: { gesture: typeof mockPan; children: React.ReactNode }) => {
+    mockPan = gesture;
+    return children;
+  },
+}));
 jest.mock('../../accessibility/useReducedMotion', () => ({ useReducedMotion: () => mockReducedMotion }));
 const message = { id: 'message-1', conversation_id: 'c1', sender_user_id: 1, body_text: 'Swipe me' };
 beforeEach(() => { mockReducedMotion = false; });
 
-it.each([true, false])('renders the bubble with reply and forward indicators (reduceMotion=%s)', async (reduceMotion) => {
+it.each([true, false])('leaves diagonal scrolling alone and accepts only an allowed horizontal swipe (reduceMotion=%s)', async (reduceMotion) => {
   mockReducedMotion = reduceMotion;
-  const view = await render(<SwipeableChatBubble isOwn={false} message={message} onSwipeReply={() => {}} onSwipeForward={() => {}} />);
-  expect(view.getByText('Swipe me')).toBeTruthy();
+  await render(<SwipeableChatBubble isOwn={false} message={message} onSwipeReply={() => {}} />);
+  const drag = (absoluteX: number, absoluteY: number) => {
+    const manager = { fail: jest.fn(), activate: jest.fn() };
+    mockPan.handlers.onTouchesDown({ allTouches: [{ absoluteX: 100, absoluteY: 100 }] }, manager);
+    mockPan.handlers.onTouchesMove({ changedTouches: [{ absoluteX, absoluteY }] }, manager);
+    return manager;
+  };
+  expect(drag(90, 113).fail).toHaveBeenCalled();
+  expect(drag(120, 101).fail).toHaveBeenCalled();
+  expect(drag(80, 101).activate).toHaveBeenCalled();
 });
 
-it('resolves a release at the reply threshold and resists overdrag', () => {
-  expect(resolveSwipeRelease(REPLY_THRESHOLD, { canReply: true, canForward: false })).toBe('reply');
-  expect(resolveSwipeRelease(-REPLY_THRESHOLD, { canReply: true, canForward: true })).toBe('forward');
-  expect(resolveSwipeRelease(-REPLY_THRESHOLD, { canReply: true, canForward: false })).toBeNull();
-  expect(resolveSwipeRelease(20, { canReply: true, canForward: true })).toBeNull();
+it('does not reply or forward when Android cancels a swipe after the threshold', async () => {
+  const reply = jest.fn();
+  await render(<SwipeableChatBubble isOwn={false} message={message} onSwipeReply={reply} />);
+  await act(async () => {
+    mockPan.handlers.onEnd({ translationX: 56 }, false);
+    mockPan.handlers.onEnd({ translationX: -50 }, false);
+  });
+  expect(reply).not.toHaveBeenCalled();
+  await act(async () => { mockPan.handlers.onEnd({ translationX: 56 }, true); });
+  expect(reply).not.toHaveBeenCalled();
+  await act(async () => { mockPan.handlers.onEnd({ translationX: -56 }, true); });
+  expect(reply).toHaveBeenCalledTimes(1);
 });
 
 it('applies rubber-band resistance past the offset cap', () => {
@@ -37,18 +58,13 @@ it('applies rubber-band resistance past the offset cap', () => {
 
 it('does not fire while the voice surface is locked', async () => {
   const reply = jest.fn();
-  const forward = jest.fn();
   lockChatVoiceSurface();
   try {
-    fireSwipe('reply', reply, forward);
-    fireSwipe('forward', reply, forward);
+    fireSwipe(reply);
   } finally {
     unlockChatVoiceSurface();
   }
   expect(reply).not.toHaveBeenCalled();
-  expect(forward).not.toHaveBeenCalled();
-  fireSwipe('reply', reply, forward);
-  fireSwipe('forward', reply, forward);
+  fireSwipe(reply);
   expect(reply).toHaveBeenCalledTimes(1);
-  expect(forward).toHaveBeenCalledTimes(1);
 });

@@ -12,13 +12,18 @@ jest.mock('./ChatImageRecipeExporter', () => ({
 
 const photo: NativePickedFile = { uri: 'file:///photo.png', name: 'photo.png', mimeType: 'image/png', size: 123, source: 'gallery' };
 beforeEach(() => {
+  // Keep the native animation frame callbacks inside this test's lifetime.
+  jest.useFakeTimers();
   mockExporterProps = null;
   jest.spyOn(Image, 'getSize').mockImplementation(((_uri: string, success: (width: number, height: number) => void) => {
     success(1200, 800);
     return Promise.resolve({ width: 1200, height: 800 });
   }) as typeof Image.getSize);
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
 
 it('preserves an unchanged PNG without claiming its bytes are JPEG', async () => {
   const confirm = jest.fn();

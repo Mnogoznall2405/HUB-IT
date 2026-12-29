@@ -117,8 +117,7 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   const loadedFilters = useRef<typeof filters | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busyRef = useRef(false);
-  const focusedRef = useRef(false);
-  const activeRef = useRef(AppState.currentState === 'active');
+  const [appActive, setAppActive] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const itemCountRef = useRef(0);
   itemCountRef.current = items.length;
 
@@ -204,42 +203,26 @@ function ComputersContent({ initialQuery }: { initialQuery: string }) {
   }, [canRead, clearResults, filters, finishLoading, offlineMode]);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => setAppActive(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    if (!canRead || offlineMode) {
+      finishLoading();
+      return undefined;
+    }
+    if (!appActive) return undefined;
+    void load({ reset: true, silent: loadedFilters.current === filters });
+    const timer = setInterval(() => {
+      if (!busyRef.current) void load({ reset: true, silent: true });
+    }, AUTO_REFRESH_MS);
     return () => {
+      clearInterval(timer);
       busyRef.current = false;
       abortRef.current?.abort();
     };
-  }, []);
-
-  useEffect(() => {
-    if (!canRead) {
-      setLoading(false);
-      return;
-    }
-    void load({ reset: true });
-  }, [canRead, load]);
-
-  useFocusEffect(useCallback(() => {
-    focusedRef.current = true;
-    const timer = setInterval(() => {
-      if (!focusedRef.current || !activeRef.current || busyRef.current || offlineMode) return;
-      void load({ reset: true, silent: true });
-    }, AUTO_REFRESH_MS);
-    return () => {
-      focusedRef.current = false;
-      clearInterval(timer);
-    };
-  }, [load, offlineMode]));
-
-  useEffect(() => {
-    activeRef.current = AppState.currentState === 'active';
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      const wasActive = activeRef.current;
-      activeRef.current = nextState === 'active';
-      if (wasActive || !activeRef.current || !focusedRef.current || busyRef.current || offlineMode) return;
-      void load({ reset: true, silent: true });
-    });
-    return () => subscription.remove();
-  }, [load, offlineMode]);
+  }, [appActive, canRead, filters, finishLoading, load, offlineMode]));
 
   const openDetail = useCallback((computer: ComputerRecord) => {
     if (!computer.mac_address) {

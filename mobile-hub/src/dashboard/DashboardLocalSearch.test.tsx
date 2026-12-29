@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { router } from 'expo-router';
+import * as addressBookFormat from '../addressBook/addressBookFormat';
 import type { EquipmentRecord } from '../api/databaseApi';
 import type { HubTask } from '../api/taskApi';
 import * as addressBookSnapshot from '../cache/nativeAddressBookSnapshot';
@@ -177,6 +178,32 @@ async function openSearch(view: Awaited<ReturnType<typeof render>>) {
 }
 
 describe('DashboardLocalSearch', () => {
+  it('formats each visible employee only once when paging and switching expanded contacts', async () => {
+    mockPermissions = ['address_book.read'];
+    const items = Array.from({ length: 43 }, (_, i) => ({
+      ...people[0], full_name: `Иванов ${i + 1}`, employee_code: `id-${i}`,
+      work_phones: [{ kind: 'рабочий', value: `+7 99${i}` }],
+    }));
+    readAddressBook.mockResolvedValue({ savedAt: 1, data: { items, total: items.length, has_more: false } });
+    const subtitle = jest.spyOn(addressBookFormat, 'buildEmployeeSubtitle');
+    try {
+      const view = await render(<DashboardLocalSearch tokens={tokens} />);
+      await fireEvent.changeText(await openSearch(view), 'Иванов');
+      await view.findByLabelText('Показать ещё: Сотрудники');
+      expect(subtitle).toHaveBeenCalledTimes(3);
+      for (let page = 0; page < 4; page++) {
+        await fireEvent.press(view.getByLabelText('Показать ещё: Сотрудники'));
+      }
+      expect(view.getAllByLabelText(/^Показать контакты:/)).toHaveLength(43);
+      await fireEvent.press(view.getByLabelText('Показать контакты: Иванов 1'));
+      expect(view.getByText('Рабочий телефон: +7 990')).toBeTruthy();
+      await fireEvent.press(view.getByLabelText('Показать контакты: Иванов 43'));
+      expect(view.queryByText('Рабочий телефон: +7 990')).toBeNull();
+      expect(view.getByText('Рабочий телефон: +7 9942')).toBeTruthy();
+      expect(subtitle).toHaveBeenCalledTimes(43);
+    } finally { subtitle.mockRestore(); }
+  });
+
   it('searches all local catalogs only after two characters, filters protected rows and opens exact destinations', async () => {
     const view = await render(<DashboardLocalSearch tokens={tokens} />);
     const input = await openSearch(view);

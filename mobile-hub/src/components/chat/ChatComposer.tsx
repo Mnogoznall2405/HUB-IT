@@ -16,6 +16,7 @@ import { type VoiceHoldGesture, voiceHoldHintLabel } from '../../chat/chatVoice'
 import { type ChatTokens, useChatTokens } from '../../theme/chatTokens';
 import { ChatComposerContext } from './ChatComposerContext';
 import { ChatVoiceRecordingMeter } from './ChatVoiceRecordingMeter';
+import { useChatAppearance } from '../../chat/chatAppearance';
 
 const AnimatedInput = Animated.createAnimatedComponent(TextInput);
 
@@ -23,6 +24,7 @@ type Props = {
   value: string;
   onChangeText: (value: string) => void;
   onSend: () => void | Promise<void>;
+  onSendOptions?: () => void;
   placeholder?: string;
   mode?: 'reply' | 'edit' | null;
   contextLabel?: string;
@@ -54,6 +56,7 @@ export function ChatComposer({
   value,
   onChangeText,
   onSend,
+  onSendOptions,
   placeholder = 'Сообщение',
   mode = null,
   contextLabel,
@@ -81,6 +84,7 @@ export function ChatComposer({
 }: Props) {
   const chatTokens = useChatTokens();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
+  const { fontSize } = useChatAppearance();
   const keyboardState = useKeyboardState();
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
   const reduceMotion = useReducedMotion();
@@ -245,7 +249,7 @@ export function ChatComposer({
                   placeholder={placeholder}
                   placeholderTextColor={chatTokens.textSecondary}
                   accessibilityLabel="Текст сообщения"
-                  style={[styles.input, { height: inputHeight }]}
+                  style={[styles.input, { height: inputHeight, fontSize }]}
                   onContentSizeChange={(event) => resizeInput(event.nativeEvent.contentSize.height)}
                   onFocus={onInputFocus}
                   multiline
@@ -277,6 +281,8 @@ export function ChatComposer({
                 pressed && !sendDisabled && styles.sendBtnPressed,
               ]}
               onPress={showMic ? onMicPress : handleSendPress}
+              onLongPress={!showMic && mode !== 'edit' ? onSendOptions : undefined}
+              delayLongPress={380}
               onPressIn={showMic ? (event) => {
                 holdOrigin.current = {
                   x: event.nativeEvent.pageX || 0,
@@ -293,7 +299,8 @@ export function ChatComposer({
               onPressOut={showMic ? onMicHoldRelease : undefined}
               disabled={showMic ? busy : sendDisabled}
               accessibilityRole="button"
-              accessibilityHint={showMic ? 'Удерживайте, чтобы записать. Влево — отмена, вверх — закрепить' : undefined}
+              accessibilityHint={showMic ? 'Удерживайте, чтобы записать. Влево — отмена, вверх — закрепить'
+                : onSendOptions && mode !== 'edit' ? 'Удерживайте для выбора способа отправки' : undefined}
               accessibilityLabel={showMic
                 ? 'Записать голосовое'
                 : mode === 'edit' ? 'Сохранить изменения' : 'Отправить сообщение'}

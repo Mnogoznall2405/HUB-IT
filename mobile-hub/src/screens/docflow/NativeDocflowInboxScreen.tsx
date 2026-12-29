@@ -13,9 +13,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import {
   deleteDocflowCredentials,
   getDocflowProfile,
@@ -41,6 +41,7 @@ import {
   DOCFLOW_SCOPE_OPTIONS,
   formatDocflowDate,
 } from '../../docflow/nativeDocflowModel';
+import { reuseListRows } from '../../utils/reuseListRows';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
@@ -53,6 +54,7 @@ import {
   AccountSectionCard,
 } from '../account/AccountChrome';
 
+const taskKey = (task: DocflowTaskSummary) => task.ref;
 const TASK_LIMIT = 50;
 
 type DocflowInboxSnapshot = {
@@ -85,7 +87,7 @@ export function NativeDocflowInboxScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const twoColumns = width / Math.max(1, fontScale) >= 760;
   const navInset = useNativeBottomNavInset();
   const canRead = hasPermission('docflow.read');
@@ -115,7 +117,7 @@ export function NativeDocflowInboxScreen() {
   const offlineProfileSignature = offlineMode ? snapshotSignature : '';
 
   const loadTasks = useCallback(async (nextProfile: DocflowCredentialProfile | null, refresh = false, silent = false) => {
-    if (!canRead || !nextProfile?.configured) {
+    if (!canRead || offlineMode || !nextProfile?.configured) {
       setLoadingTasks(false);
       setRefreshing(false);
       return;
@@ -133,25 +135,20 @@ export function NativeDocflowInboxScreen() {
         snapshotSignature,
       );
       if (requestId !== taskRequestRef.current) return;
-      if (snapshot) {
+      // The online profile is authoritative. An older login would restart the
+      // profile-dependent effect and could briefly show another inbox.
+      if (snapshot && snapshot.data.profile.login === nextProfile.login) {
         cached = true;
-        setProfile(snapshot.data.profile);
-        setTasks(snapshot.data.result.items);
+        setTasks(current => reuseListRows(current, snapshot.data.result.items, taskKey));
         setTruncated(snapshot.data.result.truncated);
         setAsOf(snapshot.data.result.as_of);
         setLoadingTasks(false);
       }
     }
-    if (offlineMode) {
-      if (!cached) setError('Нет подключения и сохранённых заданий 1С ДО.');
-      setLoadingTasks(false);
-      setRefreshing(false);
-      return;
-    }
     try {
       const result = await listDocflowTasks({ scope, q: query, limit: TASK_LIMIT });
       if (requestId !== taskRequestRef.current) return;
-      setTasks(result.items);
+      setTasks(current => reuseListRows(current, result.items, taskKey));
       setTruncated(result.truncated);
       setAsOf(result.as_of);
       if (userId) {
@@ -181,6 +178,11 @@ export function NativeDocflowInboxScreen() {
       return;
     }
     if (offlineMode) {
+      // One snapshot holds both the profile and this query's result.
+      setLoadingTasks(false);
+      setRefreshing(false);
+      setError('');
+      setCorrelationId('');
       const userId = Number(user?.id || 0);
       const snapshot = userId
         ? await readNativeCollectionSnapshot<DocflowInboxSnapshot>('docflow-inbox', userId, offlineProfileSignature)
@@ -188,10 +190,13 @@ export function NativeDocflowInboxScreen() {
       if (requestId !== profileRequestRef.current) return;
       if (snapshot) {
         setProfile(snapshot.data.profile);
-        setTasks(snapshot.data.result.items);
+        setTasks(current => reuseListRows(current, snapshot.data.result.items, taskKey));
         setTruncated(snapshot.data.result.truncated);
         setAsOf(snapshot.data.result.as_of);
       } else {
+        setTasks([]);
+        setTruncated(false);
+        setAsOf('');
         setError('Нет подключения и сохранённых заданий 1С ДО.');
       }
       setLoadingProfile(false);
@@ -222,33 +227,43 @@ export function NativeDocflowInboxScreen() {
 
   const refreshAll = useCallback(async () => {
     if (!canRead || offlineMode) return;
+    const requestId = ++profileRequestRef.current;
+    const tasksAtStart = taskRequestRef.current;
     setRefreshing(true);
     setError('');
     try {
       const next = await getDocflowProfile();
+      if (requestId !== profileRequestRef.current || tasksAtStart !== taskRequestRef.current) return;
       setProfile(next);
-      if (next.configured) await loadTasks(next, true);
-      else {
+      // A changed login triggers the effect below. Do not fetch it twice.
+      if (next.configured && profile?.configured && next.login === profile.login) {
+        await loadTasks(next, true);
+      } else {
         setTasks([]);
         setTruncated(false);
         setAsOf('');
       }
     } catch (cause) {
+      if (requestId !== profileRequestRef.current || tasksAtStart !== taskRequestRef.current) return;
       const resolved = resolveNativeDocflowError(cause, 'Не удалось обновить данные 1С.');
       setError(resolved.message);
       setCorrelationId(resolved.correlationId);
     } finally {
-      setRefreshing(false);
+      if (requestId === profileRequestRef.current) {
+        setLoadingProfile(false);
+        setRefreshing(false);
+      }
     }
-  }, [canRead, loadTasks, offlineMode]);
+  }, [canRead, loadTasks, offlineMode, profile?.configured, profile?.login]);
 
   useEffect(() => {
     void loadProfile();
     return () => { profileRequestRef.current += 1; };
   }, [loadProfile]);
   useEffect(() => {
-    if (profile?.configured) void loadTasks(profile);
-  }, [loadTasks, profile?.configured, profile?.login]);
+    if (!offlineMode && profile?.configured) void loadTasks(profile);
+    return () => { taskRequestRef.current += 1; };
+  }, [loadTasks, offlineMode, profile?.configured, profile?.login]);
   useFocusedRealtimeRefresh({
     enabled: canRead && !!profile?.configured && !offlineMode,
     delayMs: 180,
@@ -534,7 +549,7 @@ export function NativeDocflowInboxScreen() {
             keyboardShouldPersistTaps="handled"
             style={styles.taskList}
             data={tasks}
-            keyExtractor={(item) => item.ref}
+            keyExtractor={taskKey}
             refreshing={refreshing}
             onRefresh={() => { void refreshAll(); }}
             contentContainerStyle={tasks.length ? [styles.list, { paddingBottom: navInset }] : [styles.emptyList, { paddingBottom: navInset }]}

@@ -21,6 +21,13 @@ import { NativeTaskCreateScreen } from './NativeTaskCreateScreen';
 import { NativeTaskDetailScreen } from './NativeTaskDetailScreen';
 import { NativeTasksInboxScreen } from './NativeTasksInboxScreen';
 
+const mockTaskStack = jest.fn();
+jest.mock('expo-router/react-navigation', () => ({
+  useFocusEffect: jest.requireMock('expo-router').useFocusEffect,
+  useNavigation: () => ({ getState: mockTaskStack, dispatch: jest.fn() }),
+  usePreventRemove: jest.fn(),
+}));
+
 let mockAuth: {
   user: { id: number; username: string; role: string; permissions: string[] };
   offlineMode: boolean;
@@ -860,6 +867,39 @@ describe('Native Tasks screens', () => {
     }
   });
 
+  it('skips an unrelated detail on Android back but preserves explicit subtask navigation', async () => {
+    const back = jest.spyOn(BackHandler, 'addEventListener');
+    const stack = (fromTaskId?: string) => ({
+      index: 1, routes: [
+        { name: '[taskId]', params: { taskId: 'old' } },
+        { name: '[taskId]', params: { taskId: 'task-1', fromTaskId } },
+      ],
+    });
+    try {
+      mockTaskStack.mockReturnValue(stack());
+      const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+      await view.findByTestId('native-task-tab-discussion');
+      const hardwareBack = back.mock.calls.find(([event]) => event === 'hardwareBackPress')?.[1];
+      await act(async () => { hardwareBack?.({ type: 'hardwareBackPress', timeStamp: Date.now() }); });
+      expect(router.navigate).toHaveBeenCalledWith('/(shell)/dashboard');
+      expect(router.back).not.toHaveBeenCalled();
+      const dismiss = jest.fn();
+      Object.assign(router, { dismiss });
+      mockTaskStack.mockReturnValue({
+        index: 2,
+        routes: [{ name: 'index', params: { filter: 'mine' } }, ...stack().routes],
+      });
+      await fireEvent.press(view.getByRole('button', { name: 'Назад' }));
+      expect(dismiss).toHaveBeenCalledWith(2);
+      mockTaskStack.mockReturnValue(stack('old'));
+      await fireEvent.press(view.getByRole('button', { name: 'Назад' }));
+      expect(router.back).toHaveBeenCalledTimes(1);
+    } finally {
+      mockTaskStack.mockReset();
+      back.mockRestore();
+    }
+  });
+
   it('opens the actual discussion in place and keeps the task tabs available', async () => {
     (taskApi.getTask as jest.Mock).mockResolvedValueOnce({
       ...detailTask,
@@ -1268,7 +1308,7 @@ describe('Native Tasks screens', () => {
       expect(view.getByTestId('native-task-subtasks-hidden')).toHaveTextContent('и ещё 1 недоступных вам');
 
       await act(async () => { fireEvent.press(view.getByTestId('native-task-subtask-sub-2')); });
-      expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'sub-2' } });
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'sub-2', fromTaskId: 'task-1' } });
 
       await act(async () => { fireEvent.press(view.getByTestId('native-task-subtask-create')); });
       expect(router.push).toHaveBeenCalledWith({
@@ -1288,7 +1328,7 @@ describe('Native Tasks screens', () => {
       expect(view.queryByTestId('native-task-subtask-create')).toBeNull();
 
       await act(async () => { fireEvent.press(view.getByTestId('native-task-parent-link')); });
-      expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'parent-1' } });
+      expect(router.push).toHaveBeenCalledWith({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: 'parent-1', fromTaskId: 'task-1' } });
     });
 
     it('does not make an inaccessible parent clickable', async () => {

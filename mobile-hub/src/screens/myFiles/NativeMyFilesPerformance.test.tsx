@@ -1,5 +1,6 @@
 import { act, render, waitFor } from '@testing-library/react-native';
 import * as myFilesApi from '../../api/myFilesApi';
+import { readNativeCollectionSnapshot } from '../../cache/nativeSnapshotCache';
 import type { MyFileRecord } from '../../api/myFilesApi';
 import { NativeMyFilesScreen } from './NativeMyFilesScreen';
 
@@ -99,6 +100,33 @@ beforeEach(() => {
     limit_bytes: 5 * 1024 ** 3,
     remaining_bytes: 5 * 1024 ** 3 - files.length * 1024,
   });
+});
+
+it.each([200, 500])('shows a 300 ms live list without waiting for a %i ms disk read', async diskMs => {
+  jest.useFakeTimers();
+  const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+  (readNativeCollectionSnapshot as jest.Mock).mockImplementationOnce(async () => {
+    await delay(diskMs);
+    return { data: { items: [{ ...files[0], original_file_name: 'Сохранённая копия.pdf' }], quota: null } };
+  });
+  mockedApi.listMyFiles.mockImplementationOnce(async () => {
+    await delay(300);
+    return { items: files, folders: [], breadcrumbs: [], folder: null };
+  });
+  try {
+    const view = await render(<NativeMyFilesScreen />);
+    let openedAt = 0;
+    for (let elapsed = 100; elapsed <= 800; elapsed += 100) {
+      await act(async () => { await jest.advanceTimersByTimeAsync(100); });
+      if (elapsed === 200 && diskMs === 200) expect(view.getByText('Сохранённая копия.pdf')).toBeTruthy();
+      if (!openedAt && view.queryByText('File 09.pdf')) openedAt = elapsed;
+    }
+    expect(view.getByText('File 09.pdf')).toBeTruthy();
+    expect(view.queryByText('Сохранённая копия.pdf')).toBeNull();
+    expect(mockedApi.listMyFiles).toHaveBeenCalledTimes(1);
+    expect(mockedApi.getMyFilesQuota).toHaveBeenCalledTimes(1);
+    expect(openedAt).toBe(300);
+  } finally { jest.useRealTimers(); }
 });
 
 it('does not rerender mounted file cards for a refresh spinner', async () => {

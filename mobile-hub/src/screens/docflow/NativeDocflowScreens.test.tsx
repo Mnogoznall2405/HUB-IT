@@ -5,6 +5,7 @@ import * as messengerLinks from '../../addressBook/messengerLinks';
 import * as docflowApi from '../../api/docflowApi';
 import type { DocflowTaskDetail } from '../../api/docflowApi';
 import * as docflowFiles from '../../docflow/nativeDocflowFiles';
+import * as snapshots from '../../cache/nativeSnapshotCache';
 import { openNativeFile } from '../../files/nativeAttachmentDownloads';
 import {
   clearNativeSnapshots,
@@ -192,6 +193,70 @@ beforeEach(async () => {
   (messengerLinks.openExternalUrl as jest.Mock).mockResolvedValue(true);
   (docflowFiles.downloadNativeDocflowFile as jest.Mock).mockResolvedValue({ uri: 'file://contract.pdf', contentUri: 'content://contract.pdf' });
   (docflowFiles.downloadNativeDocflowPreview as jest.Mock).mockResolvedValue({ uri: 'file://contract-preview.pdf', contentUri: 'content://contract-preview.pdf' });
+});
+
+it('reads each offline 1C DO query once and clears stale results when there is no snapshot', async () => {
+  const read = jest.spyOn(snapshots, 'readNativeCollectionSnapshot');
+  try {
+    const signature = JSON.stringify({ scope: 'inbox', query: '' });
+    await writeNativeCollectionSnapshot('docflow-inbox', 1, signature, {
+      signature, profile: { configured: true, login: 'ivanov', status: 'valid' },
+      result: { items: [task], scope: 'inbox', truncated: false, as_of: '' },
+    });
+    mockOfflineMode = true;
+    read.mockClear();
+    const view = await render(<NativeDocflowInboxScreen />);
+    await view.findByText('Согласовать договор');
+    await fireEvent.press(view.getByTestId('native-docflow-search-toggle'));
+    await fireEvent.changeText(view.getByTestId('native-docflow-search'), 'Нет совпадения');
+    await fireEvent.press(view.getByTestId('native-docflow-search-submit'));
+    await view.findByText('Нет подключения и сохранённых заданий 1С ДО.');
+    const stale = !!view.queryByText('Согласовать договор');
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    await view.findByText('Согласовать договор');
+    expect(view.queryByText('Нет подключения и сохранённых заданий 1С ДО.')).toBeNull();
+    expect({ reads: read.mock.calls.length, stale })
+      .toEqual({ reads: 3, stale: false });
+    expect(docflowApi.listDocflowTasks).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+});
+
+it('keeps new search results when an earlier profile refresh finishes late', async () => {
+  const view = await render(<NativeDocflowInboxScreen />);
+  await view.findByText('Согласовать договор');
+  let resolve!: (profile: unknown) => void;
+  (docflowApi.getDocflowProfile as jest.Mock).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await act(async () => { view.getByTestId('native-docflow-list').props.onRefresh(); });
+  (docflowApi.listDocflowTasks as jest.Mock).mockResolvedValueOnce({
+    items: [{ ...task, title: 'Проверить поставку' }], returned: 1, truncated: false, as_of: '',
+  });
+  await fireEvent.press(view.getByTestId('native-docflow-search-toggle'));
+  await fireEvent.changeText(view.getByTestId('native-docflow-search'), 'поставку');
+  await fireEvent.press(view.getByTestId('native-docflow-search-submit'));
+  await view.findByText('Проверить поставку');
+  await act(async () => { resolve({ configured: true, login: 'ivanov', status: 'valid' }); });
+  expect((docflowApi.listDocflowTasks as jest.Mock).mock.calls.map(([params]) => params.q)).toEqual(['', 'поставку']);
+  expect(view.getByText('Проверить поставку')).toBeTruthy();
+});
+
+it('loads the inbox once after the configured 1C account changes on refresh', async () => {
+  const view = await render(<NativeDocflowInboxScreen />);
+  await view.findByText('Согласовать договор');
+  (docflowApi.getDocflowProfile as jest.Mock).mockResolvedValueOnce({ configured: true, login: 'new', status: 'valid' });
+  await act(async () => { await view.getByTestId('native-docflow-list').props.onRefresh(); });
+  expect(docflowApi.listDocflowTasks).toHaveBeenCalledTimes(2);
+});
+
+it('does not request new tasks when a pending profile refresh completes offline', async () => {
+  const view = await render(<NativeDocflowInboxScreen />);
+  await view.findByText('Согласовать договор');
+  let resolve!: (profile: unknown) => void;
+  (docflowApi.getDocflowProfile as jest.Mock).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await act(async () => { view.getByTestId('native-docflow-list').props.onRefresh(); });
+  mockOfflineMode = true;
+  await view.rerender(<NativeDocflowInboxScreen />);
+  await act(async () => { resolve({ configured: true, login: 'ivanov', status: 'valid' }); });
+  expect(docflowApi.listDocflowTasks).toHaveBeenCalledTimes(1);
 });
 
 it('restores a previously opened 1C DO inbox without calling the server offline', async () => {

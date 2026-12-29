@@ -135,6 +135,29 @@ beforeEach(() => {
   });
 });
 
+it('does not rerender visible messages while typing before the search debounce', async () => {
+  jest.useFakeTimers();
+  try {
+    const view = await render(<NativeMailInboxScreen />);
+    await view.findByText('Mail 09');
+    const input = view.getByTestId('native-mail-search');
+    const mounted = new Set(mockMailMessageRowRender.mock.calls.map(([id]) => id));
+    const renders: number[] = [];
+    for (const prefix of ['З', 'Зу', 'Зуб', 'Зубк', 'Зубко', 'Зубков']) {
+      mockMailMessageRowRender.mockClear();
+      await fireEvent.changeText(input, prefix);
+      renders.push(mockMailMessageRowRender.mock.calls.filter(([id]) => mounted.has(id)).length);
+    }
+    expect(mounted.size).toBeGreaterThan(0);
+    expect(input.props.value).toBe('Зубков');
+    expect(mockedMailApi.getMailMessages).toHaveBeenCalledTimes(1);
+    expect(renders).toEqual([0, 0, 0, 0, 0, 0]);
+    await view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('does not show the old mailbox rows for an uncached offline search', async () => {
   const view = await render(<NativeMailInboxScreen />);
   await view.findByText('Mail 09');

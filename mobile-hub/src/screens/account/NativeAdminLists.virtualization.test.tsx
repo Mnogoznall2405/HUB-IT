@@ -4,6 +4,7 @@ import { NativeAdminUsersScreen } from './NativeAdminUsersScreen';
 import { NativeAdminSessionsScreen } from './NativeAdminSessionsScreen';
 import { NativePcRemainingSheet } from '../statistics/NativePcRemainingSheet';
 import * as users from '../../api/authUserAdminApi';
+import * as accountFormat from '../../account/accountFormat';
 import * as sessions from '../../api/authSessionsApi';
 import * as statistics from '../../api/statisticsApi';
 
@@ -16,6 +17,31 @@ jest.mock('../../api/statisticsApi');
 jest.mock('../../api/databaseApi', () => ({ listAvailableDatabases: jest.fn(async () => []) }));
 beforeEach(() => { AppState.currentState = 'active'; mockOffline = false; jest.clearAllMocks(); });
 afterEach(() => jest.restoreAllMocks());
+
+it('keeps visible user rows unchanged while typing and replaces them with the server matches', async () => {
+  const rows = Array.from({ length: 50 }, (_, i) => ({
+    id: i + 1, username: 'audit' + i, full_name: 'Audit User ' + i, role: 'viewer', is_active: true, permissions: [],
+  }));
+  jest.mocked(users.searchUsers).mockImplementation(async ({ q } = {}) => ({
+    items: q ? [rows[49]] : rows, total: q ? 1 : rows.length, offset: 0, limit: 50, has_more: false,
+  }));
+  const summarize = jest.spyOn(accountFormat, 'summarizePermissions');
+  const view = await render(<NativeAdminUsersScreen />);
+  await waitFor(() => expect(view.getAllByText(/^Audit User /)).toHaveLength(12));
+  summarize.mockClear();
+  jest.useFakeTimers();
+  try {
+    for (const query of ['a', 'au', 'aud', 'audi', 'audit', 'audit4', 'audit49']) {
+      await fireEvent.changeText(view.getByLabelText('Поиск пользователей'), query);
+    }
+    expect(users.searchUsers).toHaveBeenCalledTimes(1);
+    expect(summarize).not.toHaveBeenCalled();
+    await act(async () => { jest.advanceTimersByTime(300); });
+    expect(users.searchUsers).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'audit49' }));
+    expect(view.getByText('Audit User 49')).toBeTruthy();
+    expect(view.queryByText('Audit User 0')).toBeNull();
+  } finally { jest.useRealTimers(); }
+});
 
 describe.each([100, 500])('bounded mounted rows with %i records', count => {
   it('keeps user pagination while rendering only a window', async () => {

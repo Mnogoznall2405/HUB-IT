@@ -7,6 +7,7 @@ export function useUnsavedFormGuard(dirty: boolean, busy = false, options?: {
   title?: string;
   message?: string;
   confirmLabel?: string;
+  rearmAfterMs?: number;
   beforeLeave?: () => Promise<void>;
   onLeaveError?: (error: unknown) => void;
 }) {
@@ -60,7 +61,14 @@ export function useUnsavedFormGuard(dirty: boolean, busy = false, options?: {
 
   // Run only after usePreventRemove has committed its disabled state.
   useEffect(() => {
-    if (exit) exit.run();
+    if (!exit) return;
+    const delay = current.current.options?.rearmAfterMs;
+    exit.run();
+    if (!delay) return;
+    // A confirmed navigation can be dropped during a native transition.
+    // Re-enable protection for a subsequent attempt without replaying it.
+    const timer = setTimeout(() => setExit(currentExit => currentExit === exit ? null : currentExit), delay);
+    return () => clearTimeout(timer);
   }, [exit]);
 
   return { requestLeave, leaveSaved };

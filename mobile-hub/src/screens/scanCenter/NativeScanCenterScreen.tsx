@@ -98,7 +98,10 @@ export function NativeScanCenterScreen() {
   const requestRef = useRef(0);
   const focusedRef = useRef(false);
   const mountedRef = useRef(true);
-  const appActiveRef = useRef(AppState.currentState === 'active');
+  // Preserve a background/active cycle even if React batches both notifications.
+  const [visibility, setVisibility] = useState(() => ({
+    active: AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+  }));
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const lengthsRef = useRef({ incidents: 0, review: 0, agents: 0, hosts: 0 });
@@ -375,17 +378,18 @@ export function NativeScanCenterScreen() {
 
   useFocusEffect(useCallback(() => {
     focusedRef.current = true;
-    if (canRead && !offlineMode) {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    if (!canRead || offlineMode) {
+      setLoading(false);
+    } else if (visibility.active) {
       if (section === 'overview') void loadOverview();
       else void loadRows({ reset: true });
-    } else {
-      setLoading(false);
+      timer = setInterval(() => {
+        if (busyRef.current) return;
+        if (section === 'overview') void loadOverview({ silent: true });
+        else void loadRows({ silent: true });
+      }, AUTO_REFRESH_MS);
     }
-    const timer = setInterval(() => {
-      if (!focusedRef.current || !appActiveRef.current || busyRef.current || offlineMode) return;
-      if (section === 'overview') void loadOverview({ silent: true });
-      else void loadRows({ silent: true });
-    }, AUTO_REFRESH_MS);
     return () => {
       focusedRef.current = false;
       clearInterval(timer);
@@ -396,7 +400,7 @@ export function NativeScanCenterScreen() {
         if (mountedRef.current && !focusedRef.current) clearScanData();
       });
     };
-  }, [canRead, clearScanData, loadOverview, loadRows, offlineMode, section]));
+  }, [visibility, canRead, clearScanData, loadOverview, loadRows, offlineMode, section]));
 
   useEffect(() => {
     if (!offlineMode) return;
@@ -425,25 +429,26 @@ export function NativeScanCenterScreen() {
   }, [incidents]);
 
   useEffect(() => {
-    appActiveRef.current = AppState.currentState === 'active';
     const subscription = AppState.addEventListener('change', (nextState) => {
-      const wasActive = appActiveRef.current;
-      appActiveRef.current = nextState === 'active';
-      if (!appActiveRef.current) {
+      const active = nextState === 'active';
+      setVisibility(current => current.active === active ? current : { active });
+      if (nextState !== 'active') {
         requestRef.current += 1;
         abortRef.current?.abort();
         busyRef.current = false;
         if (mountedRef.current) clearScanData();
-        return;
       }
-      if (wasActive || !focusedRef.current || busyRef.current || offlineMode) return;
-      if (section === 'overview') void loadOverview({ silent: true });
-      else void loadRows({ silent: true });
     });
     return () => subscription.remove();
-  }, [clearScanData, loadOverview, loadRows, offlineMode, section]);
+  }, [clearScanData]);
 
   const switchSection = useCallback((next: ScanCenterSection) => {
+    // Without a section or committed query change the focus effect will not
+    // start a replacement request. Leave the in-flight page alone.
+    if (next === section && !query) {
+      setQueryDraft('');
+      return;
+    }
     requestRef.current += 1;
     abortRef.current?.abort();
     busyRef.current = false;
@@ -451,7 +456,7 @@ export function NativeScanCenterScreen() {
     setQueryDraft('');
     setQuery('');
     setError('');
-  }, []);
+  }, [query, section]);
 
   const rows = useMemo<ScanRow[]>(() => {
     if (section === 'incidents') return incidents.map((item) => ({ kind: 'incident', item }));
@@ -729,8 +734,8 @@ export function NativeScanCenterScreen() {
                   tokens={tokens}
                   selectionMode={selectionMode}
                   selected={selectedIncidentIds.has(row.item.id)}
-                  onToggleSelect={actionsEnabled ? () => toggleIncidentSelection(row.item.id) : undefined}
-                  onAck={actionsEnabled ? () => ackIncident(row.item) : undefined}
+                  onToggleSelect={actionsEnabled ? toggleIncidentSelection : undefined}
+                  onAck={actionsEnabled ? ackIncident : undefined}
                   ackBusy={ackBusyIds.has(row.item.id)}
                 />
               );

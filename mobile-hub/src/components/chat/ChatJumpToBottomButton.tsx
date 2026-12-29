@@ -4,50 +4,58 @@ import { Animated, Pressable, StyleSheet, Text } from 'react-native';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 
-/** Floating "jump to latest" button: scale+fade appear/disappear and a
- * badge that pops when the unread-below counter changes (T7). */
-export function ChatJumpToBottomButton({
+/** Shared floating controls for the latest messages and the reply trail. */
+export function ChatJumpButton({
   visible,
   count,
   onPress,
+  returning = false,
 }: {
   visible: boolean;
   count: number;
   onPress: () => void;
+  returning?: boolean;
 }) {
   const { styles, chatTokens } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
-  const appear = useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const appear = useRef(new Animated.Value(reduceMotion && visible ? 1 : 0)).current;
   const countPop = useRef(new Animated.Value(1)).current;
   const lastCountRef = useRef(count);
 
   useEffect(() => {
-    if (reduceMotion) {
+    if (!visible || reduceMotion) {
       appear.setValue(visible ? 1 : 0);
       return;
     }
-    Animated.spring(appear, {
-      toValue: visible ? 1 : 0,
+    const animation = Animated.spring(appear, {
+      toValue: 1,
       useNativeDriver: true,
       speed: 26,
       bounciness: 6,
-    }).start();
+      isInteraction: false,
+    });
+    animation.start();
+    return () => animation.stop();
   }, [appear, reduceMotion, visible]);
 
   useEffect(() => {
-    if (!count || count === lastCountRef.current || reduceMotion) {
+    if (!visible || !count || count === lastCountRef.current || reduceMotion) {
+      countPop.setValue(1);
       lastCountRef.current = count;
       return;
     }
     lastCountRef.current = count;
     countPop.setValue(0.5);
-    Animated.spring(countPop, {
+    const animation = Animated.spring(countPop, {
       toValue: 1,
       useNativeDriver: true,
       speed: 24,
       bounciness: 8,
-    }).start();
-  }, [count, countPop, reduceMotion]);
+      isInteraction: false,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [count, countPop, reduceMotion, visible]);
 
   if (!visible) return null;
   return (
@@ -61,12 +69,13 @@ export function ChatJumpToBottomButton({
         onPress={onPress}
         style={({ pressed }) => [styles.button, pressed && styles.pressed]}
         accessibilityRole="button"
-        accessibilityLabel={count > 0
+        accessibilityLabel={returning ? 'Вернуться к исходному сообщению' : count > 0
           ? `Перейти вниз. Новых сообщений: ${count}`
           : 'Перейти к последним сообщениям'}
+        accessibilityValue={returning ? { text: `Шагов назад: ${count}` } : undefined}
       >
-        <MaterialCommunityIcons name="arrow-down" size={24} color={chatTokens.accentText} />
-        {count > 0 ? (
+        <MaterialCommunityIcons name={returning ? 'arrow-u-left-top' : 'arrow-down'} size={24} color={chatTokens.accentText} />
+        {count > (returning ? 1 : 0) ? (
           <Animated.View style={[styles.badge, { transform: [{ scale: countPop }] }]}>
             <Text style={styles.badgeText}>{count > 99 ? '99+' : count}</Text>
           </Animated.View>

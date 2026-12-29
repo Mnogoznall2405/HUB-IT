@@ -84,7 +84,7 @@ export function useThreadSend({
     setComposerBusy,
     pendingComposerSendRef,
     attachmentDraftSendRef,
-    draftBeforeEditRef,
+    finishEdit,
     attachmentDraftFiles,
     setAttachmentDraftFiles,
     setAttachmentDraftError,
@@ -270,9 +270,7 @@ export function useThreadSend({
         const saved = await chatApi.editMessage(conversationId, composerMode.message.id, body);
         if (!isCurrentSendScope()) return;
         setMessages((current) => mergeMessages(current, saved, user?.id));
-        setText(draftBeforeEditRef.current);
-        draftBeforeEditRef.current = '';
-        setComposerMode(null);
+        finishEdit();
       } catch (cause) {
         if (isCurrentSendScope()) {
           showNativeToast('Не удалось сохранить изменения', formatApiError(cause, 'Повторите попытку'));
@@ -338,7 +336,7 @@ export function useThreadSend({
     });
     try { await sending; }
     finally { if (pendingComposerSendRef.current === submission) pendingComposerSendRef.current = null; }
-  }, [isCurrentSendScope, composerMode, conversationId, holdDraftForSend, mountedRef, offlineMode, sendBody,
+  }, [isCurrentSendScope, composerMode, conversationId, finishEdit, holdDraftForSend, mountedRef, offlineMode, sendBody,
     setComposerMode, setText, text, user?.id]);
 
   const setAttachmentTransfersForIds = useCallback((

@@ -32,6 +32,24 @@ it('keeps the form on cancel, avoids duplicate prompts and replays the original 
   await view.unmount();
 });
 
+it('guards the next native Back again if Android ignored the confirmed departure', async () => {
+  jest.useFakeTimers();
+  try {
+    const alert = jest.spyOn(Alert, 'alert');
+    const view = await renderHook(() => useUnsavedFormGuard(true, false, { rearmAfterMs: 600 }));
+    const back = { data: { action: { type: 'GO_BACK' } } };
+    await act(async () => mockCallback(back));
+    await act(async () => alert.mock.calls[0][2]?.[1].onPress?.());
+    expect(mockPrevented).toBe(false);
+    await act(async () => { jest.advanceTimersByTime(700); });
+    expect(mockPrevented).toBe(true);
+    await act(async () => mockCallback(back));
+    expect(alert).toHaveBeenCalledTimes(2);
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally { jest.useRealTimers(); }
+});
+
 it('blocks departure during saving and removes the guard before successful navigation', async () => {
   const alert = jest.spyOn(Alert, 'alert');
   const navigate = jest.fn(() => expect(mockPrevented).toBe(false));

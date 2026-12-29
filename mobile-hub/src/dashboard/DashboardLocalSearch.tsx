@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -42,6 +42,7 @@ export function DashboardLocalSearch({ tokens, compact = false }: { tokens: Flue
     [userId, people, equipment, tasks, allTasks, chat],
   );
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   if (!Number.isInteger(userId) || userId <= 0 || !sources.length) return null;
   return (
     <>
@@ -65,7 +66,7 @@ export function DashboardLocalSearch({ tokens, compact = false }: { tokens: Flue
           sources={sources}
           scope={scope}
           generation={generation}
-          onClose={() => setOpen(false)}
+          onClose={close}
         />
       ) : null}
     </>
@@ -94,12 +95,12 @@ function LocalSearchPanel({
   useEffect(() => {
     scroll.current?.scrollTo?.({ y: 0, animated: false });
   }, [activeTerm]);
-  function navigate(open: () => void) {
+  const navigate = useCallback((open: () => void) => {
     if (navigating.current || generation !== getSessionGeneration()) return;
     navigating.current = true;
     onClose();
     open();
-  }
+  }, [generation, onClose]);
   return (
     <AccountSubpage visible title="Поиск" scroll={false} tokens={tokens} onClose={onClose}>
       <View style={styles.panelBody}>
@@ -299,6 +300,9 @@ function SearchResults({
   const [failed, setFailed] = useState(false);
   const [visibleCount, setVisibleCount] = useState(3);
   const [expandedId, setExpandedId] = useState('');
+  const toggle = useCallback((id: string) => {
+    setExpandedId(current => current === id ? '' : id);
+  }, []);
   useEffect(() => {
     let active = true;
     const current = () => active && generation === getSessionGeneration();
@@ -351,7 +355,7 @@ function SearchResults({
             expanded={expandedId === hit.id}
             generation={generation}
             onNavigate={onNavigate}
-            onToggle={() => setExpandedId((current) => (current === hit.id ? '' : hit.id))}
+            onToggle={toggle}
           />
         );
       }) : null}
@@ -396,7 +400,7 @@ function GroupShell({
   );
 }
 
-function SearchHitRow({
+const SearchHitRow = memo(function SearchHitRow({
   tokens,
   hit,
   expanded,
@@ -409,7 +413,7 @@ function SearchHitRow({
   expanded: boolean;
   generation: number;
   onNavigate: OnNavigate;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
 }) {
   const mounted = useRef(true);
   useEffect(() => {
@@ -427,7 +431,7 @@ function SearchHitRow({
         onPress={() => {
           if (!mounted.current || generation !== getSessionGeneration()) return;
           if (expandable) {
-            onToggle();
+            onToggle(hit.id);
             return;
           }
           if (hit.open) onNavigate(hit.open);
@@ -449,7 +453,7 @@ function SearchHitRow({
       ) : null}
     </View>
   );
-}
+});
 
 function RetryButton({
   tokens,

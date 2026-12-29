@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import { isValidMailRecipient } from '../../mail/nativeMailModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
@@ -13,7 +14,7 @@ export function NativeMailRecipientInput({ disabled = false, label, value, token
   rightAction?: React.ReactNode; wideAction?: boolean; onFocus: () => void; onChangeText: (value: string) => void;
 }) {
   const input = useRef<TextInput>(null);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const [focused, setFocused] = useState(false);
   // The raw string is the single source of truth: chips are a display-only
   // rendering of the parsed segments, and text that does not parse into a

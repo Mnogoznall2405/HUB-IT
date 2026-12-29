@@ -1,10 +1,10 @@
-import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
 import { MailReadingOrderContext, messageWindow } from '../../mail/mailReadingOrder';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import { useSharedValue } from 'react-native-reanimated';
 import { MailFolderContent, NativeMailFolderPager } from '../../components/mail/NativeMailFolderPager';
 import { FolderTransition } from '../../components/ui/FolderTransition';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
+import { rowOrigin } from '../../components/chat/RowReveal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Crypto from 'expo-crypto';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -14,14 +14,15 @@ import {
   Alert,
   FlatList,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { initialWindowMetrics, SafeAreaInsetsContext, SafeAreaView } from 'react-native-safe-area-context';
 import {
   bulkMailMessageAction,
@@ -115,13 +116,13 @@ function buildMailItRequestFieldDefaults(template: MailItTemplate | null | undef
   return defaults;
 }
 
-function useDebouncedValue(value: string): string {
+function useDebouncedValue(value: string) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(value), SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [value]);
-  return debounced;
+  return [debounced, setDebounced] as const;
 }
 
 function FilterChip({ label, selected, count, tokens, onPress, testID, countTestID }: {
@@ -185,7 +186,7 @@ export function NativeMailInboxScreen() {
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const accent = tokens.accentText;
   const bottomInset = useNativeBottomNavInset();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const narrowSelection = width / fontScale < 360;
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const sheetTopInset = Math.max(safeInsets?.top || 0, 0);
@@ -233,10 +234,9 @@ export function NativeMailInboxScreen() {
   const [swipeBusyId, setSwipeBusyId] = useState('');
   const swipeBusyRef = useRef(false);
   const [undo, setUndo] = useState<NativeMailUndo | null>(null);
-  const [searchFocused, setSearchFocused] = useState(false);
-  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [swipeSettings, setSwipeSettings] = useState<NativeMailSwipeSettings>({ ...DEFAULT_NATIVE_MAIL_SWIPE_SETTINGS });
-  const debouncedQuery = useDebouncedValue(query);
+  const [debouncedQuery, setDebouncedQuery] = useDebouncedValue(query);
 
   const {
     items,
@@ -250,6 +250,8 @@ export function NativeMailInboxScreen() {
     loadingMore,
     error,
     setError,
+    searchNotice,
+    metadataNotice,
     summary,
     folderTree,
     mailboxes,
@@ -313,17 +315,23 @@ export function NativeMailInboxScreen() {
   const currentFolder = folderOptions[folderIndex];
   const folderPosition = useSharedValue(folderIndex);
   const canPage = !selectionMode && !bulkBusy && !swipeBusyId && advancedFilters.folderScope === 'current'
-    && !folderMenuOpen && !accountMenuOpen && !viewMenuOpen && !advancedOpen && !itRequestOpen;
+    && !historyOpen && !folderMenuOpen && !accountMenuOpen && !viewMenuOpen && !advancedOpen && !itRequestOpen;
   const openFolderMenu = () => { setFolderSearch(''); setFolderMenuOpen(true); };
   const changeFolder = (target: string) => {
     if (swipeBusyRef.current || bulkBusy || selectionMode) return;
     setSelected(new Set());
     setFolder(target);
   };
+  // iOS keeps the modal contents mounted during the dismissal animation.
+  const keepClosedMenuRows = Platform.OS !== 'android';
   const visibleFolders = useMemo(() => {
     const term = folderSearch.trim().toLowerCase();
     return term ? folderOptions.filter(entry => entry.pathLabel.toLowerCase().includes(term)) : folderOptions;
   }, [folderOptions, folderSearch]);
+  const bulkMoveTargets = useMemo(
+    () => bulkMoveOpen || keepClosedMenuRows ? folderOptions.filter(target => target.id !== folder) : [],
+    [bulkMoveOpen, folder, folderOptions, keepClosedMenuRows],
+  );
   const currentFolderWellKnown = currentFolder?.wellKnown || folder;
   const mailboxEmails = useMemo(
     () => mailboxes.map((mailbox) => String(mailbox.mailbox_email || '').trim().toLowerCase()).filter(Boolean),
@@ -371,18 +379,23 @@ export function NativeMailInboxScreen() {
     return () => { cancelled = true; };
   }, [user?.id]);
 
-  useEffect(() => {
-    if (!user?.id) return;
-    let cancelled = false;
-    void readNativeMailSearchHistory(user.id, mailboxId).then((entries) => { if (!cancelled) setSearchHistory(entries); });
-    return () => { cancelled = true; };
-  }, [mailboxId, user?.id]);
+  const historyMailbox = mailboxId || String(activeMailbox?.id || '');
+  const rememberSearch = useCallback((value: string) => {
+    if (!user?.id || !historyMailbox || value.trim().length < 2) return;
+    void pushNativeMailSearchQuery(user.id, historyMailbox, value).catch(() => undefined);
+  }, [historyMailbox, user?.id]);
 
-  useEffect(() => {
-    const value = debouncedQuery.trim();
-    if (!user?.id || !mailboxId || value.length < 2) return;
-    void pushNativeMailSearchQuery(user.id, mailboxId, value).then((entries) => setSearchHistory(entries));
-  }, [debouncedQuery, mailboxId, user?.id]);
+  const submitSearch = (value: string) => {
+    setQuery(value);
+    setDebouncedQuery(value);
+    rememberSearch(value);
+    setHistoryOpen(false);
+  };
+  // Keep row handlers stable while typing and never save a search for stale results.
+  const resultQuery = !loading && query === debouncedQuery ? debouncedQuery : '';
+  const rememberResult = useCallback(() => {
+    if (resultQuery) rememberSearch(resultQuery);
+  }, [resultQuery, rememberSearch]);
 
   const changeSwipeSetting = useCallback((side: 'left' | 'right', value: NativeMailSwipeSetting) => {
     setSwipeSettings((current) => {
@@ -393,7 +406,8 @@ export function NativeMailInboxScreen() {
   }, [user?.id]);
 
   const readingOrder = useContext(MailReadingOrderContext);
-  const openMessage = useCallback((item: MailMessagePreview) => {
+  const openMessage = useCallback((item: MailMessagePreview, pageY?: number) => {
+    rememberResult();
     const box = String(item.mailbox_id || mailboxId);
     const ids = itemsRef.current.flatMap(entry => entry.kind === 'message' && String(entry.value.mailbox_id || mailboxId) === box
       ? [entry.value.id] : []);
@@ -407,16 +421,18 @@ export function NativeMailInboxScreen() {
         mailboxId: box,
         folder,
         sequence: JSON.stringify(messageWindow(ids, item.id)),
+        ...rowOrigin(pageY),
       },
     } as never);
-  }, [folder, itemsRef, mailboxId, readingOrder, user?.id]);
+  }, [folder, itemsRef, mailboxId, readingOrder, rememberResult, user?.id]);
 
-  const openConversation = useCallback((item: MailConversationPreview) => {
+  const openConversation = useCallback((item: MailConversationPreview, pageY?: number) => {
+    rememberResult();
     router.push({
       pathname: '/(shell)/mail/conversation/[conversationId]',
-      params: { conversationId: item.conversation_id, mailboxId, folder, folderScope: advancedFilters.folderScope },
+      params: { conversationId: item.conversation_id, mailboxId, folder, folderScope: advancedFilters.folderScope, ...rowOrigin(pageY) },
     } as never);
-  }, [advancedFilters.folderScope, folder, mailboxId]);
+  }, [advancedFilters.folderScope, folder, mailboxId, rememberResult]);
 
   const toggleConversationFlag = useCallback(async (item: MailConversationPreview) => {
     if (offlineMode || selectionMode || swipeBusyRef.current || swipeBusyId) return;
@@ -833,6 +849,7 @@ export function NativeMailInboxScreen() {
 
   const empty = !loading && items.length === 0;
   const canLoadMore = hasMore && !offlineMode && !loading && !refreshing && !loadingMore;
+  const notice = [items.length || canLoadMore ? searchNotice : '', metadataNotice].filter(Boolean).join(' ');
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg }]} edges={['top', 'left', 'right']}>
@@ -859,60 +876,25 @@ export function NativeMailInboxScreen() {
                 testID="native-mail-search"
                 value={query}
                 onChangeText={setQuery}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => setSearchFocused(false)}
+                onSubmitEditing={() => submitSearch(query)}
                 placeholder={width / fontScale < 260 ? 'Поиск' : 'Поиск в почте'}
                 placeholderTextColor={tokens.textTertiary}
                 accessibilityLabel="Поиск по отправителю, теме и тексту письма. Поддерживаются операторы от:, кому:, тема: и фраза «с файлами»."
                 returnKeyType="search"
                 style={[styles.searchInput, { color: tokens.textPrimary }]}
               />
-              {query ? <Pressable accessibilityRole="button" accessibilityLabel="Очистить поиск" onPress={() => setQuery('')} style={styles.clearButton}><MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} /></Pressable> : null}
+              {query ? <Pressable accessibilityRole="button" accessibilityLabel="Очистить поиск" onPress={() => submitSearch('')} style={styles.clearButton}><MaterialCommunityIcons name="close" size={18} color={tokens.iconMuted} /></Pressable> : null}
             </View>
             <Pressable testID="native-mail-account-menu" accessibilityRole="button" accessibilityLabel={`Почтовый аккаунт: ${activeMailboxLabel}`} onPress={openAccountMenu} style={[styles.accountAvatar, { backgroundColor: tokens.primary }]}>
               <Text numberOfLines={1} maxFontSizeMultiplier={1.15} style={styles.accountInitials}>{mailboxInitials}</Text>
             </Pressable>
           </View>
-          {searchFocused && !query.trim() && searchHistory.length ? (
-            <ScrollView
-              testID="native-mail-search-history"
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="always"
-              style={styles.historyRow}
-              contentContainerStyle={styles.historyScroll}
-            >
-              {searchHistory.map((entry) => (
-                <Pressable
-                  key={entry}
-                  testID={`native-mail-search-history-${entry}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Повторить поиск «${entry}»`}
-                  onPress={() => setQuery(entry)}
-                  style={({ pressed }) => [styles.historyChip, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, opacity: pressed ? 0.75 : 1 }]}
-                >
-                  <MaterialCommunityIcons name="history" size={16} color={tokens.iconMuted} />
-                  <Text numberOfLines={1} style={[styles.historyChipText, { color: tokens.textSecondary }]}>{entry}</Text>
-                </Pressable>
-              ))}
-              <Pressable
-                testID="native-mail-search-history-clear"
-                accessibilityRole="button"
-                accessibilityLabel="Очистить историю поиска"
-                onPress={() => {
-                  setSearchHistory([]);
-                  if (user?.id) void clearNativeMailSearchHistory(user.id, mailboxId);
-                }}
-                style={({ pressed }) => [styles.historyChip, { backgroundColor: 'transparent', borderColor: 'transparent', opacity: pressed ? 0.75 : 1 }]}
-              >
-                <Text style={[styles.historyChipText, { color: tokens.textTertiary }]}>Очистить</Text>
-              </Pressable>
-            </ScrollView>
-          ) : null}
         </View>
       )}
       <View style={styles.folderHeader}>
-        {currentFolder ? (
+        {advancedFilters.folderScope === 'all' ? (
+          <Text numberOfLines={1} style={[styles.folderTitle, { color: tokens.textPrimary }]}>Все папки</Text>
+        ) : currentFolder ? (
           <NativeMailFolderPager
             key={JSON.stringify([user?.id, mailboxId, view])}
             folders={folderOptions}
@@ -926,15 +908,11 @@ export function NativeMailInboxScreen() {
           />
         ) : <Text numberOfLines={1} style={[styles.folderTitle, { color: tokens.textPrimary }]}>{folder}</Text>}
         <View style={styles.folderHeaderActions}>
-          {!selectionMode && !undo ? (
-            <HeaderCreateButton
-              testID="native-mail-compose-fab"
-              label="Написать письмо"
-              icon="pencil-outline"
-              backgroundColor={tokens.primary}
-              color={tokens.onPrimary}
-              onPress={() => router.push({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId } } as never)}
-            />
+          {!selectionMode && historyMailbox && user?.id ? (
+            <Pressable testID="native-mail-history-toggle" accessibilityRole="button" accessibilityLabel="История поиска"
+              onPress={() => setHistoryOpen(true)} style={styles.headerButton}>
+              <MaterialCommunityIcons name="history" size={22} color={tokens.iconMuted} />
+            </Pressable>
           ) : null}
           <Pressable testID="native-mail-view-menu" accessibilityRole="button" accessibilityLabel="Настройки списка почты" onPress={() => setViewMenuOpen(true)} style={styles.headerButton}>
             <MaterialCommunityIcons name="tune-variant" size={21} color={tokens.iconMuted} />
@@ -968,12 +946,15 @@ export function NativeMailInboxScreen() {
         <FilterChip testID="native-mail-important-filter" label="Важные" selected={advancedFilters.importance === 'high'} tokens={tokens} onPress={() => setAdvancedFilters((current) => ({ ...current, importance: current.importance === 'high' ? '' : 'high' }))} />
         <FilterChip testID="native-mail-advanced-filter" label={advancedFilterCount ? `Ещё (${advancedFilterCount})` : 'Ещё'} selected={advancedFilterCount > 0} tokens={tokens} onPress={() => { setAdvancedDraft(advancedFilters); setAdvancedOpen(true); }} />
       </ScrollView>
-      {error && items.length > 0 ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
-      {offlineMode && items.length > 0 ? (
-        <Text testID="native-mail-offline-banner" accessibilityRole="alert" style={[styles.banner, { color: tokens.warning }]}>Нет подключения. Показана сохранённая копия списка — действия с письмами недоступны.</Text>
+      {items.length > 0 && error ? (
+        <MailNotice tokens={tokens} kind="error" message={error} />
+      ) : items.length > 0 && offlineMode ? (
+        <MailNotice tokens={tokens} kind="offline" message="Нет подключения. Показана сохранённая копия списка — действия с письмами недоступны." />
+      ) : notice ? (
+        <MailNotice tokens={tokens} kind="info" message={notice} />
       ) : null}
       <MailFolderContent
-        index={folderIndex}
+        index={advancedFilters.folderScope === 'all' ? -1 : folderIndex}
         count={folderOptions.length}
         position={folderPosition}
         placeholder={<MailListSkeleton tokens={tokens} preview />}
@@ -997,7 +978,7 @@ export function NativeMailInboxScreen() {
           initialNumToRender={10}
           maxToRenderPerBatch={12}
           windowSize={7}
-          contentContainerStyle={[empty && styles.emptyList, { paddingBottom: bottomInset + (undo ? 92 : 8) }]}
+          contentContainerStyle={[empty && styles.emptyList, { paddingBottom: bottomInset + (undo ? 92 : selectionMode ? 8 : 84) }]}
           ListFooterComponent={loadingMore ? <View testID="native-mail-loading-footer" style={styles.footer}><ActivityIndicator color={tokens.accentText} /><Text style={[styles.footerText, { color: tokens.textSecondary }]}>Загружаем письма…</Text></View> : null}
           ListEmptyComponent={loadingMore ? null : error ? (
             <View testID="native-mail-error-state" style={styles.centerState}>
@@ -1012,6 +993,13 @@ export function NativeMailInboxScreen() {
                 <Text style={styles.retryText}>Загрузить ещё</Text>
               </Pressable>
             </View>
+          ) : searchNotice ? (
+            <View testID="native-mail-partial-search" style={styles.centerState}>
+              <MaterialCommunityIcons name="email-search-outline" size={38} color={tokens.accentText} />
+              <Text style={[styles.stateTitle, { color: tokens.textPrimary }]}>Поиск не завершён</Text>
+              <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>{searchNotice}</Text>
+              <Pressable testID="native-mail-retry" accessibilityRole="button" onPress={() => { void load({ reset: true }); }} style={[styles.retryButton, { backgroundColor: tokens.primary }]}><Text style={styles.retryText}>Повторить</Text></Pressable>
+            </View>
           ) : (
             <View testID={filtersActive ? 'native-mail-search-empty' : 'native-mail-folder-empty'} style={styles.centerState}>
               <MaterialCommunityIcons name={filtersActive ? 'email-search-outline' : 'inbox-arrow-down-outline'} size={38} color={tokens.iconMuted} />
@@ -1023,7 +1011,7 @@ export function NativeMailInboxScreen() {
                   accessibilityRole="button"
                   accessibilityLabel="Очистить поиск и фильтры"
                   onPress={() => {
-                    setQuery('');
+                    submitSearch('');
                     setUnreadOnly(false);
                     setHasAttachments(false);
                     const reset: NativeMailAdvancedFilters = { dateFrom: '', dateTo: '', from: '', to: '', subject: '', body: '', importance: '', folderScope: 'current' };
@@ -1093,6 +1081,24 @@ export function NativeMailInboxScreen() {
       )}
       </FolderTransition>
       </MailFolderContent>
+      {!selectionMode && !undo ? (
+        <Pressable testID="native-mail-compose-fab" accessibilityRole="button" accessibilityLabel="Написать письмо"
+          style={({ pressed }) => [styles.composeFab, { bottom: bottomInset + 14, backgroundColor: tokens.primary, opacity: pressed ? 0.8 : 1 }]}
+          onPress={() => router.push({ pathname: '/(shell)/mail/compose', params: { mode: 'new', mailboxId } } as never)}>
+          <MaterialCommunityIcons name="pencil-outline" size={26} color={tokens.onPrimary} />
+        </Pressable>
+      ) : null}
+      {historyOpen && user?.id && historyMailbox ? (
+        <Modal visible transparent animationType={reduceMotion ? 'none' : 'fade'} onRequestClose={() => setHistoryOpen(false)}>
+          <View style={styles.modalBackdrop}>
+            <Pressable style={styles.backdropDismissLayer} accessibilityRole="button" accessibilityLabel="Закрыть историю поиска" onPress={() => setHistoryOpen(false)} />
+            <View testID="native-mail-search-history" style={[styles.accountSheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft, paddingBottom: 24 + sheetBottomInset }]}>
+              <SheetHeader title="История поиска" tokens={tokens} onClose={() => setHistoryOpen(false)} />
+              <SearchHistory key={JSON.stringify([user.id, historyMailbox])} userId={user.id} mailboxId={historyMailbox} tokens={tokens} onSelect={submitSearch} />
+            </View>
+          </View>
+        </Modal>
+      ) : null}
       {undo ? (
         <View accessibilityLiveRegion="polite" accessibilityRole="summary" style={[styles.undoBar, { bottom: bottomInset + 14, backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
           <Text style={[styles.undoText, { color: tokens.textPrimary }]}>{undo.label}</Text>
@@ -1114,10 +1120,14 @@ export function NativeMailInboxScreen() {
             <TextInput value={folderSearch} onChangeText={setFolderSearch} autoCorrect={false} placeholder="Поиск папок"
               accessibilityLabel="Поиск папок" placeholderTextColor={tokens.textTertiary}
               style={[styles.folderSearch, { color: tokens.textPrimary, backgroundColor: tokens.panelInset }]} />
-            <ScrollView keyboardShouldPersistTaps="handled" style={styles.sheetList} contentContainerStyle={styles.sheetListContent}>
-              {!visibleFolders.length ? <Text style={{ color: tokens.textSecondary }}>Папки не найдены</Text> : null}
-              {visibleFolders.map((entry) => (
-                <Pressable key={entry.id} testID={`native-mail-folder-${entry.id}`} accessibilityRole="button" accessibilityState={{ selected: folder === entry.id }} onPress={() => { setFolder(entry.id); setSelected(new Set()); setFolderMenuOpen(false); }} style={[styles.folderMenuRow, { backgroundColor: folder === entry.id ? tokens.selected : 'transparent' }]}>
+            <FlatList
+              keyboardShouldPersistTaps="handled" style={styles.sheetList} contentContainerStyle={styles.sheetListContent}
+              data={folderMenuOpen || keepClosedMenuRows ? visibleFolders : []}
+              keyExtractor={entry => entry.id}
+              initialNumToRender={16} maxToRenderPerBatch={12} windowSize={7}
+              ListEmptyComponent={<Text style={{ color: tokens.textSecondary }}>Папки не найдены</Text>}
+              renderItem={({ item: entry }) => (
+                <Pressable testID={`native-mail-folder-${entry.id}`} accessibilityRole="button" accessibilityState={{ selected: folder === entry.id }} onPress={() => { setFolder(entry.id); setSelected(new Set()); setFolderMenuOpen(false); }} style={[styles.folderMenuRow, { backgroundColor: folder === entry.id ? tokens.selected : 'transparent' }]}>
                   <MaterialCommunityIcons name={folderIcon(entry.id)} size={21} color={folder === entry.id ? tokens.accentText : tokens.iconMuted} />
                   <View style={{ flex: 1, paddingVertical: 6 }}>
                     <Text style={[styles.folderMenuLabel, { color: folder === entry.id ? tokens.accentText : tokens.textPrimary }]}>{entry.label}</Text>
@@ -1125,8 +1135,8 @@ export function NativeMailInboxScreen() {
                   </View>
                   {entry.unread ? <Text style={[styles.folderMenuCount, { color: folder === entry.id ? tokens.accentText : tokens.textSecondary }]}>{entry.unread > 99 ? '99+' : entry.unread}</Text> : null}
                 </Pressable>
-              ))}
-            </ScrollView>
+              )}
+            />
             <Pressable testID="native-mail-manage-folders" accessibilityRole="button" onPress={() => { setFolderMenuOpen(false); router.push({ pathname: '/(shell)/mail/folders', params: { mailboxId } } as never); }} style={styles.sheetFooterAction}>
               <MaterialCommunityIcons name="folder-cog-outline" size={21} color={tokens.accentText} /><Text style={[styles.sheetFooterText, { color: tokens.accentText }]}>Управление папками</Text>
             </Pressable>
@@ -1142,7 +1152,7 @@ export function NativeMailInboxScreen() {
               {mailboxes.map((mailbox) => {
                 const active = mailboxId === String(mailbox.id);
                 const label = String(mailbox.label || mailbox.mailbox_email || 'Почтовый ящик');
-                return <Pressable key={mailbox.id} testID={`native-mail-account-${mailbox.id}`} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { setMailboxId(String(mailbox.id)); setFolder('inbox'); setSelected(new Set()); setAccountMenuOpen(false); }} style={[styles.accountRow, { backgroundColor: active ? tokens.selected : 'transparent' }]}><View style={[styles.accountRowAvatar, { backgroundColor: active ? tokens.primary : tokens.panelInset }]}><Text style={[styles.accountRowInitials, { color: active ? '#fff' : tokens.textSecondary }]}>{initials(label)}</Text></View><View style={styles.accountRowText}><Text numberOfLines={1} style={[styles.accountRowLabel, { color: tokens.textPrimary }]}>{label}</Text><Text numberOfLines={1} style={[styles.accountRowEmail, { color: tokens.textSecondary }]}>{mailbox.mailbox_email || 'Email не указан'}{mailbox.is_primary ? ' · основной' : ''}</Text></View>{Number(mailbox.unread_count || 0) ? <Text testID={`native-mail-account-unread-${mailbox.id}`} style={[styles.accountUnread, { color: tokens.accentText }]}>{Number(mailbox.unread_count) > 99 ? '99+' : mailbox.unread_count}</Text> : null}{active ? <MaterialCommunityIcons name="check-circle" size={21} color={tokens.accentText} /> : null}</Pressable>;
+                return <Pressable key={mailbox.id} testID={`native-mail-account-${mailbox.id}`} accessibilityRole="button" accessibilityState={{ selected: active }} onPress={() => { if (!active) submitSearch(''); setMailboxId(String(mailbox.id)); setFolder('inbox'); setSelected(new Set()); setAccountMenuOpen(false); }} style={[styles.accountRow, { backgroundColor: active ? tokens.selected : 'transparent' }]}><View style={[styles.accountRowAvatar, { backgroundColor: active ? tokens.primary : tokens.panelInset }]}><Text style={[styles.accountRowInitials, { color: active ? '#fff' : tokens.textSecondary }]}>{initials(label)}</Text></View><View style={styles.accountRowText}><Text numberOfLines={1} style={[styles.accountRowLabel, { color: tokens.textPrimary }]}>{label}</Text><Text numberOfLines={1} style={[styles.accountRowEmail, { color: tokens.textSecondary }]}>{mailbox.mailbox_email || 'Email не указан'}{mailbox.is_primary ? ' · основной' : ''}</Text></View>{Number(mailbox.unread_count || 0) ? <Text testID={`native-mail-account-unread-${mailbox.id}`} style={[styles.accountUnread, { color: tokens.accentText }]}>{Number(mailbox.unread_count) > 99 ? '99+' : mailbox.unread_count}</Text> : null}{active ? <MaterialCommunityIcons name="check-circle" size={21} color={tokens.accentText} /> : null}</Pressable>;
               })}
             </ScrollView>
           </View>
@@ -1242,10 +1252,12 @@ export function NativeMailInboxScreen() {
                 <MaterialCommunityIcons name="close" size={22} color={tokens.iconMuted} />
               </Pressable>
             </View>
-            <ScrollView style={styles.moveList} contentContainerStyle={styles.moveListContent}>
-              {folderOptions.filter((target) => target.id !== folder).map((target) => (
+            <FlatList
+              style={styles.moveList} contentContainerStyle={styles.moveListContent}
+              data={bulkMoveTargets} keyExtractor={target => target.id}
+              initialNumToRender={16} maxToRenderPerBatch={12} windowSize={7}
+              renderItem={({ item: target }) => (
                 <Pressable
-                  key={target.id}
                   testID={`native-mail-bulk-move-target-${target.id}`}
                   accessibilityRole="button"
                   accessibilityLabel={`Переместить выбранные письма в папку ${target.pathLabel}`}
@@ -1262,8 +1274,8 @@ export function NativeMailInboxScreen() {
                   {target.unread ? <Text style={[styles.moveTargetCount, { color: tokens.textSecondary }]}>{target.unread}</Text> : null}
                   <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
                 </Pressable>
-              ))}
-            </ScrollView>
+              )}
+            />
           </View>
         </View>
       </Modal>
@@ -1357,6 +1369,67 @@ function SelectionAction({ icon, label, disabled = false, danger, tokens, onPres
   );
 }
 
+function SearchHistory({ userId, mailboxId, tokens, onSelect }: {
+  userId: number;
+  mailboxId: string;
+  tokens: FluentTokens;
+  onSelect: (value: string) => void;
+}) {
+  const [entries, setEntries] = useState<string[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    void readNativeMailSearchHistory(userId, mailboxId).then((values) => {
+      // Older versions saved intermediate input. Hide shorter prefixes without deleting stored queries.
+      if (!cancelled) setEntries(values.filter((value, index) =>
+        !values.slice(0, index).some(newer => newer.toLowerCase().startsWith(value.toLowerCase()))));
+    }).catch(() => { if (!cancelled) setError('Не удалось открыть историю поиска.'); });
+    return () => { cancelled = true; };
+  }, [mailboxId, userId]);
+
+  const clear = async () => {
+    try {
+      await clearNativeMailSearchHistory(userId, mailboxId);
+      setEntries([]);
+      setError('');
+    } catch { setError('Не удалось очистить историю поиска.'); }
+  };
+
+  return (
+    <ScrollView style={styles.sheetList} contentContainerStyle={styles.sheetListContent} keyboardShouldPersistTaps="handled">
+      {error ? <MailNotice tokens={tokens} kind="error" message={error} /> : null}
+      {!entries && !error ? <ActivityIndicator color={tokens.accentText} /> : null}
+      {entries?.length === 0 ? <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>История поиска пуста</Text> : null}
+      {entries?.map(entry => (
+        <Pressable key={entry} testID={`native-mail-search-history-${entry}`} accessibilityRole="button"
+          accessibilityLabel={`Повторить поиск «${entry}»`} onPress={() => onSelect(entry)}
+          style={({ pressed }) => [styles.folderMenuRow, pressed && { backgroundColor: tokens.selected }]}>
+          <MaterialCommunityIcons name="history" size={20} color={tokens.iconMuted} />
+          <Text numberOfLines={2} style={[styles.menuActionText, { color: tokens.textPrimary }]}>{entry}</Text>
+        </Pressable>
+      ))}
+      {entries?.length ? (
+        <Pressable testID="native-mail-search-history-clear" accessibilityRole="button" onPress={clear} style={styles.folderMenuRow}>
+          <MaterialCommunityIcons name="delete-outline" size={20} color={tokens.accentText} />
+          <Text style={[styles.menuActionText, { color: tokens.accentText }]}>Очистить историю поиска</Text>
+        </Pressable>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+function MailNotice({ kind, message, tokens }: { kind: 'info' | 'offline' | 'error'; message: string; tokens: FluentTokens }) {
+  const color = kind === 'error' ? tokens.error : kind === 'offline' ? tokens.warning : tokens.accentText;
+  return (
+    <View testID={kind === 'offline' ? 'native-mail-offline-banner' : 'native-mail-notice'}
+      accessibilityLiveRegion="polite" accessibilityRole={kind === 'error' ? 'alert' : undefined}
+      style={[styles.banner, { backgroundColor: tokens.panelSolid }]}>
+      <MaterialCommunityIcons name={kind === 'error' ? 'alert-circle-outline' : kind === 'offline' ? 'cloud-off-outline' : 'information-outline'} size={20} color={color} />
+      <Text style={[styles.bannerText, { color: tokens.textSecondary }]}>{message}</Text>
+    </View>
+  );
+}
+
 function SheetHeader({ title, subtitle, tokens, onClose }: { title: string; subtitle?: string | null; tokens: FluentTokens; onClose: () => void }) {
   return <View style={styles.moveHeader}><View style={styles.moveHeaderText}><Text style={[styles.moveTitle, { color: tokens.textPrimary }]}>{title}</Text>{subtitle ? <Text numberOfLines={2} style={[styles.moveHint, { color: tokens.textSecondary }]}>{subtitle}</Text> : null}</View><Pressable accessibilityRole="button" accessibilityLabel="Закрыть" onPress={onClose} style={styles.modalClose}><MaterialCommunityIcons name="close" size={22} color={tokens.iconMuted} /></Pressable></View>;
 }
@@ -1408,10 +1481,7 @@ const styles = StyleSheet.create({
   clearButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   accountAvatar: { width: 44, height: 44, marginHorizontal: 0, borderRadius: 22, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   accountInitials: { color: '#fff', fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  historyRow: { flexGrow: 0, flexShrink: 0, minHeight: 48, marginHorizontal: 12 },
-  historyScroll: { minHeight: 48, gap: 8, paddingVertical: 4, paddingHorizontal: 4, alignItems: 'center' },
-  historyChip: { maxWidth: 220, minHeight: 44, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  historyChipText: { flexShrink: 1, fontSize: 12, fontWeight: '700' },
+  composeFab: { position: 'absolute', right: 16, width: 56, height: 56, borderRadius: 18, elevation: 5, alignItems: 'center', justifyContent: 'center' },
   selectionHeader: { minHeight: 50, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
   selectionHeaderNarrow: { flexWrap: 'wrap', paddingVertical: 2 },
   selectionActions: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
@@ -1432,7 +1502,8 @@ const styles = StyleSheet.create({
   chip: { minHeight: 44, borderWidth: 1, borderRadius: 20, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6 },
   chipText: { fontSize: 12, fontWeight: '700' },
   chipCount: { fontSize: 11, fontWeight: '700' },
-  banner: { marginHorizontal: 16, marginBottom: 5, fontSize: 12, lineHeight: 17, fontWeight: '700' },
+  banner: { marginHorizontal: 12, marginBottom: 6, paddingVertical: 9, paddingHorizontal: 12, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bannerText: { flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '500' },
   error: { marginHorizontal: 16, marginBottom: 5, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   listSurface: { flex: 1 },
   emptyList: { flexGrow: 1 },

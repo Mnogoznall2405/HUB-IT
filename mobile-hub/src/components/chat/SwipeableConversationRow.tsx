@@ -1,5 +1,5 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, PanResponder, StyleSheet, Text, View } from 'react-native';
+import { Animated, PanResponder, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
 import {
   INBOX_ROW_SWIPE_TRIGGER_DP,
@@ -18,8 +18,10 @@ type RowProps = {
   active?: boolean;
   typingText?: string;
   draftText?: string;
-  onPress: (item: ChatConversationSummary) => void;
+  onPress: (item: ChatConversationSummary, pageY?: number) => void;
   onLongPress?: (item: ChatConversationSummary) => void;
+  onPreview?: (item: ChatConversationSummary) => void;
+  selecting?: boolean;
   onMute?: (item: ChatConversationSummary) => void;
   onArchive?: (item: ChatConversationSummary) => void;
   onRead?: (item: ChatConversationSummary) => void;
@@ -28,15 +30,16 @@ type RowProps = {
 
 export const SwipeableConversationRow = memo(function SwipeableConversationRow(props: RowProps) {
   const folderSwipe = useContext(FolderSwipeGestureContext);
-  if (!folderSwipe?.pageOverRows) return <RowWithActions {...props} />;
+  if (!folderSwipe?.pageOverRows && !props.selecting) return <RowWithActions {...props} />;
 
   const { item, active, onPress, onLongPress, typingText, draftText } = props;
   return (
     <ChatConversationRow
       item={item}
       active={active}
-      onPress={() => { if (!folderSwipe.suppressRowPress?.()) onPress(item); }}
-      onLongPress={onLongPress ? () => { if (!folderSwipe.suppressRowPress?.()) onLongPress(item); } : undefined}
+      onPress={(event, y) => { if (!folderSwipe?.suppressRowPress?.()) onPress(item, y ?? event?.nativeEvent?.pageY); }}
+      onLongPress={onLongPress ? () => { if (!folderSwipe?.suppressRowPress?.()) onLongPress(item); } : undefined}
+      onPreview={props.onPreview ? () => { if (!folderSwipe?.suppressRowPress?.()) props.onPreview?.(item); } : undefined}
       typingText={typingText}
       draftText={draftText}
     />
@@ -44,7 +47,7 @@ export const SwipeableConversationRow = memo(function SwipeableConversationRow(p
 });
 
 function RowWithActions({
-  item, active, onPress, onLongPress, onMute, onArchive, onRead, onPin, typingText, draftText,
+  item, active, onPress, onLongPress, onPreview, onMute, onArchive, onRead, onPin, typingText, draftText,
 }: RowProps) {
   const { styles } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
@@ -63,7 +66,7 @@ function RowWithActions({
     }).start();
   }, [offset, reduceMotion]);
 
-  const handlePress = useCallback(() => onPress(item), [item, onPress]);
+  const handlePress = useCallback((event: GestureResponderEvent, y?: number) => onPress(item, y ?? event?.nativeEvent?.pageY), [item, onPress]);
   const handleLongPress = useCallback(() => onLongPress?.(item), [item, onLongPress]);
   const handleMute = useCallback(() => onMute?.(item), [item, onMute]);
   const handleArchive = useCallback(() => onArchive?.(item), [item, onArchive]);
@@ -164,6 +167,7 @@ function RowWithActions({
           active={active}
           onPress={handlePress}
           onLongPress={handleLongPress}
+          onPreview={onPreview ? () => onPreview(item) : undefined}
           typingText={typingText}
           draftText={draftText}
         />

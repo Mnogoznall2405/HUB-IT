@@ -78,6 +78,60 @@ function buildParams() {
 }
 
 describe('useThreadBack workspace-aware leave', () => {
+  it('unlocks a dropped back action for another guarded tap without navigating automatically', async () => {
+    jest.useFakeTimers();
+    try {
+      mockedParams.mockReturnValue({});
+      mockedCanGoBack.mockReturnValue(true);
+      const params = buildParams();
+      const requestLeave = jest.fn((allow: () => void) => allow());
+      params.requestLeave = requestLeave;
+      const view = await renderHook(() => useThreadBack(params));
+      await act(async () => {
+        view.result.current.handleThreadBack();
+        view.result.current.handleThreadBack();
+      });
+      expect(requestLeave).toHaveBeenCalledTimes(1);
+      requestLeave.mockImplementationOnce(() => undefined); // unsaved draft, user declines
+      await act(async () => { jest.advanceTimersByTime(1000); });
+      expect(requestLeave).toHaveBeenCalledTimes(1);
+      await act(async () => { view.result.current.handleThreadBack(); });
+      expect(requestLeave).toHaveBeenCalledTimes(2);
+      expect(router.back).toHaveBeenCalledTimes(1);
+      await act(async () => { view.result.current.handleThreadBack(); });
+      expect(router.back).toHaveBeenCalledTimes(2);
+      await view.unmount();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a delayed draft confirmation for a previous conversation', async () => {
+    mockedParams.mockReturnValue({});
+    mockedCanGoBack.mockReturnValue(true);
+    const params = buildParams();
+    let approve!: () => void;
+    params.requestLeave = (allow) => { approve = allow; };
+    const view = await renderHook((conversationId: string) => useThreadBack({ ...params, conversationId }),
+      { initialProps: 'first' });
+    await act(async () => { view.result.current.handleThreadBack(); });
+    await view.rerender('second');
+    await act(async () => { approve(); });
+    expect(router.back).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
+  it('defers an embedded thread exit to its task even when the chat stack is empty', async () => {
+    mockedParams.mockReturnValue({});
+    mockedCanGoBack.mockReturnValue(false);
+    const onEmbeddedBack = jest.fn();
+    const view = await renderHook(() => useThreadBack({ ...buildParams(), onEmbeddedBack }));
+    await act(async () => { view.result.current.handleThreadBack(); });
+    expect(onEmbeddedBack).toHaveBeenCalledTimes(1);
+    expect(router.replace).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
   it('navigates to the ИИ inbox when the thread was opened with workspace=ai', async () => {
     mockedParams.mockReturnValue({ workspace: 'ai' });
     mockedCanGoBack.mockReturnValue(true);

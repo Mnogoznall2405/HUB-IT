@@ -1,6 +1,7 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AppState, StyleSheet, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { openNativeFile, shareNativeFile } from '../../files/nativeAttachmentDownloads';
 import {
   getWarehouse1CBalances,
@@ -74,7 +75,7 @@ export function NativeWarehouse1CScreen() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const inlineTab = width / Math.max(1, fontScale) >= 350;
   const canRead = hasPermission('warehouse_1c.read');
   // POST /warehouse-1c/catalog/sync is admin-only on the backend
@@ -145,6 +146,7 @@ export function NativeWarehouse1CScreen() {
   const [busyFileKey, setBusyFileKey] = useState('');
   const detailSequenceRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const pendingDetailRef = useRef<Warehouse1CMovement | null>(null);
 
   const [screen, setScreen] = useState(() => ({
     focused: false,
@@ -328,6 +330,7 @@ export function NativeWarehouse1CScreen() {
     disAbortRef.current = null;
     detailSequenceRef.current += 1;
     detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
     setBalLoading(false);
     setBalRefreshing(false);
     setMovLoading(false);
@@ -348,7 +351,8 @@ export function NativeWarehouse1CScreen() {
   }, [resetMovements]);
 
   const openMovementDetail = useCallback((movement: Warehouse1CMovement) => {
-    if (!movement.canOpenDetail || !movement.registrarRef) return;
+    if (!canLoad || !movement.canOpenDetail || !movement.registrarRef) return;
+    pendingDetailRef.current = movement;
     detailSequenceRef.current += 1;
     const sequence = detailSequenceRef.current;
     detailAbortRef.current?.abort();
@@ -366,19 +370,30 @@ export function NativeWarehouse1CScreen() {
       if (detailSequenceRef.current !== sequence || controller.signal.aborted) return;
       setDetailError(formatApiError(cause, 'Не удалось загрузить карточку документа.'));
     }).finally(() => {
-      if (detailSequenceRef.current === sequence && !controller.signal.aborted) setDetailLoading(false);
+      if (detailSequenceRef.current !== sequence || controller.signal.aborted) return;
+      pendingDetailRef.current = null;
+      detailAbortRef.current = null;
+      setDetailLoading(false);
     });
-  }, []);
+  }, [canLoad]);
 
   const closeMovementDetail = useCallback(() => {
     detailSequenceRef.current += 1;
     detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    pendingDetailRef.current = null;
     setDetailMovement(null);
     setDetailData(null);
     setDetailLoading(false);
     setDetailError('');
     setBusyFileKey('');
   }, []);
+
+  useEffect(() => {
+    if (canLoad && pendingDetailRef.current && !detailAbortRef.current) {
+      openMovementDetail(pendingDetailRef.current);
+    }
+  }, [canLoad, openMovementDetail, screen]);
 
   const downloadFile = useCallback(async (registrarRef: string, file: Warehouse1CMovementFile) => {
     const fileKey = file.ref || file.name;
@@ -430,6 +445,7 @@ export function NativeWarehouse1CScreen() {
     if (canRead && !offlineMode) return;
     cancelRequests();
     if (canRead) return;
+    closeMovementDetail();
     setBalItems([]);
     setBalMeta(null);
     setBalSearched(false);
@@ -440,7 +456,7 @@ export function NativeWarehouse1CScreen() {
     setDisItems([]);
     setDisMeta(null);
     pendingDismissedRef.current = true;
-  }, [canRead, cancelRequests, offlineMode]);
+  }, [canRead, cancelRequests, closeMovementDetail, offlineMode]);
 
   if (!canRead) {
     return (

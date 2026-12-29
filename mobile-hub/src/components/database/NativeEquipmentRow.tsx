@@ -10,7 +10,7 @@ import {
   equipmentIcon,
 } from '../../database/nativeDatabaseModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
-import { IconBlock } from '../ui/WorkspaceVisuals';
+import { InventoryIcon } from './InventoryFeedback';
 
 export const NativeEquipmentRow = memo(function NativeEquipmentRow({
   item,
@@ -63,7 +63,7 @@ export const NativeEquipmentRow = memo(function NativeEquipmentRow({
         },
       ]}
     >
-      <IconBlock icon={equipmentIcon(item)} />
+      <InventoryIcon icon={equipmentIcon(item)} />
       <View style={styles.body}>
         <Text numberOfLines={2} style={[styles.title, { color: tokens.textPrimary }]}>{title}</Text>
         <Text numberOfLines={1} style={[styles.invNo, { color: accentColor }]}>

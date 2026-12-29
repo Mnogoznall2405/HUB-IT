@@ -1,6 +1,14 @@
-import { isUsableChatMenuAnchor, placeMessageActionMenu } from './chatMessageMenuLayout';
+import { isUsableChatMenuAnchor, placeMessageActionMenu, resolveMenuAnchor } from './chatMessageMenuLayout';
 
 describe('native chat message menu placement', () => {
+  it('clips the undimmed row to the message list, excluding both header and composer', () => {
+    const row = { x: 16, y: 58, width: 290, height: 600, tapX: 100, tapY: 320 };
+    expect(resolveMenuAnchor({ ...row, clip: { top: 122, bottom: 550 } }))
+      .toMatchObject({ y: 122, height: 428 });
+    expect(resolveMenuAnchor({ ...row, clip: { top: 122, bottom: 230 } }))
+      .toMatchObject({ pointOnly: true, tapY: 320 });
+  });
+
   it('places the menu above a lower-thread bubble and clamps it to the screen', () => {
     expect(placeMessageActionMenu({
       anchor: { x: 40, y: 520, width: 180, height: 64 },

@@ -444,6 +444,29 @@ describe('NativeAppSettingsScreen', () => {
     await waitFor(() => expect(view.getByText('Не удалось записать защищённый кэш')).toBeTruthy());
   });
 
+  it('shows the actual check result without a generic completion banner', async () => {
+    const view = await render(<NativeAppSettingsScreen />);
+    await fireEvent.press(view.getByRole('button', { name: 'Обновления APK' }));
+    mockExecute.mockResolvedValueOnce({ ...mockNativeUpdaterState, message: 'Установлена последняя версия.' });
+    await fireEvent.press(view.getByTestId('native-app-check-update'));
+    expect(await view.findByText('Установлена последняя версия.')).toBeTruthy();
+    expect(view.queryByText('Готово.')).toBeNull();
+  });
+
+  it('shows verified bytes separately and hides the check action during verification', async () => {
+    Object.assign(mockNativeUpdaterState, {
+      status: 'verifying', message: 'Проверяем файл…',
+      feed: { version: '1.1.21', versionCode: 23, sizeBytes: 64 * 1024 * 1024 },
+      progress: 0.25, bytesWritten: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024,
+    });
+    const view = await render(<NativeAppSettingsScreen />);
+    await fireEvent.press(view.getByRole('button', { name: 'Обновления APK' }));
+    expect(view.getByRole('progressbar', { name: 'Проверка APK' }).props.accessibilityValue.now).toBe(25);
+    expect(view.getByText('25% · 16.0 МБ из 64.0 МБ')).toBeTruthy();
+    expect(view.queryByTestId('native-app-check-update')).toBeNull();
+    expect(view.queryByText('Установить')).toBeNull();
+  });
+
   it('reflects the shared APK download progress from the menu updater', async () => {
     Object.assign(mockNativeUpdaterState, {
       status: 'downloading',

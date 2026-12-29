@@ -2,7 +2,8 @@ import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import { useContext, useState, type ComponentProps } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { EquipmentWorkKind } from '../../api/databaseApi';
 import { equipmentWorkKindLabel } from '../../database/nativeDatabaseModel';
 import type { FluentTokens } from '../../theme/fluentTokens';
@@ -66,7 +67,7 @@ export function NativeEquipmentActionBar({
   onOpenAction: (kind: NativeEquipmentActionKind) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const stacked = width / Math.max(fontScale, 1) < 330;
   const pick = (kind: NativeEquipmentActionKind) => {

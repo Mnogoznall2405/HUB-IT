@@ -1,4 +1,5 @@
 import { Children } from 'react';
+import { router } from 'expo-router';
 import { StyleSheet } from 'react-native';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as chatApi from '../../api/chatApi';
@@ -73,7 +74,6 @@ jest.mock('../../components/chat/SwipeableChatBubble', () => {
       showSenderAvatars?: boolean;
       album?: { entries: Array<{ message: ChatMessage; attachment: { id: string } }> };
       onPress?: () => void;
-      onLongPress?: () => void;
       onAttachmentPress?: (attachment: unknown) => void;
       onAttachmentOpen?: (attachment: unknown) => void;
       onAlbumAttachmentPress?: (entry: unknown) => void;
@@ -84,7 +84,6 @@ jest.mock('../../components/chat/SwipeableChatBubble', () => {
         React.createElement(Pressable, {
           testID: `bubble-${message.id}`,
           onPress: props.onPress,
-          onLongPress: props.onLongPress,
         },
           props.showSenderAvatars && !props.isOwn && message.sender
             ? React.createElement(
@@ -205,6 +204,45 @@ beforeEach(() => {
   mockedChatApi.markConversationRead.mockResolvedValue(true);
 });
 
+it.each(['restored', 'failure', 'back'] as const)('keeps the profile and Back available until the local draft is read (%s) even with history pending', async outcome => {
+  const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
+  const draft = deferred<import('../../chat/chatDrafts').NativeChatDraft | null>();
+  const read = jest.spyOn(drafts, 'getNativeChatDraftState').mockReturnValueOnce(draft.promise);
+  const save = jest.fn(async () => undefined);
+  const writer = jest.spyOn(drafts, 'createNativeChatDraftWriter').mockReturnValue(save);
+  const page = deferred<ChatThreadBootstrapPage>();
+  mockedChatApi.getThreadBootstrap.mockReturnValueOnce(page.promise);
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+  try {
+    expect(await view.findByLabelText('Информация о чате Мария Иванова')).toBeTruthy();
+    expect(view.getByLabelText('Назад к чатам')).toBeTruthy();
+    expect(view.queryByLabelText('Текст сообщения')).toBeNull();
+    if (outcome === 'back') {
+      jest.mocked(router.back).mockClear();
+      await fireEvent.press(view.getByLabelText('Назад к чатам'));
+      expect(router.back).toHaveBeenCalledTimes(1);
+      expect(save).not.toHaveBeenCalled();
+    } else if (outcome === 'restored') {
+      await act(async () => draft.resolve({
+        userId: 1, conversationId: 'conversation-1', text: 'Подпись', updatedAt: Date.now(),
+        context: { files: [{ name: 'draft.pdf', uri: 'file:///cache/draft.pdf', mimeType: 'application/pdf', size: 12, source: 'document' }] },
+      }));
+      expect(view.getByLabelText('Подпись к вложениям').props.value).toBe('Подпись');
+      expect(view.getByLabelText('Убрать draft.pdf')).toBeTruthy();
+    } else {
+      await act(async () => draft.reject(new Error('read failed')));
+      expect(view.getByText(/Не удалось прочитать черновик/)).toBeTruthy();
+      expect(save).not.toHaveBeenCalled();
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Новый текст');
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('Новый текст');
+    }
+  } finally {
+    await view.unmount();
+    read.mockRestore();
+    writer.mockRestore();
+  }
+});
+
 it.each([
   ['light', lightDoodleSource, 0.13],
   ['dark', darkDoodleSource, 0.07],
@@ -224,6 +262,17 @@ it.each([
   expect(patterns).toHaveLength(1);
   expect(patterns[0].props.source).toBe(expectedSource);
   expect(StyleSheet.flatten(patterns[0].props.style).opacity).toBe(expectedOpacity);
+});
+
+it('leaves navigation to the task header only for an embedded discussion', async () => {
+  mockedChatApi.getThreadBootstrap.mockResolvedValue(livePage([
+    textMessage('m-thread', 'В обсуждении', '2026-08-23T08:00:00Z'),
+  ]));
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" onEmbeddedBack={jest.fn()} />);
+  await view.findByText('В обсуждении');
+  expect(view.queryByLabelText('Назад к чатам')).toBeNull();
+  await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+  expect(view.getByLabelText('Назад к чатам')).toBeTruthy();
 });
 
 it('renders the unread separator as a full-bleed bar without divider lines', async () => {
@@ -277,9 +326,8 @@ it('toggles selection on attachment taps while selecting instead of opening the 
   const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
   await waitFor(() => expect(view.getByTestId('bubble-m-text')).toBeTruthy());
 
-  await act(async () => {
-    fireEvent(view.getByTestId('bubble-m-text'), 'longPress');
-  });
+  await fireEvent.press(view.getByTestId('bubble-m-text'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
   await waitFor(() => expect(view.getByLabelText('Готово')).toBeTruthy());
   expect(view.getByText('1')).toBeTruthy();
 
@@ -296,6 +344,23 @@ it('toggles selection on attachment taps while selecting instead of opening the 
   await waitFor(() => expect(view.getByText('3')).toBeTruthy());
   expect(view.queryByTestId('media-viewer-open')).toBeNull();
   expect(view.queryByTestId('attachment-actions-open')).toBeNull();
+});
+
+it('opens a previously deselected photo after leaving selection mode', async () => {
+  mockedChatApi.getThreadBootstrap.mockResolvedValue(livePage([
+    { ...textMessage('m-photo', 'Фото отчёта', '2026-08-23T08:02:00Z'), attachments: [imageAttachment('att-photo')] },
+    textMessage('m-text', 'Отчёт', '2026-08-23T08:00:00Z'),
+  ]));
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+  await fireEvent.press(await view.findByTestId('bubble-m-text'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
+  await fireEvent.press(view.getByTestId('attach-att-photo'));
+  expect(view.getByText('2')).toBeTruthy();
+  await fireEvent.press(view.getByTestId('attach-att-photo'));
+  expect(view.getByText('1')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Готово'));
+  await fireEvent.press(view.getByTestId('attach-att-photo'));
+  expect(view.getByTestId('media-viewer-open')).toBeTruthy();
 });
 
 it('still opens the media viewer on a photo tap outside selection', async () => {
@@ -388,9 +453,8 @@ it('drops remote-deleted messages from the selection count', async () => {
   const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
   await waitFor(() => expect(view.getByTestId('bubble-m-1')).toBeTruthy());
 
-  await act(async () => {
-    fireEvent(view.getByTestId('bubble-m-1'), 'longPress');
-  });
+  await fireEvent.press(view.getByTestId('bubble-m-1'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
   await act(async () => {
     fireEvent.press(view.getByTestId('bubble-m-2'));
   });
@@ -409,6 +473,45 @@ it('drops remote-deleted messages from the selection count', async () => {
   });
   await waitFor(() => expect(view.getByText('1')).toBeTruthy());
   expect(view.queryByText('2')).toBeNull();
+});
+
+it('keeps reply navigation windows separate when an older page arrives during a jump', async () => {
+  const origin = { ...textMessage('origin', 'Мой ответ', '2026-08-23T09:00:00Z'),
+    reply_preview: { id: 'target', sender_name: 'Участник 2', body: 'Цитата' } };
+  const first = livePage([origin], { has_older: true, older_cursor_message_id: 'origin' });
+  const target = livePage([textMessage('target', 'Цитата', '2026-08-20T08:00:00Z')], {
+    has_newer: true, newer_cursor_message_id: 'target', initial_anchor_message_id: 'target',
+  });
+  const jump = deferred<ChatThreadBootstrapPage>();
+  const older = deferred<ChatThreadBootstrapPage>();
+  mockedChatApi.getThreadBootstrap.mockResolvedValueOnce(first).mockReturnValueOnce(jump.promise).mockResolvedValue(first);
+  mockedChatApi.getMessagesPage.mockReturnValueOnce(older.promise);
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+  await fireEvent.press(await view.findByTestId('reply-preview-origin'));
+  await fireEvent(view.getByTestId('native-chat-message-list'), 'onEndReached');
+  expect(mockedChatApi.getMessagesPage).toHaveBeenCalledWith('conversation-1', expect.objectContaining({ beforeMessageId: 'origin' }));
+  await act(async () => jump.resolve(target));
+  expect(await view.findByText('Цитата')).toBeTruthy();
+  await act(async () => older.resolve(livePage([textMessage('late', 'Старая страница', '2026-08-22T09:00:00Z')])));
+  expect(view.queryByText('Старая страница')).toBeNull();
+  mockedChatApi.getMessagesPage.mockRejectedValueOnce(new Error('offline'));
+  await fireEvent.press(view.getByLabelText('Перейти к последним сообщениям'));
+  expect(view.getByText('Цитата')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Вернуться к исходному сообщению'));
+  expect(await view.findByText('Мой ответ')).toBeTruthy();
+  expect(view.queryByText('Цитата')).toBeNull();
+  expect(mockedChatApi.getThreadBootstrap).toHaveBeenLastCalledWith('conversation-1', expect.objectContaining({ focusMessageId: 'origin' }));
+});
+
+it('stays on the current reply when the server cannot locate a quote', async () => {
+  const origin = { ...textMessage('origin', 'Ответ на старое сообщение', '2026-08-23T09:00:00Z'),
+    reply_preview: { id: 'missing', sender_name: 'Участник 2', body: 'Цитата' } };
+  mockedChatApi.getThreadBootstrap.mockResolvedValueOnce(livePage([origin]))
+    .mockResolvedValue(livePage([textMessage('latest', 'Другая страница', '2026-08-24T08:00:00Z')]));
+  const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+  await fireEvent.press(await view.findByTestId('reply-preview-origin'));
+  expect(view.getByText('Ответ на старое сообщение')).toBeTruthy();
+  expect(view.queryByLabelText('Вернуться к исходному сообщению')).toBeNull();
 });
 
 it('hides the selection header after a window jump leaves the selected messages', async () => {
@@ -439,9 +542,8 @@ it('hides the selection header after a window jump leaves the selected messages'
   const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
   await waitFor(() => expect(view.getByTestId('bubble-m-1')).toBeTruthy());
 
-  await act(async () => {
-    fireEvent(view.getByTestId('bubble-m-1'), 'longPress');
-  });
+  await fireEvent.press(view.getByTestId('bubble-m-1'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
   await act(async () => {
     fireEvent.press(view.getByTestId('bubble-m-2'));
   });
@@ -485,9 +587,8 @@ it('resets thread-scoped state when conversationId changes in place', async () =
   await waitFor(() => expect(view.getByLabelText('Перейти к последним сообщениям')).toBeTruthy());
   await waitFor(() => expect(view.getByText('Закреплённое сообщение')).toBeTruthy());
 
-  await act(async () => {
-    fireEvent(view.getByTestId('bubble-m-1'), 'longPress');
-  });
+  await fireEvent.press(view.getByTestId('bubble-m-1'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
   await waitFor(() => expect(view.getByLabelText('Готово')).toBeTruthy());
 
   await act(async () => {

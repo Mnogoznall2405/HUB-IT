@@ -1,7 +1,8 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { usePathname } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowFontScale } from './useWindowLayout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../auth/AuthContext';
 import { isBottomNavHiddenPath } from '../../navigation/bottomNavVisibility';
@@ -48,7 +49,7 @@ export function HubVpnOfflineBanner() {
   });
   const tokens = useAppFluentTokens();
   const insets = useSafeAreaInsets();
-  const { fontScale } = useWindowDimensions();
+  const fontScale = useWindowFontScale();
   const pathname = usePathname();
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [dismissed, setDismissed] = useState(false);

@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useMemo, useRef, type MutableRefObject, type PropsWithChildren } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PropsWithChildren } from 'react';
 import { Animated, PanResponder, StyleSheet, Text, View } from 'react-native';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import {
@@ -48,11 +48,11 @@ export function NativeMailSwipeRow({
   tokens: ReturnType<typeof useFluentTokens>;
   onAction: (action: Exclude<NativeMailSwipeAction, null>) => Promise<void> | void;
 }>) {
-  const translateX = useRef(new Animated.Value(0)).current;
+  const [translateX] = useState(() => new Animated.Value(0));
+  const drag = useRef<number | null>(null);
+  const returning = useRef<Animated.CompositeAnimation | null>(null);
   const actionInProgress = useRef(false);
   const reduceMotion = useReducedMotion();
-  const current = useRef({ reduceMotion, disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction });
-  current.current = { reduceMotion, disabled, isRead, canArchive, canDelete, canDeleteForever, swipeRight, swipeLeft, onAction };
 
   const capabilities = { canArchive, canDelete, canDeleteForever };
   const leadingSetting: NativeMailSwipeSetting = swipeRight || 'toggle-read';
@@ -63,61 +63,104 @@ export function NativeMailSwipeRow({
     ? true
     : trailingSetting !== 'none' && resolveNativeMailSwipeAvailability(trailingSetting, capabilities));
 
-  const reset = () => {
+  const config = { reduceMotion, disabled, isRead, ...capabilities, swipeRight, swipeLeft, leadingAvailable, trailingAvailable, onAction };
+  const current = useRef(config);
+  useLayoutEffect(() => { current.current = config; });
+
+  const stopReturn = useCallback(() => {
+    const motion = returning.current;
+    if (!motion) return;
+    returning.current = null;
+    motion.stop();
+    translateX.setValue(0);
+  }, [translateX]);
+
+  useLayoutEffect(() => {
+    if (reduceMotion) stopReturn();
+  }, [reduceMotion, stopReturn]);
+
+  // A change in the mailbox actions invalidates this gesture even if the
+  // original settings are restored before the user lifts their finger.
+  useLayoutEffect(() => {
+    if (drag.current === null) return;
+    drag.current = null;
+    translateX.setValue(0);
+  }, [disabled, isRead, leadingAvailable, trailingAvailable, leadingSetting, trailingSetting, translateX]);
+
+  useLayoutEffect(() => () => {
+    drag.current = null;
+    returning.current?.stop();
+    returning.current = null;
+  }, []);
+
+  const finishDrag = useCallback(() => {
+    if (blockPressUntil) blockPressUntil.current = Date.now() + 500;
+    const distance = drag.current;
+    drag.current = null;
+    if (!distance) return;
     if (current.current.reduceMotion) {
       translateX.setValue(0);
       return;
     }
-    Animated.spring(translateX, {
+    const motion = Animated.spring(translateX, {
       toValue: 0,
       bounciness: 0,
       speed: 28,
       useNativeDriver: true,
-    }).start();
-  };
+      isInteraction: false,
+    });
+    returning.current = motion;
+    motion.start(() => {
+      if (returning.current === motion) returning.current = null;
+    });
+  }, [blockPressUntil, translateX]);
 
   const panResponder = useMemo(() =>
     PanResponder.create({
       // A platform may dispatch a press from the same pointer-up as a pan.
       // Reset at the next pointer-down so a new tap never has to wait.
-      onStartShouldSetPanResponderCapture: () => {
-        if (blockPressUntil) blockPressUntil.current = 0;
+      onStartShouldSetPanResponderCapture: (_event, gesture) => {
+        if (blockPressUntil && !(gesture.numberActiveTouches > 1)) blockPressUntil.current = 0;
         return false;
       },
-      onPanResponderGrant: () => {
+      onPanResponderGrant: (_event, gesture) => {
         if (blockPressUntil) blockPressUntil.current = Infinity;
+        if (current.current.disabled || actionInProgress.current || gesture.numberActiveTouches > 1) return;
+        stopReturn();
+        drag.current = 0;
+      },
+      onPanResponderStart: (_event, gesture) => {
+        if (gesture.numberActiveTouches > 1) finishDrag();
       },
       onMoveShouldSetPanResponder: (_event, gesture) => {
-        if (current.current.disabled || actionInProgress.current) return false;
-        const leadingAllowed = resolveNativeMailSwipeAvailability(current.current.swipeRight || 'toggle-read', current.current);
-        const trailingAllowed = current.current.canDeleteForever
-          ? true
-          : resolveNativeMailSwipeAvailability(current.current.swipeLeft || 'archive', current.current);
-        if (gesture.dx > 0 && !leadingAllowed) return false;
-        if (gesture.dx < 0 && !trailingAllowed) return false;
+        if (gesture.numberActiveTouches > 1 || actionInProgress.current) return false;
+        if (!(gesture.dx > 0 ? current.current.leadingAvailable : current.current.trailingAvailable)) return false;
         return Math.abs(gesture.dx) > 16
           && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.6;
       },
       onPanResponderMove: (_event, gesture) => {
-        const clamped = Math.max(-MAX_TRANSLATE, Math.min(MAX_TRANSLATE, gesture.dx));
+        if (drag.current === null) return;
+        if (gesture.numberActiveTouches > 1) { finishDrag(); return; }
+        const clamped = Math.max(current.current.trailingAvailable ? -MAX_TRANSLATE : 0,
+          Math.min(current.current.leadingAvailable ? MAX_TRANSLATE : 0, gesture.dx));
+        if (drag.current === clamped) return;
+        drag.current = clamped;
         translateX.setValue(clamped);
       },
       onPanResponderRelease: (_event, gesture) => {
-        if (blockPressUntil) blockPressUntil.current = Date.now() + 500;
-        if (current.current.disabled || Math.abs(gesture.dy) >= Math.abs(gesture.dx)) { reset(); return; }
+        const distance = drag.current;
+        finishDrag();
+        if (!distance || current.current.disabled || gesture.numberActiveTouches > 1
+          || Math.sign(distance) !== Math.sign(gesture.dx) || Math.abs(gesture.dy) >= Math.abs(gesture.dx)) return;
         const resolved = resolveNativeMailSwipeAction(gesture.dx, current.current);
-        reset();
         if (!resolved || actionInProgress.current) return;
         actionInProgress.current = true;
         Promise.resolve(current.current.onAction(resolved)).catch(() => undefined).finally(() => {
           actionInProgress.current = false;
         });
       },
-      onPanResponderTerminate: () => {
-        if (blockPressUntil) blockPressUntil.current = Date.now() + 500;
-        reset();
-      },
-    }), [blockPressUntil, translateX]);
+      onPanResponderTerminate: finishDrag,
+    }), [blockPressUntil, finishDrag, stopReturn, translateX]);
 
   const leading = leadingAvailable ? swipeVisual(leadingSetting, isRead) : null;
   const trailing = trailingAvailable ? swipeVisual(trailingSetting, isRead) : null;

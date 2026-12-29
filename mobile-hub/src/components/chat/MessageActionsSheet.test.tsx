@@ -26,6 +26,35 @@ function renderActions(overrides: Partial<React.ComponentProps<typeof MessageAct
   );
 }
 
+it('replies with the selected fragment and keeps forwarding available in the menu', async () => {
+  const onReply = jest.fn();
+  const onClose = jest.fn();
+  const view = await renderActions({ onReply, onClose });
+  expect(view.getByLabelText('Переслать')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('Цитировать фрагмент'));
+  const field = view.getByLabelText('Текст для цитирования');
+  await fireEvent(field, 'selectionChange', { nativeEvent: { selection: { start: 8, end: 16 } } });
+  await fireEvent.press(view.getByLabelText('Ответить с цитатой'));
+  expect(onReply).toHaveBeenCalledWith(message, 'документ');
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('rejects empty and oversized quotes and lets the user cancel without replying', async () => {
+  const onReply = jest.fn();
+  const view = await renderActions({ onReply, message: { ...message, body_text: 'а'.repeat(501) } });
+  await fireEvent.press(view.getByLabelText('Цитировать фрагмент'));
+  const submit = () => view.getByLabelText('Ответить с цитатой');
+  expect(submit()).toBeDisabled();
+  await fireEvent(view.getByLabelText('Текст для цитирования'), 'selectionChange', {
+    nativeEvent: { selection: { start: 0, end: 501 } },
+  });
+  expect(view.getByText('Выберите не более 500 символов')).toBeTruthy();
+  expect(submit()).toBeDisabled();
+  await fireEvent.press(view.getByLabelText('Отмена'));
+  expect(view.getByLabelText('Переслать')).toBeTruthy();
+  expect(onReply).not.toHaveBeenCalled();
+});
+
 describe('MessageActionsSheet reactions', () => {
   it('expands from common reactions to the same 16 reactions as web Chat', async () => {
     const view = await renderActions();
@@ -101,6 +130,54 @@ describe('MessageActionsSheet pending delivery actions', () => {
     expect(view.queryByLabelText('Убрать из очереди')).toBeNull();
     expect(view.queryByLabelText('Удалить')).toBeNull();
   });
+});
+
+it('keeps the original bubble visible and anchors actions above it when expanding reactions', async () => {
+  const view = await renderActions({ isOwn: true, anchor: { x: 208, y: 545, width: 140, height: 60 } });
+  await fireEvent(view.getByTestId('chat-message-actions-viewport'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 700 } },
+  });
+  const position = () => StyleSheet.flatten(view.getByTestId('chat-message-actions-card').props.style);
+  const mask = () => StyleSheet.flatten(view.getByTestId('chat-message-spotlight').props.style);
+  expect(mask()).toMatchObject({ width: 140, height: 60 });
+  expect(position().bottom).toBe(700 - 545 + 8);
+  expect(position().left + position().width).toBe(348);
+  expect(view.queryByText(message.body_text!)).toBeNull();
+  await fireEvent.press(view.getByLabelText('Ещё реакции'));
+  expect(position().bottom).toBe(700 - 545 + 8);
+  expect(mask().height).toBe(60);
+});
+
+it('positions at the tap instead of exposing a neighbouring row when measurement disagrees', async () => {
+  const view = await renderActions({ anchor: { x: 20, y: 510, width: 180, height: 54, tapX: 70, tapY: 160 } });
+  await fireEvent(view.getByTestId('chat-message-actions-viewport'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 700 } },
+  });
+  const card = StyleSheet.flatten(view.getByTestId('chat-message-actions-card').props.style);
+  expect(card.top).toBeGreaterThan(160);
+  expect(card.top).toBeLessThan(210);
+  expect(view.queryByTestId('chat-message-spotlight')).toBeNull();
+  expect(view.getByText(message.body_text!)).toBeTruthy();
+});
+
+it('keeps the tapped message outside the action hit area even with the keyboard open', async () => {
+  const view = await renderActions({ anchor: { x: 24, y: 100, width: 140, height: 70, tapY: 130 } });
+  await fireEvent(view.getByTestId('chat-message-actions-viewport'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 270 } },
+  });
+  const style = StyleSheet.flatten(view.getByTestId('chat-message-actions-card').props.style);
+  expect(style.bottom).toBeGreaterThanOrEqual(270 - 100);
+  expect(style.bottom + style.maxHeight).toBeLessThanOrEqual(270 - 12);
+});
+
+it('uses the tapped line when a very long message fills the viewport', async () => {
+  const view = await renderActions({ anchor: { x: 24, y: -280, width: 300, height: 1400, tapY: 180 } });
+  await fireEvent(view.getByTestId('chat-message-actions-viewport'), 'layout', {
+    nativeEvent: { layout: { width: 360, height: 700 } },
+  });
+  const style = StyleSheet.flatten(view.getByTestId('chat-message-actions-card').props.style);
+  expect(style.top).toBeGreaterThan(180);
+  expect(style.top + style.maxHeight).toBeLessThanOrEqual(688);
 });
 
 it('keeps all actions in a scrollable menu inside a keyboard-sized viewport', async () => {

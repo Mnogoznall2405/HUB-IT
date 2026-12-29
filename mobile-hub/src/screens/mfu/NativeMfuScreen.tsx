@@ -189,7 +189,11 @@ export function NativeMfuScreen() {
     return () => subscription.remove();
   }, [cancel, closeDevice]);
 
-  const filtered = useMemo(() => filterMfuDevices(payload?.devices || [], { query, branch, ping, snmp }), [branch, payload?.devices, ping, query, snmp]);
+  // Fill lazily on the first search and discard on a new device snapshot.
+  const searchCache = useMemo(() => new WeakMap<MfuDevice, string>(), [payload?.devices]);
+  const filtered = useMemo(() => filterMfuDevices(
+    payload?.devices || [], { query, branch, ping, snmp }, searchCache,
+  ), [branch, payload?.devices, ping, query, searchCache, snmp]);
   const renderDevice = useCallback(({ item }: ListRenderItemInfo<MfuDevice>) => (
     <NativeMfuDeviceCard device={item} tokens={tokens} onPress={openDevice} />
   ), [openDevice, tokens]);

@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
 import {
   isConversationInFolder,
@@ -46,7 +46,7 @@ export function ChatFolderAssignSheet({
         </View>
       </View>
       <ScrollView contentContainerStyle={styles.list}>
-        {folders.map((folder) => {
+        {(visible || Platform.OS !== 'android') && folders.map((folder) => {
           const included = isConversationInFolder(
             conversation?.id || '',
             folder.id,

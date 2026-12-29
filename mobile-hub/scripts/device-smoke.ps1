@@ -157,6 +157,7 @@ $manualChecks = [ordered]@{
   logout_clears_session = $null
   tasks_executor_controller = $null
   chat_two_accounts_realtime = $null
+  chat_back_after_history_scroll = $null
   chat_offline_reconnect = $null
   background_push_opens_target = $null
   mail_download_and_print = $null
@@ -189,6 +190,7 @@ if ($Interactive) {
   $manualChecks.logout_clears_session = Read-CheckResult 'Does Logout return to Login without restoring the old session?'
   $manualChecks.tasks_executor_controller = Read-CheckResult 'Were task actions verified as executor and controller?'
   $manualChecks.chat_two_accounts_realtime = Read-CheckResult 'Does Chat A-B and B-A work without manual refresh?'
+  $manualChecks.chat_back_after_history_scroll = Read-CheckResult 'Open a chat, scroll up one screen and immediately swipe back from the Android screen edge. Are conversations visible and tappable in the same folder without refreshing? Repeat in another populated folder.'
   $manualChecks.chat_offline_reconnect = Read-CheckResult 'Did Chat recover after 30-60 seconds offline?'
   $manualChecks.background_push_opens_target = Read-CheckResult 'Did background push open the target page or conversation?'
   $manualChecks.mail_download_and_print = Read-CheckResult 'Do mail preview, download and print work?'

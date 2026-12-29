@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { StyleSheet } from 'react-native';
+import { Dimensions, StyleSheet } from 'react-native';
+import { ChatBubble } from './ChatBubble';
 import { ChatBubblePhoto } from './ChatBubblePhoto';
 
 const mockChatImage = jest.fn();
@@ -15,6 +16,29 @@ jest.mock('./ChatAuthenticatedImage', () => {
 });
 
 beforeEach(() => mockChatImage.mockClear());
+
+it('still resizes a portrait when a text message gains a photo and window height changes', async () => {
+  const original = Dimensions.get('window');
+  const window = { ...original, width: 400, height: 800, fontScale: 1 };
+  Dimensions.set({ window });
+  try {
+    const message = { id: 'm1', conversation_id: 'c1', sender_user_id: 1, body_text: 'Снимок' };
+    const view = await render(<ChatBubble isOwn message={message} />);
+    await view.rerender(<ChatBubble isOwn message={{ ...message, attachments: [{
+      id: 'pending-attachment:c1:0', kind: 'image', file_name: 'photo.jpg', mime_type: 'image/jpeg', local_uri: 'file:///cache/photo.jpg',
+    }] }} />);
+    await fireEvent(view.getByTestId('chat-auth-image'), 'load', { nativeEvent: { source: { width: 100, height: 200 } } });
+    const height = () => StyleSheet.flatten(view.getByTestId('chat-photo-frame').props.style).height;
+    const expanded = height();
+    await act(async () => { Dimensions.set({ window: { ...window, height: 480 } }); });
+    expect(height()).toBeLessThan(expanded);
+    await act(async () => { Dimensions.set({ window }); });
+    expect(height()).toBe(expanded);
+    await view.unmount();
+  } finally {
+    await act(async () => { Dimensions.set({ window: original }); });
+  }
+});
 
 it('keeps the reserved photo frame when a local preview becomes a server attachment', async () => {
   const view = await render(<ChatBubblePhoto uri="file://preview.jpg" maxWidth={300} maxHeight={240} radius={14} />);

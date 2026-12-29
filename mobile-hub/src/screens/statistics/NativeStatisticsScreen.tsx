@@ -7,9 +7,9 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { File, Paths } from 'expo-file-system';
 import {
   fetchStatistics,
@@ -84,7 +84,7 @@ function toneColor(tokens: FluentTokens, tone: 'success' | 'warning' | 'error'):
 }
 
 function CleaningCoverage({ totals, tokens }: { totals: PcCleaningStatistics['totals']; tokens: FluentTokens }) {
-  const { fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowLayout();
   const percent = Math.max(0, Math.min(100, totals.coverage_percent || 0));
   const color = tokens.scheme === 'dark' ? '#2ec8aa' : '#098472';
   return (
@@ -193,7 +193,7 @@ function StatisticsContent() {
   const userId = Number(user?.id || 0);
 
   const [tab, setTab] = useState<StatisticsTab>('pc');
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const wide = width / Math.max(1, fontScale) >= 760;
   const [periodDays, setPeriodDays] = useState(90);
   const [query, setQuery] = useState('');

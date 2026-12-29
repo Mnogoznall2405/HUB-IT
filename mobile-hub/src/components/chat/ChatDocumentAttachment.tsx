@@ -1,5 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowFontScale } from '../layout/useWindowLayout';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useChatAttachmentTransfer } from '../../chat/nativeChatAttachmentTransfers';
 import type { ChatAttachment } from '../../api/types';
@@ -81,7 +82,7 @@ export function ChatDocumentAttachment({
   onRetry?: () => void;
 }) {
   const { styles } = useChatStyles(createStyles);
-  const { fontScale } = useWindowDimensions();
+  const fontScale = useWindowFontScale();
   const narrow = width / fontScale < 205;
   const reduceMotion = useReducedMotion();
   // Progress ticks reach this row through the external store; the React prop

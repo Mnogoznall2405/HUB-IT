@@ -47,10 +47,10 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
 }: {
   item: ScanIncident;
   tokens: FluentTokens;
-  onToggleSelect?: () => void;
+  onToggleSelect?: (id: string) => void;
   selectionMode?: boolean;
   selected?: boolean;
-  onAck?: () => void;
+  onAck?: (incident: ScanIncident) => void;
   ackBusy?: boolean;
 }) {
   const severityColor = toneForSeverity(item.severity, tokens);
@@ -59,7 +59,7 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
   const host = item.hostname || 'Неизвестный компьютер';
   const isNew = String(item.status || '').toLowerCase() === 'new';
   const baseLabel = `${title}. ${scanSeverityLabel(item.severity)} важность. ${scanIncidentStatusLabel(item.status)}.`;
-  const interactive = Boolean(onToggleSelect);
+  const toggle = onToggleSelect ? () => onToggleSelect(item.id) : undefined;
   const showAck = Boolean(onAck) && isNew && !selectionMode;
   const body = (
     <>
@@ -84,11 +84,11 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
     }]}
     >
       <View style={styles.cardRow}>
-        {interactive ? (
+        {toggle ? (
           <Pressable
             testID={`native-scan-incident-${item.id}`}
-            onPress={selectionMode ? onToggleSelect : undefined}
-            onLongPress={!selectionMode ? onToggleSelect : undefined}
+            onPress={selectionMode ? toggle : undefined}
+            onLongPress={!selectionMode ? toggle : undefined}
             delayLongPress={420}
             accessibilityRole="button"
             accessibilityState={selectionMode ? { selected } : undefined}
@@ -103,7 +103,7 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
             {body}
           </View>
         )}
-        {selectionMode && interactive ? (
+        {selectionMode && toggle ? (
           <MaterialCommunityIcons
             name={selected ? 'checkbox-marked-circle' : 'checkbox-blank-circle-outline'}
             size={24}
@@ -115,7 +115,7 @@ export const NativeScanIncidentCard = memo(function NativeScanIncidentCard({
       {showAck ? (
         <Pressable
           testID={`native-scan-incident-ack-${item.id}`}
-          onPress={onAck}
+          onPress={() => onAck?.(item)}
           disabled={ackBusy}
           accessibilityRole="button"
           accessibilityLabel={`Подтвердить просмотр инцидента: ${title}`}

@@ -1,7 +1,7 @@
 import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -90,12 +90,18 @@ function first(value: string | string[] | undefined): string {
 }
 
 export function NativeCompanyStructureScreen() {
+  const access = useAuth();
+  // The tree, opened departments and local search results belong to one user.
+  return <CompanyStructureContent key={access.user?.id} access={access} />;
+}
+
+function CompanyStructureContent({ access }: { access: ReturnType<typeof useAuth> }) {
   const params = useLocalSearchParams<{ nodeId?: string | string[]; blockId?: string | string[] }>();
   const requestedNodeParam = first(params.nodeId);
   const requestedBlockParam = first(params.blockId);
   const requestedNodeRef = useRef(requestedNodeParam);
   const requestedBlockRef = useRef(requestedBlockParam);
-  const { user, hasPermission, offlineMode } = useAuth();
+  const { user, hasPermission, offlineMode } = access;
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
@@ -136,16 +142,28 @@ export function NativeCompanyStructureScreen() {
   const [peopleRevision, setPeopleRevision] = useState(0);
   const [offlinePeople, setOfflinePeople] = useState(new Map<string, NativeCompanyStructurePeopleSnapshot>());
   const userId = Number(user?.id || 0);
+  const activeReadMode = useRef<boolean | null>(null);
+  // A pending cache read must not start a request with the next account's
+  // credentials. A late mutation callback can also request a fresh tree.
+  useLayoutEffect(() => {
+    activeReadMode.current = canRead ? offlineMode : null;
+    return () => {
+      activeReadMode.current = null;
+      treeRequestRef.current += 1;
+      peopleRequestRef.current += 1;
+    };
+  }, [canRead, offlineMode, userId]);
+
   useEffect(() => {
     let active = true;
     setOfflinePeople(new Map());
-    if (offlineMode && userId) void readNativeEntitySnapshots<NativeCompanyStructurePeopleSnapshot>(
+    if (canRead && offlineMode && userId) void readNativeEntitySnapshots<NativeCompanyStructurePeopleSnapshot>(
       'company-structure-people', userId,
     ).then((snapshots) => {
       if (active) setOfflinePeople(new Map(snapshots.map((snapshot) => [snapshot.key, snapshot.data])));
     }).catch(() => undefined);
     return () => { active = false; };
-  }, [offlineMode, userId]);
+  }, [canRead, offlineMode, userId]);
 
   const treeIndex = useMemo(() => buildCompanyStructureIndex(tree), [tree]);
   const selectedNode = treeIndex.nodeById.get(selectedId) || null;
@@ -191,6 +209,7 @@ export function NativeCompanyStructureScreen() {
       setRefreshing(false);
       return;
     }
+    if (activeReadMode.current !== offlineMode) return;
     const requestId = ++treeRequestRef.current;
     if (refresh) setRefreshing(true); else setLoading(true);
     setError('');
@@ -258,6 +277,7 @@ export function NativeCompanyStructureScreen() {
       setPeopleLoading(false);
       return;
     }
+    if (activeReadMode.current !== offlineMode) return;
     if (!force) {
       const cached = peopleCacheRef.current.get(id);
       if (cached) {
@@ -341,6 +361,24 @@ export function NativeCompanyStructureScreen() {
     if (selectedId) void loadPeople(selectedId);
   }, [loadPeople, selectedId, treeRevision]);
 
+  // Normalize only during an active offline search. The cached lists do not
+  // change as the query is refined. Online searches never depend on them.
+  const offlineIndex = useMemo(() => {
+    if (!canRead || !offlineMode || !searchMode) return null;
+    const nodes = Array.from(treeIndex.nodeById.values(), node => ({
+      node,
+      text: `${companyNodeTitle(node)} ${node.person_name} ${node.person_position}`.toLocaleLowerCase('ru-RU'),
+    }));
+    const groups = Array.from(new Map([...offlinePeople, ...peopleCacheRef.current]), ([nodeId, { items }]) => ({
+      nodeId,
+      items,
+      fields: items.map(person => (
+        `${person.full_name} ${person.position} ${person.department} ${person.department_location}`.toLocaleLowerCase('ru-RU')
+      )),
+    }));
+    return { treeIndex, nodes, groups };
+  }, [canRead, offlineMode, offlinePeople, peopleRevision, searchMode, treeIndex]);
+
   useEffect(() => {
     const normalized = query.trim();
     if (normalized.length < 2 || !canRead) {
@@ -350,14 +388,17 @@ export function NativeCompanyStructureScreen() {
       setSearchLoading(false);
       return undefined;
     }
-    if (offlineMode) {
+    if (offlineIndex) {
       const needle = normalized.toLocaleLowerCase('ru-RU');
       searchRequestRef.current += 1;
       const localItems: CompanyStructureSearchItem[] = [];
-      treeIndex.nodeById.forEach((node) => {
-        const haystack = `${companyNodeTitle(node)} ${node.person_name} ${node.person_position}`.toLocaleLowerCase('ru-RU');
-        if (!haystack.includes(needle)) return;
-        const path = companyNodePathFromIndex(treeIndex, node.id).map((part) => ({ id: part.id, title: companyNodeTitle(part) }));
+      let total = 0;
+      const pathFor = (id: string) => companyNodePathFromIndex(offlineIndex.treeIndex, id)
+        .map(part => ({ id: part.id, title: companyNodeTitle(part) }));
+      offlineIndex.nodes.forEach(({ node, text }) => {
+        if (!text.includes(needle)) return;
+        total++;
+        if (total > SEARCH_LIMIT) return;
         localItems.push({
           kind: 'node',
           node_id: node.id,
@@ -367,14 +408,17 @@ export function NativeCompanyStructureScreen() {
           department_location: '',
           work_phones: [],
           work_emails: [],
-          path,
+          path: pathFor(node.id),
         });
       });
-      new Map([...offlinePeople, ...peopleCacheRef.current]).forEach((cachedPeople, nodeId) => {
-        const path = companyNodePathFromIndex(treeIndex, nodeId).map((part) => ({ id: part.id, title: companyNodeTitle(part) }));
-        cachedPeople.items.forEach((person) => {
-          const haystack = `${person.full_name} ${person.position} ${person.department} ${person.department_location}`.toLocaleLowerCase('ru-RU');
-          if (!haystack.includes(needle)) return;
+      offlineIndex.groups.forEach(({ nodeId, fields, items }) => {
+        let path: CompanyStructureSearchItem['path'] | undefined;
+        fields.forEach((text, index) => {
+          if (!text.includes(needle)) return;
+          total++;
+          if (total > SEARCH_LIMIT) return;
+          const person = items[index];
+          path ??= pathFor(nodeId);
           localItems.push({
             kind: 'person',
             node_id: nodeId,
@@ -388,8 +432,8 @@ export function NativeCompanyStructureScreen() {
           });
         });
       });
-      setSearchItems(localItems.slice(0, SEARCH_LIMIT));
-      setSearchTotal(localItems.length);
+      setSearchItems(localItems);
+      setSearchTotal(total);
       setSearchLoading(false);
       return undefined;
     }
@@ -411,7 +455,7 @@ export function NativeCompanyStructureScreen() {
       });
     }, SEARCH_DEBOUNCE_MS);
     return () => { clearTimeout(timer); searchRequestRef.current += 1; };
-  }, [canRead, offlineMode, offlinePeople, peopleRevision, query, treeIndex]);
+  }, [canRead, offlineIndex, query]);
 
   const closePeople = useCallback(() => {
     setPeopleOpen(false);

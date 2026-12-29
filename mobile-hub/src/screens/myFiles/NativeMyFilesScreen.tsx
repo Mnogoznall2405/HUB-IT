@@ -354,10 +354,45 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
         loadedScopeRef.current = '';
         setItems([]); setFolders([]); setBreadcrumbs([]); setCurrentFolder(null);
       }
-      const cacheable = !libraryId && view === 'files' && !currentFolderId;
-      if (!libraryId && userId && !cached) {
-        const snapshot = await readNativeCollectionSnapshot<NativeMyFilesInboxSnapshot>('my-files-lists', userId, signature)
-          || (cacheable ? await readNativeSnapshot<NativeMyFilesInboxSnapshot>('my-files-inbox', userId) : null);
+      if (libraryId) {
+        if (offlineMode) throw new Error('Для доступа к общим папкам нужна сеть.');
+        const page = await listMyFiles({ libraryId, folderId: currentFolderId, signal: controller.signal });
+        if (!current()) return;
+        if (page.library?.id !== libraryId) throw new Error('Общая папка недоступна.');
+        loadedScopeRef.current = signature;
+        setLibrary(page.library);
+        setItems(page.items); setFolders(page.folders); setBreadcrumbs(page.breadcrumbs); setCurrentFolder(page.folder);
+        setListUnavailable(false); setError('');
+        return;
+      }
+      const live = offlineMode ? null : Promise.allSettled([
+        view === 'trash'
+          ? listMyFilesTrash(controller.signal).then((trash) => ({
+            items: trash.items,
+            folders: trash.folders,
+            breadcrumbs: [] as MyFileFolder[],
+            folder: null as MyFileFolder | null,
+          }))
+          : listMyFiles({
+            folderId: view === 'files' ? currentFolderId : null,
+            view: view === 'recent' || view === 'favorites' ? view : '',
+            expiring: expiringActive,
+            signal: controller.signal,
+          }),
+        getMyFilesQuota(controller.signal),
+      ]);
+      const cacheable = view === 'files' && !currentFolderId;
+      if (userId && !cached) {
+        const disk = readNativeCollectionSnapshot<NativeMyFilesInboxSnapshot>('my-files-lists', userId, signature)
+          .then(snapshot => snapshot || (cacheable && current()
+            ? readNativeSnapshot<NativeMyFilesInboxSnapshot>('my-files-inbox', userId) : null))
+          .catch(() => null);
+        // A complete network result supersedes a pending disk read. Keep the
+        // snapshot as a fallback if either the list or the quota fails.
+        const snapshot = live ? await Promise.race([
+          disk,
+          live.then(([files, quota]) => files.status === 'fulfilled' && quota.status === 'fulfilled' ? null : disk),
+        ]) : await disk;
         if (!current()) return;
         if (snapshot) {
           cached = true;
@@ -371,38 +406,14 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
           setLoading(false);
         }
       }
-      if (libraryId && offlineMode) throw new Error('Для доступа к общим папкам нужна сеть.');
-      if (offlineMode) {
+      if (!live) {
         setListUnavailable(!cached);
         if (!cached && !silent) setError('Нет подключения и сохранённого списка файлов.');
         setLoading(false);
         setRefreshing(false);
         return;
       }
-      if (libraryId) {
-        const page = await listMyFiles({ libraryId, folderId: currentFolderId, signal: controller.signal });
-        if (!current()) return;
-        if (page.library?.id !== libraryId) throw new Error('Общая папка недоступна.');
-        loadedScopeRef.current = signature;
-        setLibrary(page.library);
-        setItems(page.items); setFolders(page.folders); setBreadcrumbs(page.breadcrumbs); setCurrentFolder(page.folder);
-        setListUnavailable(false); setError('');
-        return;
-      }
-      const listPromise = view === 'trash'
-        ? listMyFilesTrash(controller.signal).then((trash) => ({
-          items: trash.items,
-          folders: trash.folders,
-          breadcrumbs: [] as MyFileFolder[],
-          folder: null as MyFileFolder | null,
-        }))
-        : listMyFiles({
-          folderId: view === 'files' ? currentFolderId : null,
-          view: view === 'recent' || view === 'favorites' ? view : '',
-          expiring: expiringActive,
-          signal: controller.signal,
-        });
-      const [filesResult, quotaResult] = await Promise.allSettled([listPromise, getMyFilesQuota(controller.signal)]);
+      const [filesResult, quotaResult] = await live;
       if (!current()) return;
       const errors: string[] = [];
       setListUnavailable(filesResult.status === 'rejected');
@@ -500,11 +511,11 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
   }, [loadData]);
 
   const hasProcessing = useMemo(() => items.some(isMyFileProcessing), [items]);
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!hasProcessing || offlineMode || !appActive) return undefined;
     const timer = setInterval(() => { void loadData({ silent: true, poll: true }); }, PROCESSING_POLL_MS);
     return () => clearInterval(timer);
-  }, [appActive, hasProcessing, loadData, offlineMode]);
+  }, [appActive, hasProcessing, loadData, offlineMode]));
 
   const selectView = useCallback((next: MyFilesViewMode) => {
     setView(next);

@@ -1,8 +1,12 @@
 import { russianDateFormat } from '../../utils/formatTime';
 import { identityColor } from '../../theme/workspaceTokens';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useMemo, useState, type ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useMemo, type ReactNode } from 'react';
+import Animated from 'react-native-reanimated';
+import { useMotionActive } from '../ui/useMotionActive';
+import { useDisclosureMotion } from '../ui/useDisclosureMotion';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { MailAttachment, MailMessageDetail } from '../../api/mailApi';
 import { getNativeMailAttachmentImageSource, getNativeMailAttachmentVisual } from '../../mail/nativeMailAttachmentVisual';
 import { getVisibleNativeMailAttachments } from '../../mail/nativeMailAttachments';
@@ -50,8 +54,9 @@ function MailCardContent({
   onSaveAllAttachments,
   attachmentsAnchorRef,
 }: MailCardProps) {
-  const [detailsExpanded, setDetailsExpanded] = useState(false);
-  const { width, fontScale } = useWindowDimensions();
+  const active = useMotionActive();
+  const { expanded: detailsExpanded, toggle, arrow, visible, clipProps, bodyProps } = useDisclosureMotion(active);
+  const { width, fontScale } = useWindowLayout();
   const narrow = width / fontScale < 360;
   const ownFolder = ['sent', 'drafts'].includes(String(message.folder || '').trim().toLowerCase());
   const recipientGroups = useMemo(() => [
@@ -100,7 +105,7 @@ function MailCardContent({
             accessibilityRole="button"
             accessibilityLabel={`Письмо от ${sender}${toSummary.text ? `, кому ${toSummary.text}` : ''}${ccSummary.text ? `, копия ${ccSummary.text}` : ''}. ${detailsExpanded ? 'Скрыть' : 'Показать'} сведения об адресатах`}
             accessibilityState={{ expanded: detailsExpanded }}
-            onPress={() => setDetailsExpanded((current) => !current)}
+            onPress={toggle}
             style={[styles.recipientSummary, showFlatReader ? styles.readerRecipientSummary : null]}
           >
             {showFlatReader ? (
@@ -137,23 +142,29 @@ function MailCardContent({
                 ) : null}
               </View>
             )}
-            <MaterialCommunityIcons name={detailsExpanded ? 'chevron-up' : 'chevron-down'} size={18} color={tokens.iconMuted} />
+            <Animated.View pointerEvents="none" style={arrow}>
+              <MaterialCommunityIcons name="chevron-down" size={18} color={tokens.iconMuted} />
+            </Animated.View>
           </Pressable>
         </View>
       </View>
-      {detailsExpanded ? (
-        <View testID="native-mail-recipient-details-expanded" style={[styles.recipientDetails, showFlatReader ? styles.readerRecipientDetails : null, { backgroundColor: tokens.panelInset }]}> 
-          {senderEmail ? <View style={styles.recipientDetailRow}>
-            <Text style={[styles.recipientDetailLabel, { color: tokens.textTertiary }]}>От кого</Text>
-            <Text selectable style={[styles.recipientDetailValue, { color: tokens.textPrimary }]}>{senderEmail}</Text>
-          </View> : null}
-          {recipientGroups.map((group) => (
-            <View key={group.label} style={styles.recipientDetailRow}>
-              <Text style={[styles.recipientDetailLabel, { color: tokens.textTertiary }]}>{group.label}</Text>
-              <Text selectable style={[styles.recipientDetailValue, { color: tokens.textPrimary }]}>{group.values.join(', ')}</Text>
+      {visible ? (
+        <Animated.View {...clipProps}>
+          <View {...bodyProps}>
+            <View testID="native-mail-recipient-details-expanded" style={[styles.recipientDetails, showFlatReader ? styles.readerRecipientDetails : null, { backgroundColor: tokens.panelInset }]}>
+              {senderEmail ? <View style={styles.recipientDetailRow}>
+                <Text style={[styles.recipientDetailLabel, { color: tokens.textTertiary }]}>От кого</Text>
+                <Text selectable style={[styles.recipientDetailValue, { color: tokens.textPrimary }]}>{senderEmail}</Text>
+              </View> : null}
+              {recipientGroups.map((group) => (
+                <View key={group.label} style={styles.recipientDetailRow}>
+                  <Text style={[styles.recipientDetailLabel, { color: tokens.textTertiary }]}>{group.label}</Text>
+                  <Text selectable style={[styles.recipientDetailValue, { color: tokens.textPrimary }]}>{group.values.join(', ')}</Text>
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
+          </View>
+        </Animated.View>
       ) : null}
       {!compact && !reader ? <Text style={[styles.subject, { color: tokens.textPrimary }]}>{mailSubject(message)}</Text> : null}
       {readerAccessory}

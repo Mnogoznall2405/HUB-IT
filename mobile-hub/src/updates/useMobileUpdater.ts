@@ -32,6 +32,7 @@ import {
   openUnknownSourcesSettings,
   pauseMobileUpdateDownload,
   startBackgroundMobileUpdate,
+  verificationProgress,
   type MobileUpdateProgress,
 } from './mobileUpdateInstaller';
 
@@ -65,7 +66,7 @@ function initialState(): MobileUpdaterState {
     progress: 0,
     bytesWritten: 0,
     totalBytes: 0,
-    message: 'Проверяем актуальную версию приложения.',
+    message: 'Проверьте, доступна ли новая версия.',
     canOpenInstallerSettings: false,
     required: false,
     lastCheckedAt: null,
@@ -103,12 +104,15 @@ export function shouldAutoCheckMobileUpdate(input: {
 
 function progressMessage(feed: MobileUpdateFeed, phase: MobileUpdateProgress['phase']): string {
   if (phase === 'downloading') return `Скачиваем версию ${feed.version}…`;
-  if (phase === 'verifying') return 'Проверяем размер и SHA-256 APK…';
+  if (phase === 'verifying') return 'Сверяем контрольную сумму файла (SHA-256)…';
   return 'Открываем системный установщик Android…';
 }
 
 const BACKGROUND_QUEUED_MESSAGE = 'Ожидаем сеть или запуск загрузки Android. Приложение можно свернуть.';
-const BACKGROUND_RUNNING_MESSAGE = 'Загрузка продолжится в фоне.';
+const BACKGROUND_RUNNING_MESSAGE = 'Загрузка продолжится, если свернуть приложение.';
+const BACKGROUND_WAITING_MESSAGE = 'Ждём данные от сервера. Загрузка продолжится автоматически.';
+const PROGRESS_INTERVAL_MS = 250;
+const STALL_MS = 4000;
 
 function readyToInstallMessage(version: string): string {
   return `Версия ${version} скачана и проверена. Нажмите «Установить».`;
@@ -187,7 +191,13 @@ export function useMobileUpdaterController() {
           });
         }
 
-        const cached = await inspectMobileUpdateDownload(feed);
+        const cached = await inspectMobileUpdateDownload(feed, checked => {
+          updateState(current => ({
+            ...current, feed, required, status: 'verifying',
+            ...verificationProgress(feed, checked),
+            message: progressMessage(feed, 'verifying'),
+          }));
+        });
         const backgroundKind = cached.kind === 'queued' || cached.kind === 'running' ? cached.kind : undefined;
         // WorkManager downloads survive process restarts: a check that finds
         // one already running attaches to it instead of starting over.
@@ -206,7 +216,7 @@ export function useMobileUpdaterController() {
           bytesWritten: cached.bytesWritten,
           totalBytes: cached.totalBytes,
           lastCheckedAt: checkedAt,
-          message: required
+          message: required && status === 'available'
             ? `Эта сборка больше не совместима с сервером. Установите HUB-IT ${feed.version}.`
             : cachedDownloadMessage(cached.kind, feed.version),
         });
@@ -250,6 +260,7 @@ export function useMobileUpdaterController() {
     if (current.checkFailed) return checkForUpdate();
     if (feed !== current.feed || !hasPendingMobileUpdate(current)) return current;
     if (current.status === 'checking' || checkInFlightRef.current) return current;
+    const prepared = current.status === 'ready' || current.canOpenInstallerSettings;
     installInFlightRef.current = true;
     installerStartedRef.current = false;
     // The busy state is latched synchronously — before the first await — so
@@ -257,15 +268,19 @@ export function useMobileUpdaterController() {
     updateState((latest) => ({
       ...latest,
       feed,
-      status: latest.status === 'ready' ? 'verifying' : 'downloading',
-      message: progressMessage(feed, latest.status === 'ready' ? 'verifying' : 'downloading'),
+      status: prepared ? 'verifying' : 'downloading',
+      progress: latest.status === 'paused' ? latest.progress : 0,
+      bytesWritten: latest.status === 'paused' ? latest.bytesWritten : 0,
+      totalBytes: feed.sizeBytes,
+      message: progressMessage(feed, prepared ? 'verifying' : 'downloading'),
       canOpenInstallerSettings: false,
     }));
     try {
-      if (current.status === 'ready') {
+      if (prepared) {
         await installPreparedMobileUpdate(feed, (progress) => applyProgress(feed, progress));
       } else if (hasBackgroundUpdateSupport()) {
-        const started = await startBackgroundMobileUpdate(feed);
+        const started = await startBackgroundMobileUpdate(feed, checked =>
+          applyProgress(feed, verificationProgress(feed, checked)));
         if (started.kind === 'ready') {
           return updateState((latest) => ({
             ...latest,
@@ -395,23 +410,7 @@ export function useMobileUpdaterController() {
     const current = stateRef.current;
     if (reopenAfterSettingsRef.current && current.feed) {
       reopenAfterSettingsRef.current = false;
-      try {
-        await installPreparedMobileUpdate(current.feed, (progress) => applyProgress(current.feed!, progress));
-        if (stateRef.current.status === 'ready') return stateRef.current;
-        return updateState((latest) => ({
-          ...latest,
-          status: 'installing',
-          message: 'Подтвердите обновление в системном установщике Android.',
-          canOpenInstallerSettings: false,
-        }));
-      } catch (error) {
-        return updateState((latest) => ({
-          ...latest,
-          status: 'error',
-          message: getMobileUpdateErrorMessage(error),
-          canOpenInstallerSettings: true,
-        }));
-      }
+      return installUpdate(current.feed);
     }
     if (current.status === 'installing' && current.feed) {
       return updateState({
@@ -421,7 +420,7 @@ export function useMobileUpdaterController() {
       });
     }
     return current;
-  }, [applyProgress, updateState]);
+  }, [installUpdate, updateState]);
 
   // Keep the same polling effect alive while adopting a completed file.
   const backgroundActive = (state.status === 'downloading' || state.status === 'verifying')
@@ -434,23 +433,19 @@ export function useMobileUpdaterController() {
     let cancelled = false;
     let syncing = false;
     let failures = 0;
+    let lastChange = Date.now();
+    let lastPoll = 0;
     const sync = async () => {
       if (cancelled || syncing || AppState.currentState !== 'active') return;
       syncing = true;
+      lastPoll = Date.now();
       try {
         // Only the native job is queried while polling: the full inspect
         // (SecureStore + directory scan) belongs to the initial feed check.
-        const snapshot = await inspectBackgroundWork(feed, () => {
+        const snapshot = await inspectBackgroundWork(feed, checked => {
           const latest = stateRef.current;
           if (cancelled || latest.feed !== feed || !latest.backgroundState) return;
-          updateState({
-            ...latest,
-            status: 'verifying',
-            message: progressMessage(feed, 'verifying'),
-            progress: 1,
-            bytesWritten: feed.sizeBytes,
-            totalBytes: feed.sizeBytes,
-          });
+          applyProgress(feed, verificationProgress(feed, checked));
         });
         if (cancelled) return;
         failures = 0;
@@ -487,19 +482,20 @@ export function useMobileUpdaterController() {
             totalBytes: snapshot.totalBytes,
             message: 'Загрузка приостановлена. Нажмите «Продолжить».',
           });
-        } else if (
-          (snapshot.kind === 'queued' || snapshot.kind === 'running')
-          && (latest.backgroundState !== snapshot.kind
-            || latest.bytesWritten !== snapshot.bytesWritten
-            || latest.totalBytes !== snapshot.totalBytes)
-        ) {
+        } else {
+          const changed = latest.backgroundState !== snapshot.kind || latest.bytesWritten !== snapshot.bytesWritten;
+          if (changed) lastChange = Date.now();
+          const message = snapshot.kind === 'queued' ? BACKGROUND_QUEUED_MESSAGE
+            : snapshot.bytesWritten === snapshot.totalBytes ? 'Завершаем запись файла…'
+            : Date.now() - lastChange >= STALL_MS ? BACKGROUND_WAITING_MESSAGE : BACKGROUND_RUNNING_MESSAGE;
+          if (!changed && latest.message === message) return;
           updateState({
             ...latest,
             backgroundState: snapshot.kind,
-            progress: snapshot.totalBytes > 0 ? snapshot.bytesWritten / snapshot.totalBytes : latest.progress,
+            progress: snapshot.bytesWritten / feed.sizeBytes,
             bytesWritten: snapshot.bytesWritten,
-            totalBytes: snapshot.totalBytes,
-            message: snapshot.kind === 'queued' ? BACKGROUND_QUEUED_MESSAGE : BACKGROUND_RUNNING_MESSAGE,
+            totalBytes: feed.sizeBytes,
+            message,
           });
         }
       } catch (error) {
@@ -532,8 +528,11 @@ export function useMobileUpdaterController() {
     };
     void sync();
     const interval = setInterval(() => {
-      if (AppState.currentState === 'active') void sync();
-    }, 1500);
+      // Fast transfers need intermediate samples. Back off during network waits and retries.
+      const now = Date.now();
+      if ((failures || lastPoll - lastChange >= STALL_MS) && now - lastPoll < 1500) return;
+      void sync();
+    }, PROGRESS_INTERVAL_MS);
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') void sync();
     });
@@ -542,7 +541,7 @@ export function useMobileUpdaterController() {
       clearInterval(interval);
       subscription?.remove?.();
     };
-  }, [backgroundActive, backgroundFeed, updateState]);
+  }, [applyProgress, backgroundActive, backgroundFeed, updateState]);
 
   return useMemo(() => ({
     state,

@@ -41,8 +41,8 @@ import { isAiConversation, resolveAiBotForConversation } from '../../chat/chatAi
 import { groupMentionAllCandidate, groupPostingBlockReason } from '../../chat/chatModels';
 import { useAiAgentAccess } from '../../chat/useAiAgentAccess';
 import type { ChatMenuAnchor } from '../../chat/chatMessageMenuLayout';
+import { readChatFrame } from '../../chat/chatPhotoOrigin';
 import { useAuth } from '../../auth/AuthContext';
-import { hapticSelection } from '../../native/haptics';
 import {
   applyReactionEnvelope,
   buildChatThreadRowDecorations,
@@ -66,7 +66,7 @@ import {
   setActiveNativeChatConversationId,
   subscribeNativeChatConversationRead,
 } from '../../chat/chatActiveConversation';
-import { nextChatThreadBackAction } from '../../chat/chatGestures';
+import { CHAT_BACK_RECOVERY_MS, nextChatThreadBackAction } from '../../chat/chatGestures';
 import { noteThreadMessageCount } from '../../diagnostics/uiTiming';
 import { useRenderTiming } from '../../diagnostics/perfProbes';
 import { consumeIncomingShare } from '../../share/incomingShare';
@@ -95,7 +95,6 @@ import {
 import {
   canDeleteSelectedMessages,
   canReplyToSelectedMessages,
-  canSelectChatMessage,
   getSelectedMessagesCopyText,
   selectedMessagesFromIds,
   startMessageSelection,
@@ -127,7 +126,7 @@ import { useThreadBack } from './useThreadBack';
 import { useThreadRender } from './useThreadRender';
 import { ChatThreadOverlays } from './ChatThreadOverlays';
 import { NativeToastHost, showNativeToast } from '../../components/nativeToast';
-import { ChatConfirmHost } from '../../components/chat/ChatConfirmDialog';
+import { ChatConfirmHost, confirmChatAction } from '../../components/chat/ChatConfirmDialog';
 import { useUnsavedFormGuard } from '../../navigation/useUnsavedFormGuard';
 import { getPinnedChatMessageId, setPinnedChatMessageId } from '../../chat/chatPinnedMessages';
 import {
@@ -148,7 +147,11 @@ import { ChatParticipantProfileSheet } from '../../components/chat/ChatParticipa
 import { ChatMemberPickerSheet, ChatRenameSheet } from '../../components/chat/ChatGroupEditSheets';
 import { ChatHeader } from '../../components/chat/ChatHeader';
 import { TypingDots } from '../../components/chat/TypingDots';
-import { ChatJumpToBottomButton } from '../../components/chat/ChatJumpToBottomButton';
+import { ChatJumpButton } from '../../components/chat/ChatJumpToBottomButton';
+import { ChatOptionsSheet } from '../../components/chat/ChatOptionsSheet';
+import { ChatScrollDate } from '../../components/chat/ChatScrollDate';
+import { ChatAppearanceContext, chatWallpapers, useThreadAppearance } from '../../chat/chatAppearance';
+import { scheduleText, sendQuietText } from '../../api/chatDeliveryOptions';
 import { ChatThreadSkeleton } from '../../components/chat/ChatListSkeleton';
 import { ChatMediaViewer } from '../../components/chat/ChatMediaViewer';
 import { ChatAttachmentActionsSheet } from '../../components/chat/ChatAttachmentActionsSheet';
@@ -244,10 +247,12 @@ function ChatEmptyState({ message }: { message: string }) {
 }
 
 export function NativeChatThreadScreen({
+  onEmbeddedBack,
   conversationId,
   messageId,
   shareId,
 }: {
+  onEmbeddedBack?: () => void;
   conversationId: string;
   messageId?: string;
   shareId?: string;
@@ -256,6 +261,10 @@ export function NativeChatThreadScreen({
   const chatTokens = useChatTokens();
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
   const { user, hasPermission, offlineMode } = useAuth();
+  const look = useThreadAppearance(user?.id || 0, conversationId);
+  const { appearance, save: saveAppearance } = look;
+  const wallpaper = chatWallpapers[appearance.wallpaper][chatTokens.scheme === 'dark' ? 2 : 1] || chatTokens.threadBg;
+  const [options, setOptions] = useState<'appearance' | 'send' | null>(null);
   const historySessionGeneration = useMemo(() => getNativeChatThreadHistoryGeneration(), [user?.id]);
 
   const [conversation, setConversation] = useState<ChatConversationSummary | null>(null);
@@ -290,6 +299,7 @@ export function NativeChatThreadScreen({
   useEffect(() => { noteThreadMounted(); }, [conversationId]);
   const serverPinKnownRef = useRef(false);
   const listRef = useRef<FlatList<ChatMessage>>(null);
+  const listViewport = useRef<View>(null);
 
   const nearBottomRef = useRef(!messageId);
   const markedReadRef = useRef('');
@@ -321,14 +331,18 @@ export function NativeChatThreadScreen({
     messages,
   });
   const {
+    draftReadComplete,
     draftHydrated,
+    unconfirmed,
+    setAttempt,
     draftError,
     setDraftError,
     text,
     setText,
     setTextState,
     textRevisionRef,
-    draftBeforeEditRef,
+    beforeEdit,
+    savedDelivery,
     composerMode,
     setComposerMode,
     pendingComposerSendRef,
@@ -351,14 +365,48 @@ export function NativeChatThreadScreen({
     stopOutgoingTyping,
     handleComposerText,
     mentionQuery,
-    startReply,
-    startEdit,
+    startReply: beginReply,
+    startEdit: beginEdit,
     cancelComposerMode,
     handleVoiceRecordingChange,
   } = composerState;
   const [people, setPeople] = useState<MessagePeopleTarget | null>(null);
   const [actionMessage, setActionMessage] = useState<ChatMessage | null>(null);
   const [actionAnchor, setActionAnchor] = useState<ChatMenuAnchor | null>(null);
+  const measureBubble = actionAnchor?.measure;
+  const checkMenuPosition = useCallback(() => {
+    if (!measureBubble) return;
+    const rect = measureBubble() ?? { x: 0, y: 0, width: 0, height: 0 };
+    const list = readChatFrame(listViewport.current);
+    const clip = list ? { top: list.y, bottom: list.y + list.height } : undefined;
+    setActionAnchor(current => {
+      if (current?.measure !== measureBubble) return current;
+      if (rect.x === current.x && rect.y === current.y && rect.width === current.width
+        && rect.height === current.height && clip?.top === current.clip?.top
+        && clip?.bottom === current.clip?.bottom) return current;
+      return { ...current, ...rect, clip };
+    });
+  }, [measureBubble]);
+  // Measure only while the menu is open. The header, keyboard and list may
+  // all move independently of the overlay, including during initial sync.
+  useLayoutEffect(checkMenuPosition, [checkMenuPosition, messages]);
+  useLayoutEffect(() => {
+    if (!actionMessage) {
+      setActionAnchor(null);
+      return;
+    }
+    const live = messages.find(item => item.id === actionMessage.id && item.conversation_id === conversationId);
+    if (!live || Boolean(live.is_deleted) !== Boolean(actionMessage.is_deleted)
+      || (live.body_text ?? '') !== (actionMessage.body_text ?? '')) {
+      setActionMessage(null);
+      setActionAnchor(null);
+      return;
+    }
+    if (live !== actionMessage) setActionMessage(live);
+  }, [actionMessage, conversationId, messages]);
+  useEffect(() => {
+    setOptions(null);
+  }, [sendScope]);
   const [attachmentTransfers, setAttachmentTransfers] = useState<Record<string, ChatAttachmentTransfer>>({});
   const attachmentTransfersRef = useRef<Record<string, ChatAttachmentTransfer>>({});
   attachmentTransfersRef.current = attachmentTransfers;
@@ -384,7 +432,6 @@ export function NativeChatThreadScreen({
     selectedMessageIds,
     selectedMessages,
     clearSelection,
-    startSelection,
     toggleSelection,
     copySelected,
     deleteSelected,
@@ -392,6 +439,10 @@ export function NativeChatThreadScreen({
   } = selection;
   const [holdVisiblePosition, setHoldVisiblePosition] = useState(false);
 
+  const draftMessage = (message: ChatMessage) => ({
+    id: message.id, conversation_id: conversationId, sender_user_id: message.sender_user_id,
+    sender: message.sender, body_text: message.body_text, kind: message.kind, is_deleted: message.is_deleted,
+  });
   const draftAutosave = useNativeChatDraftAutosave(
     Number(user?.id || 0), conversationId, text,
     draftHydrated,
@@ -399,18 +450,18 @@ export function NativeChatThreadScreen({
       ? error.message
       : 'Черновик не сохранён. Не закрывайте диалог до отправки или повторного сохранения.'),
     {
-      mode: composerMode ? { type: composerMode.type, message: {
-        id: composerMode.message.id, conversation_id: conversationId,
-        sender_user_id: composerMode.message.sender_user_id, sender: composerMode.message.sender,
-        body_text: composerMode.message.body_text, kind: composerMode.message.kind, is_deleted: composerMode.message.is_deleted,
-      } } : undefined,
-      beforeEditText: composerMode?.type === 'edit' ? draftBeforeEditRef.current : undefined,
+      mode: composerMode ? { type: composerMode.type, message: draftMessage(composerMode.message) } : undefined,
+      beforeEditText: beforeEdit?.text,
+      beforeEditReply: beforeEdit?.reply ? draftMessage(beforeEdit.reply) : undefined,
+      unconfirmed: savedDelivery,
       files: attachmentDraftFiles.length ? attachmentDraftFiles : undefined,
     },
     textRevisionRef.current,
   );
   const { requestLeave } = useUnsavedFormGuard(
     Boolean(text.length || composerMode || attachmentDraftFiles.length) && !draftAutosave.saved,
+    false,
+    { rearmAfterMs: CHAT_BACK_RECOVERY_MS },
   );
   const leaveInFlightRef = useRef(false);
   useNativeChatOutboxMessages(outbox, Number(user?.id || 0), conversationId,
@@ -598,6 +649,7 @@ export function NativeChatThreadScreen({
     setHasOlder,
     setOlderCursor,
     loadInitial,
+    refreshConversation,
     loadOlder,
     loadNewer,
     syncLatestMessages,
@@ -678,7 +730,7 @@ export function NativeChatThreadScreen({
     user,
     offlineMode,
     mountedRef,
-    loadGenerationRef,
+    refreshConversation,
     isCurrentSendScope,
     conversation,
     mentionQuery,
@@ -798,14 +850,27 @@ export function NativeChatThreadScreen({
     runSearch,
     setSearchResults,
     setSearchCompleted,
+    closeSearch,
   } = searchState;
+  // Result navigation occupies the composer slot until the search closes.
+  const startReply = useCallback((message: ChatMessage, quote?: string) => {
+    const started = beginReply(message, quote);
+    if (started && searchOpen) closeSearch();
+    return started;
+  }, [beginReply, closeSearch, searchOpen]);
+  const startEdit = useCallback((message: ChatMessage) => {
+    const started = beginEdit(message);
+    if (started && searchOpen) closeSearch();
+    return started;
+  }, [beginEdit, closeSearch, searchOpen]);
   const {
     focusSearchResult,
     focusMessageById,
     jumpToBottom,
-    returnAnchorId,
+    returnDepth,
     returnToAnchor,
     handleViewableItemsChanged,
+    dateBadge,
     handleMessageListEndReached,
     handleMessageListScroll,
     handleMessageScrollFailure,
@@ -911,6 +976,7 @@ export function NativeChatThreadScreen({
     closeThreadLayer,
     handleThreadBack,
   } = useThreadBack({
+    onEmbeddedBack,
     conversationId,
     userId: user?.id,
     offlineMode,
@@ -931,6 +997,11 @@ export function NativeChatThreadScreen({
     search: searchState,
     attachments,
   });
+
+  const handleSwipeBack = useCallback(() => {
+    handleThreadBack();
+    return leaveInFlightRef.current;
+  }, [handleThreadBack]);
 
   // The shell can reuse this screen instance for another conversation
   // (in-place conversationId switch). useThreadHistory owns messages/title;
@@ -988,7 +1059,7 @@ export function NativeChatThreadScreen({
     setPeople({ message, emoji });
   }, []);
 
-  const { renderMessage, renderLiftedBubble } = useThreadRender({
+  const { renderMessage } = useThreadRender({
     conversation,
     userId: user?.id,
     canWrite,
@@ -1015,7 +1086,6 @@ export function NativeChatThreadScreen({
     cancelAttachmentTransfer,
     retryAttachmentTransfer,
     startReply,
-    startSelection,
     toggleReaction,
     toggleSelection,
     showReactionUsers,
@@ -1047,6 +1117,93 @@ export function NativeChatThreadScreen({
     ? `Ответ: ${composerMode.message.sender?.full_name || composerMode.message.sender?.username || 'сообщение'}`
     : undefined;
   const openComposerSource = composerMode ? () => { void focusMessageById(composerMode.message.id); } : undefined;
+  const sendAfterUnconfirmed = async () => {
+    const revision = textRevisionRef.current;
+    const accepted = await confirmChatAction({
+      title: 'Отправить ещё раз?',
+      message: 'Сервер мог принять прошлый запрос. Проверьте переписку и отложенные сообщения. Повторная отправка будет обычной, с уведомлением.',
+      confirmText: 'Отправить сейчас',
+    });
+    if (accepted && isCurrentSendScope() && revision === textRevisionRef.current) await sendMessage();
+  };
+  const deliverWithOptions = async (when: Date | null) => {
+    if (!draftHydrated || !canWrite || isAi || !isCurrentSendScope() || composerBusyRef.current || pendingComposerSendRef.current
+      || composerMode?.type === 'edit' || composerMode?.message.is_deleted || !text.trim() || attachmentDraftFiles.length) {
+      throw new Error('Проверьте текст сообщения и подключение к сети.');
+    }
+    const revision = textRevisionRef.current;
+    const replyId = composerMode?.message.id;
+    const body = text.trim();
+    if (unconfirmed && (Boolean(when) !== (unconfirmed.kind === 'schedule') || !unconfirmed.id)) {
+      throw new Error('Проверьте очередь и историю чата перед новой отправкой.');
+    }
+    const id = unconfirmed?.id ?? createClientMessageId();
+    const delivery = unconfirmed ?? (when
+      ? { kind: 'schedule' as const, id, at: when.getTime() }
+      : { kind: 'quiet' as const, id });
+    setComposerBusy(true);
+    stopOutgoingTyping();
+    try {
+      setAttempt({ body, replyId, delivery });
+      try {
+        await draftAutosave.persistDelivery(delivery);
+      } catch {
+        if (!unconfirmed && isCurrentSendScope()) setAttempt(null);
+        throw new Error('Не удалось сохранить черновик. Сообщение не отправлено.');
+      }
+      if (!isCurrentSendScope() || textRevisionRef.current !== revision) return;
+      let title = 'Сообщение отправлено';
+      let detail = 'Без push-уведомления';
+      let terminalError = '';
+      try {
+        if (delivery.kind === 'schedule') {
+          const at = new Date(delivery.at);
+          const { status, when: serverTime } = await scheduleText(conversationId, body, at, id, replyId);
+          if (!isCurrentSendScope()) return;
+          if (status === 'failed' || status === 'cancelled') {
+            setAttempt(null);
+            terminalError = status === 'failed' ? 'Не доставлено. Проверьте очередь отложенных сообщений.' : 'Отправка отменена.';
+          }
+          title = status === 'sent' ? 'Сообщение уже отправлено'
+            : status === 'sending' ? 'Сообщение отправляется' : 'Отправка запланирована';
+          detail = serverTime.toLocaleString('ru-RU');
+        } else {
+          const saved = await sendQuietText(conversationId, body, id, replyId);
+          if (!isCurrentSendScope()) return;
+          setMessages(current => mergeMessages(current, saved, user?.id));
+          requestBottomAnchor('own-send');
+        }
+      } catch (error) {
+        const status = (error as { response?: { status?: number } })?.response?.status;
+        if (delivery.kind === 'schedule' && status === 409) {
+          throw new Error('Время или содержимое сообщения изменилось на сервере. Проверьте очередь отложенных сообщений.');
+        }
+        // The schedule route checks saved attempts before validating the time.
+        // A rejected date means no job was created for this request.
+        if (delivery.kind === 'schedule' && status === 422) {
+          if (isCurrentSendScope()) setAttempt(null);
+          throw error;
+        }
+        if (!unconfirmed && status && status >= 400 && status < 500 && status !== 408 && status !== 409) {
+          if (isCurrentSendScope()) setAttempt(null);
+          throw error;
+        }
+        if (delivery.kind === 'schedule' && (!status || status === 408 || status >= 500)) {
+          throw new Error('Нет подтверждения. Повторите запрос с тем же временем или проверьте очередь.');
+        }
+        throw error;
+      }
+      if (terminalError) throw new Error(terminalError);
+      setAttempt(null);
+      if (textRevisionRef.current === revision) {
+        setText('');
+        setComposerMode(null);
+      }
+      showNativeToast(title, detail);
+    } finally {
+      if (isCurrentSendScope()) setComposerBusy(false);
+    }
+  };
   const mentionSuggestions = canCompose && mentionQuery !== null && composerMode?.type !== 'edit' ? (
     <ChatMentionSuggestions
       users={mentionAllCandidate ? [mentionAllCandidate, ...chatUsers] : chatUsers}
@@ -1062,17 +1219,18 @@ export function NativeChatThreadScreen({
     || undefined;
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+    <ChatAppearanceContext.Provider value={appearance}>
+    <SafeAreaView style={styles.safeArea} edges={onEmbeddedBack ? [] : ['top', 'left', 'right']}>
       <ChatInteractiveBackGesture
-        enabled={!selectedMessageIds.length && !mediaViewer && !voiceRecording}
-        onBack={handleThreadBack}
+        enabled={!onEmbeddedBack && !selectedMessageIds.length && !mediaViewer && !voiceRecording}
+        onBack={handleSwipeBack}
       >
       <View
         testID="native-chat-thread-keyboard"
         style={styles.container}
       >
         <View
-          style={[styles.container, actionMessage && styles.menuBackground]}
+          style={styles.container}
           importantForAccessibility={actionMessage ? 'no-hide-descendants' : 'auto'}
           accessibilityElementsHidden={Boolean(actionMessage)}
         >
@@ -1098,6 +1256,7 @@ export function NativeChatThreadScreen({
           />
         ) : searchOpen ? null : (
           <ChatHeader
+            hideBack={Boolean(onEmbeddedBack)}
             title={title}
             subtitle={headerSubtitle}
             subtitleExtra={typingLine ? <TypingDots /> : undefined}
@@ -1111,6 +1270,11 @@ export function NativeChatThreadScreen({
               setSearchCompleted(false);
             }}
             onOpenInfo={openConversationInfo}
+            onOptions={() => {
+              Keyboard.dismiss();
+              if (look.failed) look.retry();
+              setOptions('appearance');
+            }}
           />
         )}
         {searchOpen ? (
@@ -1132,6 +1296,7 @@ export function NativeChatThreadScreen({
               setSearchCompleted(false);
             }}
             results={searchResults}
+            onLoadMore={searchState.hasMore ? () => void searchState.loadMore() : undefined}
             loading={searching}
             searched={searchCompleted}
             onSelect={(message, index) => void focusSearchResult(message, index)}
@@ -1190,14 +1355,14 @@ export function NativeChatThreadScreen({
         ) : (
           <Animated.View style={[styles.listWrap, listKeyboardStyle]}>
             {/* Keep jump actions inside the actual list viewport, above the keyboard and any composer height. */}
-            <View style={styles.listWrap}>
-              <Image
+            <View ref={listViewport} style={[styles.listWrap, { backgroundColor: wallpaper }]}>
+              {appearance.wallpaper !== 'plain' ? <Image
                 source={CHAT_THREAD_PATTERN_SOURCE[chatTokens.scheme]}
                 style={styles.pattern}
                 resizeMode="repeat"
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
-              />
+              /> : null}
               <FlatList
                 ref={listRef}
                 testID="native-chat-message-list"
@@ -1209,11 +1374,24 @@ export function NativeChatThreadScreen({
                 extraData={`${unreadBoundaryId}|${canWrite}|${offlineMode}`}
                 onEndReached={handleMessageListEndReached}
                 onEndReachedThreshold={0.35}
-                onScroll={handleMessageListScroll}
+                onScroll={actionMessage ? event => {
+                  handleMessageListScroll(event);
+                  checkMenuPosition();
+                } : handleMessageListScroll}
+                onScrollBeginDrag={() => dateBadge.current?.start()}
+                onScrollEndDrag={() => dateBadge.current?.stop()}
+                onMomentumScrollBegin={() => dateBadge.current?.start()}
+                onMomentumScrollEnd={() => dateBadge.current?.stop()}
                 onViewableItemsChanged={handleViewableItemsChanged.current}
                 viewabilityConfig={CHAT_LIST_VIEWABILITY_CONFIG}
-                onLayout={handleMessageListLayoutChange}
-                onContentSizeChange={handleMessageContentSizeChange}
+                onLayout={actionMessage ? () => {
+                  handleMessageListLayoutChange();
+                  checkMenuPosition();
+                } : handleMessageListLayoutChange}
+                onContentSizeChange={actionMessage ? () => {
+                  handleMessageContentSizeChange();
+                  checkMenuPosition();
+                } : handleMessageContentSizeChange}
                 scrollEventThrottle={32}
                 maintainVisibleContentPosition={
                   shouldUseMaintainVisibleContentPosition(holdVisiblePosition, !showJumpToBottom)
@@ -1233,18 +1411,14 @@ export function NativeChatThreadScreen({
                 ListEmptyComponent={listEmptyComponent}
                 ListFooterComponent={olderMessagesLoader}
               />
+              <ChatScrollDate key={conversationId} ref={dateBadge} />
               <View pointerEvents="box-none" style={styles.jumpRow}>
-                {returnAnchorId ? (
-                  <Pressable
-                    style={styles.returnAnchorChip}
-                    onPress={() => void returnToAnchor()}
-                    accessibilityRole="button"
-                    accessibilityLabel="Вернуться к исходному сообщению"
-                  >
-                    <MaterialCommunityIcons name="arrow-u-left-top" size={18} color={chatTokens.accentText} />
-                    <Text numberOfLines={1} style={styles.returnAnchorText}>Назад к сообщению</Text>
-                  </Pressable>
-                ) : null}
+                <ChatJumpButton
+                  returning
+                  visible={returnDepth > 0}
+                  count={returnDepth}
+                  onPress={() => void returnToAnchor()}
+                />
                 {unreadMentionMessageId ? (
                   <Pressable
                     style={styles.mentionJumpButton}
@@ -1255,7 +1429,7 @@ export function NativeChatThreadScreen({
                     <Text style={styles.mentionJumpText}>@</Text>
                   </Pressable>
                 ) : null}
-                <ChatJumpToBottomButton
+                <ChatJumpButton
                   visible={showJumpToBottom}
                   count={newMessageCount}
                   onPress={() => void jumpToBottom()}
@@ -1270,10 +1444,19 @@ export function NativeChatThreadScreen({
           <ChatSearchNavigation
             index={searchState.resultIndex}
             count={searchResults.length}
+            totalCount={searchState.totalCount}
+            hasMore={searchState.hasMore}
             busy={searching}
             onList={() => searchState.setResultIndex(null)}
-            onJump={(index) => void focusSearchResult(searchResults[index], index)}
+            onJump={(index) => {
+              if (index === searchResults.length) void searchState.loadMore(focusSearchResult);
+              else void focusSearchResult(searchResults[index], index);
+            }}
           />
+        ) : canCompose && !threadHydrated && !draftReadComplete ? (
+          <View style={styles.readOnly}>
+            <Text style={styles.readOnlyText}>Загружаем черновик…</Text>
+          </View>
         ) : canCompose ? (
           <>
           {offlineMode ? (
@@ -1299,7 +1482,9 @@ export function NativeChatThreadScreen({
             onLayout={() => requestBottomAnchor('composer-layout')}
             value={text}
             onChangeText={handleComposerText}
-            onSend={sendMessage}
+            onSend={unconfirmed ? sendAfterUnconfirmed : sendMessage}
+            onSendOptions={canCompose && !isAi && !attachmentDraftFiles.length
+              ? () => { Keyboard.dismiss(); setOptions('send'); } : undefined}
             mode={composerMode?.type}
             onOpenContext={openComposerSource}
             contextLabel={replyLabel}
@@ -1387,10 +1572,9 @@ export function NativeChatThreadScreen({
           setActionAnchor={setActionAnchor}
           pinnedMessageId={pinnedMessageId}
           viewerMediaItems={viewerMediaItems}
-          renderBubble={renderLiftedBubble}
           isCurrentSendScope={isCurrentSendScope}
           sheets={sheets}
-          composer={composerState}
+          composer={{ ...composerState, startReply, startEdit }}
           forward={forward}
           attachments={attachments}
           messageActions={messageActions}
@@ -1399,9 +1583,23 @@ export function NativeChatThreadScreen({
         />
       </View>
       </ChatInteractiveBackGesture>
+      {options ? <ChatOptionsSheet
+        unconfirmed={unconfirmed}
+        loadingAppearance={!look.ready}
+        retryAppearance={look.failed ? look.retry : undefined}
+        key={'options:' + conversationId + ':' + user?.id}
+        mode={options}
+        conversationId={conversationId}
+        canSend={canWrite && !isAi}
+        appearance={appearance}
+        onSave={saveAppearance}
+        onDeliver={deliverWithOptions}
+        onClose={() => setOptions(null)}
+      /> : null}
       <NativeToastHost />
       <ChatConfirmHost key={`${conversationId}:${user?.id}`} />
     </SafeAreaView>
+    </ChatAppearanceContext.Provider>
   );
 }
 
@@ -1409,7 +1607,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: chatTokens.threadBg },
   taskLink: { backgroundColor: chatTokens.panelBg, paddingHorizontal: 16, minHeight: 44, gap: 10, flexDirection: 'row', alignItems: 'center' },
   container: { flex: 1, backgroundColor: chatTokens.threadBg, overflow: 'visible' },
-  menuBackground: Platform.OS === 'android' && Number(Platform.Version) >= 31 ? { filter: [{ blur: 4 }] } : {},
   listWrap: { flex: 1 },
   pattern: {
     position: 'absolute',
@@ -1427,25 +1624,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     position: 'absolute', right: 12, left: 12, bottom: 10,
     flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8,
   },
-  returnAnchorChip: {
-    flexShrink: 1,
-    minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 18,
-    backgroundColor: chatTokens.panelBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: chatTokens.borderSoft,
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 3 },
-  },
-  returnAnchorText: { flexShrink: 1, color: chatTokens.accentText, fontSize: 13, fontWeight: '600' },
   mentionJumpButton: {
     width: 44,
     height: 44,

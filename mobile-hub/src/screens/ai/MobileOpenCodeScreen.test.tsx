@@ -122,6 +122,18 @@ async function postMessage(webview: TestInstance, payload: unknown, url: string)
 
 beforeEach(resetState);
 
+it('changes the particle sphere at the actual phase transition and removes it when the session is ready', async () => {
+  const { view, webview } = await renderConnected();
+  expect(view.getByTestId('opencode-sphere-bootstrap')).toBeTruthy();
+  await navigateTop(webview, OPEN_CODE_URL);
+  expect(view.getByTestId('opencode-sphere-opencode')).toBeTruthy();
+  await postMessage(webview, { type: 'hubit-opencode-ready', userId: 7 }, 'https://other.example.test/');
+  expect(view.getByTestId('opencode-sphere-opencode')).toBeTruthy();
+  await postMessage(webview, { type: 'hubit-opencode-ready', userId: 7 }, ORIGIN);
+  expect(view.queryByTestId(/^opencode-sphere-/)).toBeNull();
+  expect(view.getByTestId('mobile-opencode-webview').props.pointerEvents).toBe('auto');
+});
+
 it('creates a fresh one-time session, accepts an Android origin-only bridge event and reveals only the matching account', async () => {
   const { view, webview, bootstrapUrl } = await renderConnected();
 

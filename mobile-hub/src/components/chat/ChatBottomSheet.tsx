@@ -1,27 +1,55 @@
-import { memo, useContext, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { Modal, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
-import { useKeyboardState } from 'react-native-keyboard-controller';
-import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import { useSheetViewport } from './useSheetViewport';
 import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withDelay,
   withSpring,
-  withTiming,
 } from 'react-native-reanimated';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 
 export const SHEET_DISMISS_TRIGGER_DP = 90;
-export const SHEET_DISMISS_VELOCITY = 0.7; // px/ms
+export const SHEET_DISMISS_VELOCITY = 700; // RNGH reports points per second
 
 export function shouldDismissSheet(dy: number, velocityY: number): boolean {
   'worklet';
   return dy >= SHEET_DISMISS_TRIGGER_DP
     || (dy >= 32 && velocityY >= SHEET_DISMISS_VELOCITY);
+}
+
+export function useSheetDrag(visible: boolean, reduceMotion: boolean, onDismiss: () => void) {
+  const dragY = useSharedValue(0);
+  useEffect(() => {
+    if (!visible || reduceMotion) dragY.value = 0;
+  }, [dragY, reduceMotion, visible]);
+
+  const gesture = useMemo(() => Gesture.Pan()
+    .enabled(!reduceMotion && visible)
+    .activeOffsetY(10)
+    .failOffsetX([-12, 12])
+    .onUpdate(event => {
+      dragY.value = Math.max(0, event.translationY);
+    })
+    .onFinalize((event, success) => {
+      const dismiss = success && shouldDismissSheet(event.translationY, event.velocityY);
+      if (dismiss) runOnJS(onDismiss)();
+      if (dragY.value > 0) {
+        const restore = withSpring(0, { damping: 28, stiffness: 340, mass: 0.6 });
+        // Avoid bouncing back before the host closes. Nested prompts can leave the panel open.
+        dragY.value = dismiss ? withDelay(120, restore) : restore;
+      }
+    }), [dragY, onDismiss, reduceMotion, visible]);
+
+  const sheetMotion = useAnimatedStyle(() => ({
+    transform: [{ translateY: dragY.value }],
+  }));
+  return { gesture, sheetMotion, dragY };
 }
 
 /**
@@ -87,37 +115,8 @@ export const ChatBottomSheet = memo(function ChatBottomSheet({
   const { styles, chatTokens } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
   useUiOpenTiming('bottom-sheet', visible);
-  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
-  const dragY = useSharedValue(0);
-  // Closing by backdrop/back leaves dragY mid-flight — reset for the next open.
-  useEffect(() => { if (!visible) dragY.value = 0; }, [dragY, visible]);
-
-  const gesture = useMemo(() => Gesture.Pan()
-    .enabled(!reduceMotion)
-    .activeOffsetY(10)
-    .failOffsetX([-12, 12])
-    .onUpdate((event) => {
-      dragY.value = Math.max(0, event.translationY);
-    })
-    .onEnd((event) => {
-      if (!shouldDismissSheet(event.translationY, event.velocityY)) {
-        dragY.value = withSpring(0, { damping: 28, stiffness: 340, mass: 0.6 });
-        return;
-      }
-      dragY.value = withTiming(600, { duration: 160 }, (finished) => {
-        if (finished) runOnJS(onClose)();
-        dragY.value = 0;
-      });
-    })
-    .onFinalize(() => {
-      if (dragY.value > 0 && dragY.value < 600) {
-        dragY.value = withSpring(0, { damping: 28, stiffness: 340, mass: 0.6 });
-      }
-    }), [dragY, onClose, reduceMotion]);
-
-  const sheetMotion = useAnimatedStyle(() => ({
-    transform: [{ translateY: dragY.value }],
-  }));
+  const viewport = useSheetViewport(visible && avoidKeyboard);
+  const { gesture, sheetMotion, dragY } = useSheetDrag(visible, reduceMotion, onClose);
   const backdropMotion = useAnimatedStyle(() => ({
     opacity: Math.max(0.15, 1 - dragY.value / 420),
   }));
@@ -125,17 +124,12 @@ export const ChatBottomSheet = memo(function ChatBottomSheet({
   // The sheet bottom must clear the system navigation bar (transparent
   // edge-to-edge bar draws over it otherwise).
   const flatSheetStyle = StyleSheet.flatten(sheetStyle);
-  // A keyboard-aware sheet rides above the keyboard via KeyboardStickyView —
-  // the nav bar is covered by the keyboard then, and the inset only leaves a
-  // dead strip between the content and the keyboard.
-  const keyboardState = useKeyboardState();
-  const insetBottom = avoidKeyboard && keyboardState.isVisible
-    ? 0
-    : Math.max(0, insets?.bottom || 0);
-  const sheetInsetStyle = resolveSheetEdgeStyle(flatSheetStyle, insetBottom);
+  // Keep the opaque sheet behind the Android keyboard. A late hide event
+  // should leave extra room inside the panel, never expose the composer.
+  const sheetInsetStyle = resolveSheetEdgeStyle(flatSheetStyle, Math.max(viewport.insetBottom, viewport.offset));
 
   const body = (
-    <View style={styles.backdrop}>
+    <View style={styles.backdrop} onLayout={avoidKeyboard ? viewport.onLayout : undefined}>
         <Animated.View style={[styles.backdropFill, backdropMotion]}>
           <Pressable
             testID={backdropTestID}
@@ -146,9 +140,6 @@ export const ChatBottomSheet = memo(function ChatBottomSheet({
           />
         </Animated.View>
         {(() => {
-          // The sheet rides the keyboard via KeyboardStickyView so the modal
-          // body (backdrop included) never shrinks — a shrinking KAV left the
-          // sheet floating mid-screen with the chat visible underneath.
           const sheet = (
             <Animated.View
               testID={sheetTestID}
@@ -167,11 +158,11 @@ export const ChatBottomSheet = memo(function ChatBottomSheet({
               <View style={contentStyle}>{children}</View>
             </Animated.View>
           );
-          // enabled-guard: a stale keyboard height (the dialog window may
-          // deliver insets differently) must not leave the sheet floating
-          // mid-screen while the keyboard is closed.
           return avoidKeyboard ? (
-            <KeyboardStickyView enabled={keyboardState.isVisible}>{sheet}</KeyboardStickyView>
+            <KeyboardStickyView enabled={viewport.sticky} pointerEvents="box-none"
+              style={{ height: viewport.height + viewport.offset, justifyContent: 'flex-end' }}>
+              {sheet}
+            </KeyboardStickyView>
           ) : sheet;
         })()}
       </View>

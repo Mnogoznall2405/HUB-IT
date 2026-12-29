@@ -204,7 +204,7 @@ export function NativeWarehouse1CMovementsPanel({
         }
         renderItem={({ item, index }) => (
           <FadeInRow index={index}>
-            <NativeWarehouse1CMovementCard item={item} tokens={tokens} onPress={onOpenDetail} />
+            <NativeWarehouse1CMovementCard item={item} tokens={tokens} onPress={offline ? undefined : onOpenDetail} />
           </FadeInRow>
         )}
         refreshing={refreshing}

@@ -63,14 +63,18 @@ export function ChatMarkdownBody({
   value,
   isOwn,
   deleted = false,
+  fontSize = 16,
 }: {
   value?: string | null;
   isOwn: boolean;
   deleted?: boolean;
+  fontSize?: number;
 }) {
   const { styles } = useChatStyles(createStyles);
   const blocks = useMemo(() => parseChatMarkdown(value), [value]);
   if (!blocks.length) return null;
+  const size = { fontSize, lineHeight: Math.round(fontSize * 1.375) };
+  const compact = { fontSize: fontSize - 3 };
   const textColor = isOwn ? styles.textOwn : styles.textOther;
 
   return (
@@ -87,7 +91,7 @@ export function ChatMarkdownBody({
               style={styles.codeScroll}
               contentContainerStyle={styles.codeBlock}
             >
-              <Text style={styles.codeText}>{block.value}</Text>
+              <Text style={[styles.codeText, compact]}>{block.value}</Text>
             </ScrollView>
           );
         }
@@ -97,13 +101,13 @@ export function ChatMarkdownBody({
               <View style={styles.table}>
                 <View style={styles.tableRow}>
                   {block.headers.map((cell, cellIndex) => (
-                    <Text key={`h-${cellIndex}`} style={[styles.tableCell, styles.tableHead]}>{cell}</Text>
+                    <Text key={`h-${cellIndex}`} style={[styles.tableCell, compact, styles.tableHead]}>{cell}</Text>
                   ))}
                 </View>
                 {block.rows.map((row, rowIndex) => (
                   <View key={`r-${rowIndex}`} style={styles.tableRow}>
                     {row.map((cell, cellIndex) => (
-                      <Text key={`c-${rowIndex}-${cellIndex}`} style={styles.tableCell}>{cell}</Text>
+                      <Text key={`c-${rowIndex}-${cellIndex}`} style={[styles.tableCell, compact]}>{cell}</Text>
                     ))}
                   </View>
                 ))}
@@ -116,10 +120,10 @@ export function ChatMarkdownBody({
             <View key={index} style={styles.list}>
               {block.items.map((item, itemIndex) => (
                 <View key={itemIndex} style={styles.listItem}>
-                  <Text style={[styles.text, styles.listMarker, textColor, deleted && styles.deleted]}>
+                  <Text style={[styles.text, size, styles.listMarker, textColor, deleted && styles.deleted]}>
                     {block.ordered ? `${itemIndex + 1}.` : '•'}
                   </Text>
-                  <Text style={[styles.text, styles.listText, textColor, deleted && styles.deleted]}>
+                  <Text style={[styles.text, size, styles.listText, textColor, deleted && styles.deleted]}>
                     <InlineNodes nodes={item} isOwn={isOwn} />
                   </Text>
                 </View>
@@ -137,6 +141,8 @@ export function ChatMarkdownBody({
               styles.text,
               textColor,
               headingStyle,
+              headingStyle ? { fontSize: size.fontSize + headingStyle.fontSize - 16,
+                lineHeight: size.lineHeight + headingStyle.lineHeight - 22 } : size,
               block.type === 'blockquote' && styles.quote,
               deleted && styles.deleted,
             ]}

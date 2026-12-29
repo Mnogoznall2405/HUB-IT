@@ -4,7 +4,6 @@ import { Children, useState, useContext, type ComponentProps, type ReactElement,
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  useWindowDimensions,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { SafeAreaView, SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { useBottomNavHidden } from '../../navigation/bottomNavVisibility';
@@ -30,6 +30,7 @@ export function AccountScreenScaffold({
   onRefresh,
   scroll = true,
   scrollRef,
+  onScroll,
   fillViewport = false,
   footer,
   includeBottomNav,
@@ -47,6 +48,7 @@ export function AccountScreenScaffold({
   onRefresh?: () => void;
   scroll?: boolean;
   scrollRef?: Ref<ScrollView>;
+  onScroll?: ComponentProps<typeof ScrollView>['onScroll'];
   fillViewport?: boolean;
   footer?: ReactNode;
   includeBottomNav?: boolean;
@@ -102,6 +104,8 @@ export function AccountScreenScaffold({
         >
           <ScrollView
             ref={scrollRef}
+            onScroll={onScroll}
+            scrollEventThrottle={onScroll ? 100 : undefined}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={[styles.scroll, fillViewport && { flexGrow: 1 }, { paddingBottom: footer ? 12 : bottomInset + 12 }]}
             refreshControl={onRefresh ? (
@@ -208,7 +212,7 @@ export function AccountNavGroup({ tokens, title, children }: {
   title?: string;
   children: ReactNode;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const items = Children.toArray(children);
   const twoColumns = items.length > 1 && width >= 760 * Math.max(1, fontScale);
   return (

@@ -21,7 +21,11 @@ class HubitDeviceHealthModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("HubitDeviceHealth")
-    Events(CONNECTIVITY_EVENT_NAME)
+    Constant("lowRamDevice") {
+      val manager = appContext.reactContext?.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      manager?.isLowRamDevice ?: false
+    }
+    Events(CONNECTIVITY_EVENT_NAME, "onUpdateVerification")
 
     OnStartObserving(CONNECTIVITY_EVENT_NAME) {
       startConnectivityObserving()
@@ -48,6 +52,13 @@ class HubitDeviceHealthModule : Module() {
       }
       Unit
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("hashUpdateAsync") { version: String, sha256: String, bytes: Double, staged: Boolean ->
+      val context = requireNotNull(appContext.reactContext).applicationContext
+      HubitUpdateWorker.hashUpdate(context, version, sha256, bytes.toLong(), staged) { checked ->
+        sendEvent("onUpdateVerification", mapOf("sha256" to sha256, "checked" to checked.toDouble()))
+      }
+    }
 
     AsyncFunction("getUpdateWorkAsync") { version: String, sha256: String, bytes: Double ->
       HubitUpdateWorker.inspect(requireNotNull(appContext.reactContext).applicationContext, version, sha256, bytes.toLong(), false)

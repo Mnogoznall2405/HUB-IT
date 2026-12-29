@@ -78,8 +78,9 @@ export function NativeWarehouse1CBalanceCard({
   const accent = tokens.accentText;
   const seriesLabel = item.seriesName || item.seriesNumber;
   const badges = [item.batchStatusName, item.costMethodName].filter(Boolean).join(' · ');
-  const torg12 = docRequisite(item.torg12Number, item.torg12Date);
-  const invoice = docRequisite(item.invoiceNumber, item.invoiceDate);
+  const torg12 = expanded ? docRequisite(item.torg12Number, item.torg12Date) : '';
+  const invoice = expanded ? docRequisite(item.invoiceNumber, item.invoiceDate) : '';
+  const quantity = formatWarehouse1cNumber(item.qtyBalance);
   const docs = [torg12 && `ТОРГ-12: ${torg12}`, invoice && `СФ: ${invoice}`].filter(Boolean).join(' · ');
   const headLine = [
     item.nomenclatureCode,
@@ -91,7 +92,7 @@ export function NativeWarehouse1CBalanceCard({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
-        accessibilityLabel={`${item.nomenclatureName || 'Номенклатура'}. Остаток ${formatWarehouse1cNumber(item.qtyBalance)}. ${item.warehouseName || 'Склад не указан'}. ${expanded ? 'Свернуть детали' : 'Показать детали'}`}
+        accessibilityLabel={`${item.nomenclatureName || 'Номенклатура'}. Остаток ${quantity}. ${item.warehouseName || 'Склад не указан'}. ${expanded ? 'Свернуть детали' : 'Показать детали'}`}
         onPress={() => setExpanded((value) => !value)}
         style={({ pressed }) => [styles.balanceHead, pressed && { backgroundColor: tokens.panelInset }]}
       >
@@ -100,7 +101,7 @@ export function NativeWarehouse1CBalanceCard({
           <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} style={[styles.meta, { color: tokens.textSecondary }]}>{headLine}</Text>
         </View>
         <View style={styles.qtyBlock}>
-          <Text style={[styles.qty, { color: accent }]}>{formatWarehouse1cNumber(item.qtyBalance)}</Text>
+          <Text style={[styles.qty, { color: accent }]}>{quantity}</Text>
           <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={19} color={tokens.iconMuted} />
         </View>
       </Pressable>

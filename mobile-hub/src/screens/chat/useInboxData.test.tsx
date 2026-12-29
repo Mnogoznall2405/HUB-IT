@@ -178,6 +178,97 @@ describe('CHAT-INBOX-07: silent merge drops server-deleted rows', () => {
   });
 });
 
+describe('returning to a paged inbox', () => {
+  const rows = Array.from({ length: 120 }, (_, i) => conv('row-' + i));
+  const head = { ...pageOf(rows.slice(0, 50), true), next_cursor: 'p50' };
+  const second = { ...pageOf(rows.slice(50, 100), true), next_cursor: 'p100' };
+  const end = pageOf(rows.slice(100));
+
+  it('keeps restored chats beyond the first page when reopening and refreshing', async () => {
+    jest.mocked(readNativeChatInboxSnapshot).mockResolvedValueOnce({ savedAt: Date.now(), data: pageOf(rows) });
+    api.getConversationPage.mockResolvedValue(head);
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.loading).toBe(false));
+    expect(view.result.current.items).toHaveLength(120);
+    await act(async () => { await view.result.current.load('refresh'); });
+    expect(view.result.current.items).toHaveLength(120);
+    api.getConversationPage.mockResolvedValue(pageOf([rows[0]]));
+    await act(async () => { await view.result.current.load('silent'); });
+    expect(view.result.current.items).toEqual([rows[0]]);
+  });
+
+  it('continues past the last loaded page after a message and a silent refresh', async () => {
+    api.getConversationPage.mockImplementation(async options =>
+      options?.cursor === 'p50' ? second : options?.cursor === 'p100' ? end : head);
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.items).toHaveLength(50));
+    await act(async () => { await view.result.current.loadMore(); });
+    const previous = view.result.current.items[67];
+    await act(async () => {
+      mockSocketHandlers.get('chat.message.created')?.forEach(handler => handler({
+        type: 'chat.message.created',
+        payload: { message: { id: 'm2', conversation_id: rows[0].id, conversation_seq: 2,
+          sender_user_id: 2, body_text: 'Новое', created_at: '2026-09-14T12:00:00Z' } },
+      }));
+    });
+    await act(async () => { await view.result.current.load('silent'); });
+    await act(async () => { await view.result.current.loadMore(); });
+    expect(view.result.current.items).toHaveLength(120);
+    expect(view.result.current.items[67]).toBe(previous);
+    expect(view.result.current.items[0].last_message_preview).toBe('Новое');
+    expect(api.getConversationPage.mock.calls.filter(([arg]) => arg?.cursor).map(([arg]) => arg?.cursor))
+      .toEqual(['p50', 'p100']);
+  });
+
+  it('checks previously loaded conversations beyond the first page after reconnect', async () => {
+    api.getConversationPage.mockImplementation(async options =>
+      options?.cursor === 'p50' ? pageOf(rows.slice(50, 80)) : head);
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.items).toHaveLength(50));
+    await act(async () => emitStatus('connected'));
+    await act(async () => { await view.result.current.loadMore(); });
+    expect(view.result.current.items).toHaveLength(80);
+    await act(async () => emitStatus('disconnected'));
+    api.getConversationPage.mockImplementation(async options =>
+      options?.limit === 80 ? pageOf(rows.slice(0, 79)) : head);
+    await act(async () => emitStatus('connected'));
+    expect(view.result.current.items).toHaveLength(79);
+  });
+
+  it('retires unconfirmed cached rows only at the end and keeps live conversations', async () => {
+    jest.mocked(readNativeChatInboxSnapshot).mockResolvedValueOnce({ savedAt: Date.now(), data: pageOf(rows) });
+    api.getConversationPage.mockResolvedValue(head);
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.hasMore).toBe(true));
+    await act(async () => {
+      mockSocketHandlers.get('chat.conversation.updated')?.forEach(handler => handler({
+        type: 'chat.conversation.updated', payload: { conversation: conv('live') },
+      }));
+    });
+    api.getConversationPage.mockResolvedValue(pageOf(rows.slice(50, 80)));
+    await act(async () => { await view.result.current.loadMore(); });
+    expect(view.result.current.items).toHaveLength(81);
+    expect(view.result.current.items.some(item => item.id === 'live')).toBe(true);
+    expect(view.result.current.items.some(item => item.id === 'row-90')).toBe(false);
+    expect(view.result.current.hasMore).toBe(false);
+  });
+
+  it('ignores a late continuation after a complete refresh removed access', async () => {
+    api.getConversationPage.mockResolvedValue(head);
+    const { view } = await setup();
+    await waitFor(() => expect(view.result.current.items).toHaveLength(50));
+    let finish!: (page: ReturnType<typeof pageOf>) => void;
+    api.getConversationPage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let pending!: Promise<void>;
+    await act(async () => { pending = view.result.current.loadMore(); });
+    api.getConversationPage.mockResolvedValue(pageOf([rows[0]]));
+    await act(async () => { await view.result.current.load('silent'); });
+    await act(async () => { finish(second); await pending; });
+    expect(view.result.current.items).toEqual([rows[0]]);
+    expect(view.result.current.hasMore).toBe(false);
+  });
+});
+
 describe('inbox stale pages after conversation.removed', () => {
   const emitRemoved = (conversationId: string) => {
     mockSocketHandlers.get('chat.conversation.removed')
@@ -391,6 +482,23 @@ describe('inbox initial load runs the first page in parallel with the snapshot',
 
   beforeEach(async () => {
     await resetChatDeviceLog();
+  });
+
+  it('keeps a conversation arriving while both the cache and the first page are pending', async () => {
+    const snapshot = deferredOf<{ savedAt: number; data: ReturnType<typeof pageOf> }>();
+    jest.mocked(readNativeChatInboxSnapshot).mockReturnValueOnce(snapshot.promise);
+    const page = deferredOf<ReturnType<typeof pageOf>>();
+    api.getConversationPage.mockReturnValue(page.promise);
+    const { view } = await setup();
+    await act(async () => {
+      mockSocketHandlers.get('chat.conversation.updated')?.forEach(handler => handler({
+        type: 'chat.conversation.updated', payload: { conversation: conv('live') },
+      }));
+    });
+    await act(async () => snapshot.resolve({ savedAt: Date.now(), data: pageOf([conv('cached')]) }));
+    expect(view.result.current.items.map(item => item.id)).toContain('live');
+    await act(async () => page.resolve(pageOf([conv('server')])));
+    expect(view.result.current.items.map(item => item.id).sort()).toEqual(['live', 'server']);
   });
 
   it('starts the first page request before the snapshot read resolves', async () => {

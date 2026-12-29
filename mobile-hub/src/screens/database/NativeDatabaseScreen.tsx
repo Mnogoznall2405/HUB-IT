@@ -1,3 +1,5 @@
+import { SlidingTabs } from '../../components/ui/SlidingTabs';
+import { WriteOffSuccess } from '../../components/database/InventoryFeedback';
 import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -10,6 +12,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   type ListRenderItemInfo,
   Pressable,
@@ -125,6 +128,7 @@ import { offlineEquipmentRecord } from '../../database/offlineEquipmentRecord';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
+import { reuseListRows } from '../../utils/reuseListRows';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 import { ScanPhotoSessionPanel } from './ScanPhotoSessionPanel';
 
@@ -141,6 +145,7 @@ const EMPTY_PAIR_SCAN: PairScanState = { active: false, consumable: null, mfu: n
 const PRINTER_SUPPLY_TYPES = Object.keys(PRINTER_SUPPLY_LABELS) as PrinterSupplyType[];
 
 const SEARCH_DEBOUNCE_MS = 500;
+const actKey = (act: EquipmentAct) => `a:${act.doc_no}`;
 const SEARCH_LIMIT = 50;
 const MFU_MODEL_LOOKUPS = 8;
 const MFU_MODEL_LOOKUP_LIMIT = 8;
@@ -335,6 +340,11 @@ function DatabaseContent() {
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const [scanCard, setScanCard] = useState<ConsumableRecord | null>(null);
   const [scanCardBusy, setScanCardBusy] = useState(false);
+  const [receipt, setReceipt] = useState<{
+    detail: string; itemId: number; databaseId?: string; qty: number | null | undefined;
+  } | null>(null);
+  const [receiptHidden, setReceiptHidden] = useState(false);
+  const scanBody = useRef<ScrollView>(null);
   const [scanCardPrinters, setScanCardPrinters] = useState<string[] | null>(null);
   const [scanCardMfu, setScanCardMfu] = useState<EquipmentRecord | null>(null);
   const [supplyType, setSupplyType] = useState<PrinterSupplyType | null>(null);
@@ -354,6 +364,33 @@ function DatabaseContent() {
   const debouncedMfuQuery = useDebouncedValue(mfuQuery);
   const choosingMfu = Boolean(scanCard && canWrite && requiresMfu && !offlineMode && !scanCardMfu);
   const [scanCardDbId, setScanCardDbId] = useState('');
+  const otherDatabase = scanCardDbId && scanCardDbId !== currentDatabase?.id
+    ? databases.find(item => item.id === scanCardDbId)?.name || scanCardDbId : '';
+  const closeScanCard = () => {
+    if (scanCardBusy || consumeInFlight.current) return;
+    setScanCard(null);
+    setScanCardDbId('');
+  };
+  useEffect(() => {
+    setReceipt(null);
+  }, [currentDatabase?.id, mode, user?.id]);
+  useEffect(() => {
+    if (qrScannerOpen || scanCard || quantityItem || deleteItem) setReceipt(null);
+  }, [qrScannerOpen, scanCard, quantityItem, deleteItem]);
+  // A missing qty_new must never turn a completed write into a retry.
+  useEffect(() => {
+    if (!receipt || receipt.qty !== undefined) return;
+    let active = true;
+    void getConsumableById(receipt.itemId, receipt.databaseId).catch(() => null).then(item => {
+      if (!active) return;
+      const qty = item?.qty ?? null;
+      setReceipt(current => current === receipt ? { ...current, qty } : current);
+      if (qty !== null && receipt.databaseId === currentDatabase?.id) {
+        setConsumables(rows => rows.map(row => row.id === receipt.itemId ? { ...row, qty } : row));
+      }
+    });
+    return () => { active = false; };
+  }, [receipt, currentDatabase?.id]);
   const [selectedConsumableIds, setSelectedConsumableIds] = useState<Set<number>>(() => new Set());
   const [consumableSelectionOpen, setConsumableSelectionOpen] = useState(false);
   const [qrPrintBusy, setQrPrintBusy] = useState(false);
@@ -600,7 +637,7 @@ function DatabaseContent() {
           : snapshot.data.acts;
         setEquipment(mode === 'equipment' ? cachedEquipment : []);
         setConsumables(mode === 'consumables' ? snapshot.data.consumables : []);
-        setActs(mode === 'acts' ? cachedActs : []);
+        setActs(previous => mode === 'acts' ? reuseListRows(previous, cachedActs, actKey) : []);
         setTotal(fallback
           ? (mode === 'equipment' ? cachedEquipment.length : mode === 'acts' ? cachedActs.length : snapshot.data.consumables.length)
           : snapshot.data.total);
@@ -687,7 +724,7 @@ function DatabaseContent() {
       } else {
         const result = await searchEquipmentActs(debouncedQuery, SEARCH_LIMIT, currentDatabase.id);
         if (requestId !== requestRef.current) return;
-        setActs(result.acts);
+        setActs(previous => reuseListRows(previous, result.acts, actKey));
         setHasMoreEquipment(false);
         setEquipment([]);
         setConsumables([]);
@@ -982,7 +1019,9 @@ function DatabaseContent() {
     // A retry belongs to the current card, even if the stock refresh shows a deduction.
     const operationId = retryId || `consume-${scanCard.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     try {
-      let nextQty: number;
+      let nextQty: number | undefined;
+      const name = scanCard.model_name || scanCard.part_no || scanCard.type_name || 'Расходник';
+      let detail = name;
       if (supplyType && scanCardMfu) {
         const supplyModel = scanCard.model_name?.trim() || scanCard.part_no?.trim() || scanCard.inv_no || `ID ${scanCard.id}`;
         const supplyName = supplyType === 'printer_consumable'
@@ -998,17 +1037,23 @@ function DatabaseContent() {
           databaseId: targetDatabaseId,
           operationId,
         });
-        nextQty = typeof result?.qty_new === 'number' ? result.qty_new : Math.max(0, scanCard.qty - 1);
-        setNotice(`Списано: ${scanCard.model_name || scanCard.type_name || 'расходник'} → ${scanCardMfu.model_name || 'МФУ'} (инв. ${scanCardMfu.inv_no}). Остаток: ${nextQty}.`);
+        nextQty = result?.qty_new;
+        detail = `${name} → ${scanCardMfu.model_name || 'МФУ'}${scanCardMfu.inv_no ? ` · инв. ${scanCardMfu.inv_no}` : ''}`;
       } else {
         const result = await consumeConsumableStock(scanCard, 1, targetDatabaseId, { operationId });
-        nextQty = typeof result.qty_new === 'number' ? result.qty_new : Math.max(0, scanCard.qty - 1);
-        setNotice(`Списано: ${scanCard.model_name || scanCard.type_name || 'расходник'}. Остаток: ${nextQty}.`);
+        nextQty = result.qty_new;
       }
       setConsumeError(null);
-      setScanCard((current) => (current ? { ...current, qty: nextQty } : current));
-      if (targetDatabaseId === currentDatabase?.id) {
-        setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty: nextQty } : item)));
+      setScanCard(null);
+      setScanCardDbId('');
+      const qty = typeof nextQty === 'number' && Number.isFinite(nextQty) ? nextQty : undefined;
+      setReceiptHidden(false);
+      setReceipt({
+        detail: otherDatabase ? `${otherDatabase} · ${detail}` : detail,
+        itemId: scanCard.id, databaseId: targetDatabaseId, qty,
+      });
+      if (targetDatabaseId === currentDatabase?.id && qty !== undefined) {
+        setConsumables((current) => current.map((item) => (item.id === scanCard.id ? { ...item, qty } : item)));
       }
     } catch (cause) {
       const response = axios.isAxiosError(cause) ? cause.response : undefined;
@@ -1022,6 +1067,7 @@ function DatabaseContent() {
         // Rejection of a later retry cannot rule out a successful first request.
         retryId: retryId || (rejected ? undefined : operationId),
       });
+      scanBody.current?.scrollTo({ y: 0, animated: false });
       if (cause instanceof EquipmentWorkValidationError) return;
       // Stock may already have been deducted before a history-write failure —
       // resync the displayed qty so the card never shows a stale remainder.
@@ -1038,7 +1084,7 @@ function DatabaseContent() {
       consumeInFlight.current = false;
       setScanCardBusy(false);
     }
-  }, [canWrite, consumeDisabled, currentDatabase?.id, retryId, scanCard, scanCardDbId, scanCardMfu, supplyType]);
+  }, [canWrite, consumeDisabled, currentDatabase?.id, otherDatabase, retryId, scanCard, scanCardDbId, scanCardMfu, supplyType]);
 
   // Офлайн-поиск техники по инв. номеру. Каждый источник читается независимо:
   // сбой одного кэша не должен закрывать остальные — иначе рабочий снимок не найдётся.
@@ -2036,26 +2082,32 @@ function DatabaseContent() {
       {offlineMode ? <Text accessibilityRole="alert" style={[styles.warning, { color: tokens.warning }]}>Автономный режим: показаны сохранённые данные, изменения недоступны.</Text> : null}
       {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
       {notice ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: tokens.textSecondary }]}>{notice}</Text> : null}
-
-      <View style={[styles.modeTabs, stackModeTabs && styles.modeTabsStacked, { backgroundColor: tokens.panelInset }]} accessibilityRole="tablist">
-        {(['equipment', 'consumables', 'acts'] as const).map((value) => {
-          const selected = mode === value;
-          return (
-            <Pressable
-              key={value}
-              testID={`native-database-mode-${value}`}
-              accessibilityRole="tab"
-              accessibilityState={{ selected }}
-              onPress={() => setMode(value)}
-              style={[styles.modeTab, stackModeTabs && styles.modeTabStacked, { backgroundColor: selected ? tokens.panelSolid : 'transparent' }]}
-            >
-              <Text style={[styles.modeText, { color: selected ? accentColor : tokens.textSecondary }]}>
-                {value === 'equipment' ? 'Оборудование' : value === 'consumables' ? 'Расходники' : 'Акты'}
+      {receipt && !receiptHidden ? (
+        <View style={[styles.receipt, { backgroundColor: tokens.panelSolid, borderColor: tokens.border, borderLeftColor: tokens.success, borderLeftWidth: 3 }]}>
+          <WriteOffSuccess color={tokens.success} />
+          <View style={styles.scanGrow} accessible accessibilityLiveRegion="polite">
+            <View style={styles.receiptHeading}>
+              <Text style={[styles.dialogButtonText, { color: tokens.success }]}>Списано 1 шт.</Text>
+              <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>
+                {receipt.qty === undefined ? 'Уточняем остаток…' : receipt.qty === null ? 'Остаток не получен' : `Остаток ${receipt.qty} шт.`}
               </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+            </View>
+            <Text numberOfLines={3} style={[styles.scanMeta, { color: tokens.textSecondary }]}>{receipt.detail}</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel="Скрыть результат списания"
+            style={styles.scanCardMfuClear} onPress={() => setReceiptHidden(true)}>
+            <MaterialCommunityIcons name="close" size={20} color={tokens.textSecondary} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      <SlidingTabs
+        options={[['equipment', 'Оборудование'], ['consumables', 'Расходники'], ['acts', 'Акты']] as const}
+        selected={mode} onSelect={setMode} testIDPrefix="native-database-mode"
+        style={[styles.modeTabs, stackModeTabs && styles.modeTabsStacked, { backgroundColor: tokens.panelInset }]}
+        tabStyle={[styles.modeTab, stackModeTabs && styles.modeTabStacked]} labelStyle={styles.modeText}
+        highlight={tokens.panelSolid} radius={10} activeColor={accentColor} textColor={tokens.textSecondary}
+      />
 
       <DatabaseSearchHeader
         initialQuery={debouncedQuery}
@@ -2257,7 +2309,7 @@ function DatabaseContent() {
           windowSize={7}
           testID="native-database-results"
           data={acts}
-          keyExtractor={(item) => `a:${item.doc_no}`}
+          keyExtractor={actKey}
           keyboardShouldPersistTaps="handled"
           refreshing={refreshing}
           onRefresh={() => { void loadContent(true); }}
@@ -2378,239 +2430,262 @@ function DatabaseContent() {
         visible={Boolean(scanCard) || scanCardBusy}
         transparent
         animationType="fade"
-        onRequestClose={() => { if (!scanCardBusy) { setScanCard(null); setScanCardDbId(''); } }}
+        onRequestClose={closeScanCard}
         accessibilityViewIsModal
       >
-        <View style={styles.modalBackdrop}>
-          <ScrollView
-            style={[styles.quantityDialog, styles.scanDialog, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}
-            contentContainerStyle={{ padding: 18 }}
-            automaticallyAdjustKeyboardInsets
-            keyboardShouldPersistTaps="handled"
-          >
+        <KeyboardAvoidingView style={[styles.modalBackdrop, styles.scanBackdrop]} {...chatKeyboardAvoidingProps()}>
+          <View style={[styles.scanDialog, { backgroundColor: tokens.panelSolid, borderColor: tokens.border }]}>
             {scanCard ? (
               <>
-                <Text accessibilityRole="header" style={[styles.quantityTitle, { color: tokens.textPrimary }]}>
-                  {scanCard.model_name || scanCard.part_no || scanCard.type_name || 'Расходник'}
-                </Text>
-                <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>
-                  {[scanCard.type_name, [scanCard.branch_name, scanCard.location_name].filter(Boolean).join(' · ')]
-                    .filter(Boolean).join(' · ') || 'Местоположение не указано'}
-                </Text>
-                <Text accessibilityLiveRegion="polite" style={[styles.scanCardQty, { color: accentColor }]}>
-                  {scanCard.qty} шт.
-                </Text>
-                {scanCard.inv_no || scanCard.id ? (
-                  <Text style={[styles.quantityDescription, { color: tokens.textTertiary }]}>
-                    {[scanCard.inv_no ? `Инв. № ${scanCard.inv_no}` : '', `ID ${scanCard.id}`].filter(Boolean).join(' · ')}
+                <View style={[styles.scanHeader, { borderColor: tokens.borderSoft }]}>
+                  <Text accessibilityRole="header" style={[styles.scanHeading, { color: tokens.textPrimary }]}>
+                    {!canWrite || offlineMode ? 'Расходник' : consumeDisabled || retryId ? 'Списание расходника' : 'Подтвердите списание'}
                   </Text>
-                ) : null}
-                {supplyType === 'cartridge' && scanCard.model_name ? (
-                  <View style={styles.scanCardCompat}>
-                    <Text style={[styles.quantityDescription, { color: tokens.textSecondary }]}>Подходит к:</Text>
-                    {scanCardPrinters === null ? (
-                      <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>Проверяем совместимость…</Text>
-                    ) : scanCardPrinters.length ? (
-                      <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>
-                        {scanCardPrinters.join(', ')}
-                      </Text>
-                    ) : (
-                      <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>Совместимость не найдена.</Text>
-                    )}
-                  </View>
-                ) : null}
-                {canWrite && !requiresMfu ? (
-                  <Pressable accessibilityRole="button" disabled={selectionLocked || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
-                    <Text style={[styles.dialogButtonText, { color: accentColor }]}>Установить в МФУ</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Закрыть карточку расходника"
+                    disabled={scanCardBusy} onPress={closeScanCard} style={styles.scanCardMfuClear}>
+                    <MaterialCommunityIcons name="close" size={24} color={tokens.iconMuted} />
                   </Pressable>
-                ) : null}
-                {canWrite && supplyType ? (
-                  <View style={styles.scanCardMfu}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Изменить тип расходника"
-                      accessibilityState={{ expanded: editingSupplyType }}
-                      disabled={selectionLocked}
-                      onPress={() => setEditingSupplyType(value => !value)}
-                      style={styles.scanCardMfuInputRow}
-                    >
-                      <Text style={[styles.scanCardCompatText, { flex: 1, color: tokens.textPrimary }]}>
-                        {PRINTER_SUPPLY_LABELS[supplyType]}
+                </View>
+                <ScrollView ref={scanBody} style={{ flexGrow: 0 }} contentContainerStyle={styles.scanBody}
+                  keyboardShouldPersistTaps="handled">
+                  {consumeError ? (
+                    <Text accessibilityRole="alert" accessibilityLiveRegion="assertive"
+                      style={[styles.scanProblem, { backgroundColor: tokens.errorSoft, color: tokens.error }]}>
+                      {consumeError.message}
+                      {retryId ? ' Повторите запрос в этой карточке. Новое сканирование начнёт отдельное списание.' : ''}
+                    </Text>
+                  ) : null}
+                  <Text style={[styles.quantityTitle, { color: tokens.textPrimary }]}>
+                    {scanCard.model_name || scanCard.part_no || scanCard.type_name || 'Расходник'}
+                  </Text>
+                  <Text style={[styles.scanMeta, { color: tokens.textSecondary }]}>
+                    {[otherDatabase, scanCard.inv_no ? `Инв. № ${scanCard.inv_no}` : `ID ${scanCard.id}`,
+                      !supplyType || !canWrite ? scanCard.type_name : null,
+                      scanCard.branch_name, scanCard.location_name].filter(Boolean).join(' · ')}
+                  </Text>
+                  <View style={[styles.scanStock, { backgroundColor: tokens.panelInset }]}>
+                    <View style={styles.scanGrow}>
+                      <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>В наличии</Text>
+                      <Text style={[styles.scanCardQty, { color: scanCard.qty > 0 ? tokens.textPrimary : tokens.error }]}>
+                        {scanCard.qty} шт.
                       </Text>
-                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>{editingSupplyType ? 'Свернуть' : 'Изменить'}</Text>
-                    </Pressable>
-                    {editingSupplyType ? (
-                      <View style={styles.componentOptions}>
-                        {PRINTER_SUPPLY_TYPES.map(type => {
-                          const selected = supplyType === type;
-                          return (
-                            <Pressable key={type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-                              disabled={selectionLocked} onPress={() => {
-                                setSupplyType(type);
-                                setEditingSupplyType(false);
-                              }}
-                              style={[styles.dialogButton, { backgroundColor: selected ? accentColor : tokens.panelInset }]}>
-                              <Text style={[styles.dialogButtonText, { color: selected ? '#fff' : tokens.textPrimary }]}>{PRINTER_SUPPLY_LABELS[type]}</Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
+                    </View>
+                    {canWrite && !offlineMode && !retryId && scanCard.qty > 0 ? (
+                      <>
+                        <MaterialCommunityIcons name="arrow-right" size={20} color={tokens.iconMuted} />
+                        <View style={styles.scanGrow}>
+                          <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>После списания</Text>
+                          <Text style={[styles.scanCardQty, { color: accentColor }]}>{scanCard.qty - 1} шт.</Text>
+                        </View>
+                      </>
                     ) : null}
                   </View>
-                ) : null}
-                {canWrite && requiresMfu ? (
-                  <View style={styles.scanCardMfu}>
-                    <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>МФУ для списания</Text>
-                    {scanCardMfu ? (
-                      <View style={[styles.scanCardMfuSelected, { borderColor: accentColor, backgroundColor: tokens.panelInset }]}>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>{scanCardMfu.model_name || 'МФУ'}</Text>
-                          <Text style={[styles.deleteHint, { color: tokens.textSecondary, marginTop: 2 }]}>{mfuSubtitle(scanCardMfu)}</Text>
-                        </View>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="Выбрать другую МФУ"
-                          disabled={selectionLocked}
-                          onPress={() => setScanCardMfu(null)}
-                          style={styles.scanCardMfuClear}
-                        >
-                          <MaterialCommunityIcons color={tokens.textSecondary} name="close" size={18} />
-                        </Pressable>
-                      </View>
-                    ) : (
-                      <>
-                        <View style={styles.scanCardMfuInputRow}>
-                          <TextInput
-                            accessibilityLabel="Поиск МФУ"
-                            editable={!scanCardBusy}
-                            onChangeText={setScanCardMfuQuery}
-                            placeholder="Модель, инв. №, серийник или локация"
-                            placeholderTextColor={tokens.textTertiary}
-                            style={[styles.scanCardMfuInput, styles.scanCardMfuInputFlex, { backgroundColor: tokens.pageBg, borderColor: tokens.border, color: tokens.textPrimary }]}
-                            value={scanCardMfuQuery}
-                          />
-                          <Pressable
-                            testID="native-scan-mfu-qr"
-                            accessibilityRole="button"
-                            accessibilityLabel="Сканировать QR МФУ"
-                            disabled={scanCardBusy || offlineMode}
-                            onPress={openMfuScannerForCard}
-                            style={[styles.scanCardMfuScan, { borderColor: tokens.border, backgroundColor: tokens.panelInset }]}
-                          >
-                            <MaterialCommunityIcons name="qrcode-scan" size={20} color={accentColor} />
-                          </Pressable>
-                        </View>
-                        {(() => {
-                          if (offlineMode) {
-                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Для поиска МФУ нужна сеть.</Text>;
-                          }
-                          const rows = mfuQuery ? scanCardMfuResults : scanCardMfuSuggested;
-                          if (rows === null || (mfuQuery && mfuQuery !== debouncedMfuQuery)) {
-                            return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Ищем МФУ…</Text>;
-                          }
-                          if (rows === 'error') {
-                            return (
-                              <View>
-                                <Text accessibilityRole="alert" style={[styles.deleteHint, { color: tokens.error }]}>
-                                  Не удалось загрузить список МФУ.
-                                </Text>
-                                <Pressable
-                                  accessibilityLabel="Повторить поиск МФУ"
-                                  accessibilityRole="button"
-                                  style={styles.dialogButton}
-                                  onPress={() => setMfuSearchAttempt(attempt => attempt + 1)}>
-                                  <Text style={[styles.dialogButtonText, { color: accentColor }]}>Повторить поиск МФУ</Text>
-                                </Pressable>
-                              </View>
-                            );
-                          }
-                          if (!rows.length) {
-                            return (
-                              <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>
-                                {mfuQuery
-                                  ? 'МФУ не найдены — уточните запрос.'
-                                  : 'Выберите МФУ через поиск — без неё списание недоступно.'}
-                              </Text>
-                            );
-                          }
-                          return (
-                            <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.scanCardMfuList}>
-                              {!mfuQuery ? (
-                                <Text style={[styles.deleteHint, { color: tokens.textTertiary, marginBottom: 4 }]}>Подходящие МФУ:</Text>
-                              ) : null}
-                              {rows.map((mfu) => (
-                                <Pressable
-                                  accessibilityRole="button"
-                                  disabled={scanCardBusy}
-                                  key={mfuKey(mfu)}
-                                  onPress={() => setScanCardMfu(mfu)}
-                                  style={({ pressed }) => [
-                                    styles.scanCardMfuRow,
-                                    { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft, opacity: pressed ? 0.7 : 1 },
-                                  ]}
-                                >
-                                  <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>{mfu.model_name || 'МФУ'}</Text>
-                                  <Text style={[styles.deleteHint, { color: tokens.textSecondary, marginTop: 1 }]}>{mfuSubtitle(mfu)}</Text>
-                                </Pressable>
-                              ))}
-                            </ScrollView>
-                          );
-                        })()}
-                      </>
-                    )}
-                  </View>
-                ) : null}
-                {consumeError ? (
-                  <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>
-                    {consumeError.message}
-                    {retryId ? ' Повторите запрос в этой карточке. Новое сканирование начнёт отдельное списание.' : ''}
-                  </Text>
-                ) : null}
-                <View style={styles.dialogActions}>
-                  <Pressable disabled={scanCardBusy} accessibilityRole="button" onPress={() => { setScanCard(null); setScanCardDbId(''); }} style={styles.dialogButton}>
-                    <Text style={[styles.dialogButtonText, { color: tokens.textSecondary }]}>Закрыть</Text>
-                  </Pressable>
-                  <Pressable
-                    testID="native-consumable-scan-print-qr"
-                    disabled={scanCardBusy || qrPrintBusy}
-                    accessibilityRole="button"
-                    accessibilityLabel="Печать QR расходника"
-                    accessibilityState={{ disabled: scanCardBusy || qrPrintBusy }}
-                    onPress={printScanCardQr}
-                    style={styles.dialogButton}
-                  >
-                    <Text style={[styles.dialogButtonText, { color: accentColor }]}>Печать QR</Text>
-                  </Pressable>
-                  {canWrite ? (
-                    <Pressable
-                      disabled={selectionLocked || offlineMode}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Установить остаток ${scanCard.model_name || 'расходника'}`}
-                      onPress={() => {
-                        const target = scanCard;
-                        const targetDatabaseId = scanCardDbId;
-                        setScanCard(null);
-                        setScanCardDbId('');
-                        editConsumableQuantity(target, targetDatabaseId || undefined);
-                      }}
-                      style={styles.dialogButton}
-                    >
-                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>Остаток</Text>
+                  {canWrite && !requiresMfu ? (
+                    <Pressable accessibilityRole="button" disabled={selectionLocked || offlineMode} onPress={() => setSupplyType('printer_consumable')} style={styles.dialogButton}>
+                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>Установить в МФУ</Text>
                     </Pressable>
                   ) : null}
-                  {canWrite ? (
+                  {canWrite && supplyType ? (
+                    <View style={styles.scanCardMfu}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Изменить тип расходника"
+                        accessibilityState={{ expanded: editingSupplyType }}
+                        disabled={selectionLocked}
+                        onPress={() => setEditingSupplyType(value => !value)}
+                        style={[styles.scanCardMfuInputRow, { minHeight: 44 }]}
+                      >
+                        <Text style={[styles.scanCardCompatText, { flex: 1, color: tokens.textPrimary }]}>
+                          {PRINTER_SUPPLY_LABELS[supplyType]}
+                        </Text>
+                        <Text style={[styles.dialogButtonText, { color: accentColor }]}>{editingSupplyType ? 'Свернуть' : 'Изменить'}</Text>
+                      </Pressable>
+                      {editingSupplyType ? (
+                        <View style={styles.componentOptions}>
+                          {PRINTER_SUPPLY_TYPES.map(type => {
+                            const selected = supplyType === type;
+                            return (
+                              <Pressable key={type} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+                                disabled={selectionLocked} onPress={() => {
+                                  setSupplyType(type);
+                                  setEditingSupplyType(false);
+                                }}
+                                style={[styles.dialogButton, { backgroundColor: selected ? accentColor : tokens.panelInset }]}>
+                                <Text style={[styles.dialogButtonText, { color: selected ? '#fff' : tokens.textPrimary }]}>{PRINTER_SUPPLY_LABELS[type]}</Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
+                  {canWrite && requiresMfu ? (
+                    <View style={styles.scanCardMfu}>
+                      <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>МФУ для списания</Text>
+                      {scanCardMfu ? (
+                        <View style={[styles.scanCardMfuSelected, { borderColor: accentColor, backgroundColor: tokens.panelInset }]}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>{scanCardMfu.model_name || 'МФУ'}</Text>
+                            <Text style={[styles.deleteHint, { color: tokens.textSecondary, marginTop: 2 }]}>{mfuSubtitle(scanCardMfu)}</Text>
+                          </View>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Выбрать другую МФУ"
+                            disabled={selectionLocked}
+                            onPress={() => setScanCardMfu(null)}
+                            style={styles.scanCardMfuClear}
+                          >
+                            <MaterialCommunityIcons color={tokens.textSecondary} name="pencil-outline" size={20} />
+                          </Pressable>
+                        </View>
+                      ) : (
+                        <>
+                          <View style={styles.scanCardMfuInputRow}>
+                            <TextInput
+                              accessibilityLabel="Поиск МФУ"
+                              editable={!scanCardBusy}
+                              onChangeText={setScanCardMfuQuery}
+                              placeholder="Модель, инв. №, серийник или локация"
+                              placeholderTextColor={tokens.textTertiary}
+                              style={[styles.scanCardMfuInput, styles.scanCardMfuInputFlex, { backgroundColor: tokens.pageBg, borderColor: tokens.border, color: tokens.textPrimary }]}
+                              value={scanCardMfuQuery}
+                            />
+                            <Pressable
+                              testID="native-scan-mfu-qr"
+                              accessibilityRole="button"
+                              accessibilityLabel="Сканировать QR МФУ"
+                              disabled={scanCardBusy || offlineMode}
+                              onPress={openMfuScannerForCard}
+                              style={[styles.scanCardMfuScan, { borderColor: tokens.border, backgroundColor: tokens.panelInset }]}
+                            >
+                              <MaterialCommunityIcons name="qrcode-scan" size={20} color={accentColor} />
+                            </Pressable>
+                          </View>
+                          {(() => {
+                            if (offlineMode) {
+                              return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Для поиска МФУ нужна сеть.</Text>;
+                            }
+                            const rows = mfuQuery ? scanCardMfuResults : scanCardMfuSuggested;
+                            if (rows === null || (mfuQuery && mfuQuery !== debouncedMfuQuery)) {
+                              return <Text style={[styles.deleteHint, { color: tokens.textSecondary }]}>Ищем МФУ…</Text>;
+                            }
+                            if (rows === 'error') {
+                              return (
+                                <View>
+                                  <Text accessibilityRole="alert" style={[styles.deleteHint, { color: tokens.error }]}>
+                                    Не удалось загрузить список МФУ.
+                                  </Text>
+                                  <Pressable
+                                    accessibilityLabel="Повторить поиск МФУ"
+                                    accessibilityRole="button"
+                                    style={styles.dialogButton}
+                                    onPress={() => setMfuSearchAttempt(attempt => attempt + 1)}>
+                                    <Text style={[styles.dialogButtonText, { color: accentColor }]}>Повторить поиск МФУ</Text>
+                                  </Pressable>
+                                </View>
+                              );
+                            }
+                            if (!rows.length) {
+                              return (
+                                <Text style={[styles.deleteHint, { color: tokens.textTertiary }]}>
+                                  {mfuQuery
+                                    ? 'МФУ не найдены — уточните запрос.'
+                                    : 'Выберите МФУ через поиск — без неё списание недоступно.'}
+                                </Text>
+                              );
+                            }
+                            return (
+                              <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={styles.scanCardMfuList}>
+                                {!mfuQuery ? (
+                                  <Text style={[styles.deleteHint, { color: tokens.textTertiary, marginBottom: 4 }]}>Подходящие МФУ:</Text>
+                                ) : null}
+                                {rows.map((mfu) => (
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={scanCardBusy}
+                                    key={mfuKey(mfu)}
+                                    onPress={() => { Keyboard.dismiss(); setScanCardMfu(mfu); }}
+                                    style={({ pressed }) => [
+                                      styles.scanCardMfuRow,
+                                      { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft, opacity: pressed ? 0.7 : 1 },
+                                    ]}
+                                  >
+                                    <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>{mfu.model_name || 'МФУ'}</Text>
+                                    <Text style={[styles.deleteHint, { color: tokens.textSecondary, marginTop: 1 }]}>{mfuSubtitle(mfu)}</Text>
+                                  </Pressable>
+                                ))}
+                              </ScrollView>
+                            );
+                          })()}
+                        </>
+                      )}
+                    </View>
+                  ) : null}
+                  {supplyType === 'cartridge' && scanCard.model_name ? (
+                    <View style={styles.scanCardCompat}>
+                      <Text style={[styles.scanCardCompatTitle, { color: tokens.textSecondary }]}>Совместимые модели</Text>
+                      {scanCardPrinters === null ? (
+                        <Text style={[styles.scanMeta, { color: tokens.textTertiary }]}>Проверяем совместимость…</Text>
+                      ) : scanCardPrinters.length ? (
+                        <Text style={[styles.scanCardCompatText, { color: tokens.textPrimary }]}>
+                          {scanCardPrinters.join(', ')}
+                        </Text>
+                      ) : (
+                        <Text style={[styles.scanMeta, { color: tokens.textTertiary }]}>Нет данных о совместимости.</Text>
+                      )}
+                    </View>
+                  ) : null}
+                  <View style={styles.scanTools}>
+                    <Pressable
+                      testID="native-consumable-scan-print-qr"
+                      disabled={scanCardBusy || qrPrintBusy}
+                      accessibilityRole="button"
+                      accessibilityLabel="Печать QR расходника"
+                      accessibilityState={{ disabled: scanCardBusy || qrPrintBusy }}
+                      onPress={printScanCardQr}
+                      style={styles.scanTool}
+                    >
+                      <Text style={[styles.dialogButtonText, { color: accentColor }]}>Печать QR</Text>
+                    </Pressable>
+                    {canWrite ? (
+                      <Pressable
+                        disabled={selectionLocked || offlineMode}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Установить остаток ${scanCard.model_name || 'расходника'}`}
+                        onPress={() => {
+                          const target = scanCard;
+                          const targetDatabaseId = scanCardDbId;
+                          closeScanCard();
+                          editConsumableQuantity(target, targetDatabaseId || undefined);
+                        }}
+                        style={styles.scanTool}
+                      >
+                        <Text style={[styles.dialogButtonText, { color: accentColor }]}>Изменить остаток</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </ScrollView>
+                <View style={[styles.scanFooter, { borderColor: tokens.borderSoft }]}>
+                  <Pressable disabled={scanCardBusy} accessibilityRole="button" onPress={closeScanCard}
+                    style={[styles.scanAction, { backgroundColor: tokens.panelInset, opacity: scanCardBusy ? 0.55 : 1 }]}>
+                    <Text style={[styles.dialogButtonText, { color: tokens.textPrimary }]}>
+                      {canWrite && !offlineMode && !retryId ? 'Отмена' : 'Закрыть'}
+                    </Text>
+                  </Pressable>
+                  {canWrite && !offlineMode ? (
                     <Pressable
                       testID="native-consumable-scan-consume"
                       disabled={consumeDisabled}
                       accessibilityRole="button"
-                      accessibilityState={{ disabled: consumeDisabled }}
-                      accessibilityLabel={retryId ? 'Повторить запрос' : `Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
+                      accessibilityState={{ disabled: consumeDisabled, busy: scanCardBusy }}
+                      accessibilityLabel={scanCardBusy ? 'Списываем…' : retryId ? 'Повторить запрос' : `Списать 1 штуку ${scanCard.model_name || 'расходника'}`}
                       onPress={() => { void consumeFromScanCard(); }}
-                      style={[styles.dialogButton, { backgroundColor: tokens.primary, opacity: consumeDisabled ? 0.55 : 1 }]}
+                      style={[styles.scanAction, styles.scanPrimary, { backgroundColor: tokens.primary, opacity: consumeDisabled && !scanCardBusy ? 0.55 : 1 }]}
                     >
-                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : (
-                        <Text style={[styles.dialogButtonText, { color: '#fff' }]}>{retryId ? 'Повторить запрос' : 'Списать 1'}</Text>
-                      )}
+                      {scanCardBusy ? <ActivityIndicator size="small" color="#fff" /> : null}
+                      <Text accessibilityLiveRegion="polite" style={[styles.dialogButtonText, styles.scanSubmitText]}>
+                        {scanCardBusy ? 'Списываем…' : retryId ? 'Повторить запрос' : 'Списать 1 шт.'}
+                      </Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -2620,8 +2695,8 @@ function DatabaseContent() {
                 <ActivityIndicator color={accentColor} />
               </View>
             )}
-          </ScrollView>
-        </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
       <NativeDatabaseCreateModal
         visible={createOpen}
@@ -2902,11 +2977,28 @@ const styles = StyleSheet.create({
   quantityDescription: { marginTop: 5, fontSize: 13, lineHeight: 18 },
   deleteHint: { marginTop: 9, fontSize: 12, lineHeight: 17 },
   quantityInput: { minHeight: 50, marginTop: 16, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, fontSize: 18, fontWeight: '800' },
-  scanCardQty: { marginTop: 12, fontSize: 34, lineHeight: 40, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  receipt: { flexDirection: 'row', alignItems: 'center', gap: 9, borderRadius: 14, borderWidth: 1, paddingLeft: 12, paddingRight: 4, paddingVertical: 9, marginBottom: 10 },
+  receiptHeading: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 2, alignItems: 'center' },
+  scanBackdrop: { paddingHorizontal: 16, paddingVertical: 12 },
+  scanDialog: { width: '100%', maxWidth: 460, maxHeight: '100%', borderWidth: 1, borderRadius: 20, overflow: 'hidden' },
+  scanHeader: { flexDirection: 'row', alignItems: 'center', paddingLeft: 16, paddingRight: 6, paddingVertical: 5, borderBottomWidth: 1 },
+  scanHeading: { flex: 1, fontSize: 17, fontWeight: '800' },
+  scanBody: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 },
+  scanMeta: { fontSize: 12, lineHeight: 17, marginTop: 3 },
+  scanProblem: { fontSize: 13, lineHeight: 18, fontWeight: '600', padding: 10, borderRadius: 10, marginBottom: 12 },
+  scanStock: { marginTop: 12, borderRadius: 12, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  scanGrow: { flex: 1, minWidth: 0 },
+  scanCardQty: { marginTop: 3, fontSize: 20, fontWeight: '900', fontVariant: ['tabular-nums'] },
+  scanTools: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 20, marginTop: 8 },
+  scanTool: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 2 },
+  scanFooter: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, padding: 12, borderTopWidth: 1 },
+  scanAction: { flexGrow: 1, flexBasis: 90, alignItems: 'center', justifyContent: 'center', minHeight: 48, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 8 },
+  scanPrimary: { flexGrow: 2, flexBasis: 140, flexDirection: 'row', gap: 6 },
+  scanSubmitText: { color: '#fff', textAlign: 'center', flexShrink: 1 },
   scanCardCenter: { alignItems: 'center', justifyContent: 'center', paddingVertical: 24 },
   scanCardCompat: { marginTop: 10, gap: 4 },
   scanCardCompatText: { fontSize: 13, lineHeight: 18, fontWeight: '700' },
-  scanCardCompatTitle: { fontSize: 11, lineHeight: 15, fontWeight: '700' },
+  scanCardCompatTitle: { fontSize: 12, lineHeight: 16, fontWeight: '700' },
   scanCardMfu: { marginTop: 10, gap: 6 },
   scanCardMfuInput: { minHeight: 44, borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, fontSize: 14 },
   scanCardMfuInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -2918,7 +3010,6 @@ const styles = StyleSheet.create({
   scanCardMfuRow: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 6 },
   scanCardMfuSelected: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   scanCardMfuClear: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  scanDialog: { flexGrow: 0, maxHeight: '100%', padding: 0 },
   componentOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   dialogActions: { marginTop: 18, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 9 },
   dialogButton: { minWidth: 104, minHeight: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },

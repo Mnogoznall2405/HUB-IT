@@ -7,6 +7,7 @@ import type { ChatSocketStatus } from '../../chat/chatSocket';
 import { useHubConnectionPresentation } from '../layout/HubConnectionHeader';
 import { type ChatTokens, useChatTokens } from '../../theme/chatTokens';
 import { PresenceAvatar } from './PresenceAvatar';
+import { RowRevealAvatar } from './RowReveal';
 
 // Telegram shows the connection state for ~1s before it replaces the title,
 // so a brief reconnect blip never flashes in the header.
@@ -17,9 +18,11 @@ export function ChatHeader({
   subtitle,
   avatarUrl,
   muted = false,
+  hideBack = false,
   onBack,
   onOpenInfo,
   onSearch,
+  onOptions,
   socketStatus,
   subtitleExtra,
 }: {
@@ -28,9 +31,11 @@ export function ChatHeader({
   subtitleExtra?: ReactNode;
   avatarUrl?: string | null;
   muted?: boolean;
+  hideBack?: boolean;
   onBack?: () => void;
   onOpenInfo?: () => void;
   onSearch?: () => void;
+  onOptions?: () => void;
   socketStatus?: ChatSocketStatus;
 }) {
   const chatTokens = useChatTokens();
@@ -55,7 +60,7 @@ export function ChatHeader({
 
   return (
     <View style={styles.wrap}>
-      <IconButton style={styles.action} icon="arrow-left" onPress={onBack || (() => router.back())} accessibilityLabel="Назад к чатам" />
+      {!hideBack ? <IconButton style={styles.action} icon="arrow-left" onPress={onBack || (() => router.back())} accessibilityLabel="Назад к чатам" /> : null}
       <Pressable
         onPress={onOpenInfo}
         disabled={!onOpenInfo}
@@ -64,7 +69,7 @@ export function ChatHeader({
         accessibilityLabel={onOpenInfo ? `Информация о чате ${title}` : undefined}
         accessibilityHint={onOpenInfo ? 'Открывает участников, уведомления и настройки чата' : undefined}
       >
-        <PresenceAvatar label={title} avatarUrl={avatarUrl} size={40} />
+        <RowRevealAvatar><PresenceAvatar label={title} avatarUrl={avatarUrl} size={40} /></RowRevealAvatar>
         <View style={styles.textBlock}>
           <View style={styles.titleRow}>
             <Text style={styles.title} numberOfLines={1} accessibilityRole="header">
@@ -90,6 +95,7 @@ export function ChatHeader({
       {onSearch ? (
         <IconButton style={styles.action} icon="magnify" onPress={onSearch} accessibilityLabel="Поиск в диалоге" />
       ) : null}
+      {onOptions ? <IconButton style={styles.action} icon="dots-vertical" onPress={onOptions} accessibilityLabel="Настройки диалога" /> : null}
     </View>
   );
 }
@@ -97,6 +103,7 @@ export function ChatHeader({
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   action: { width: 44, height: 44, margin: 0 },
   wrap: {
+    zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: chatTokens.threadTopbarBg,

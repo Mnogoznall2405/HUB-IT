@@ -231,6 +231,31 @@ beforeEach(() => {
   mockedChatApi.getAiBots.mockResolvedValue([]);
 });
 
+it('shows live details before history, shares the pending profile request and ignores a late cached title', async () => {
+  const snapshot = deferred<NativeSnapshot<NativeChatThreadSnapshot>>();
+  const details = deferred<ChatConversationSummary>();
+  const page = deferred<ChatThreadBootstrapPage>();
+  readSnapshot.mockImplementationOnce(() => snapshot.promise);
+  mockedChatApi.getConversation.mockReturnValueOnce(details.promise);
+  mockedChatApi.getThreadBootstrap.mockReturnValueOnce(page.promise);
+  const view = await renderHook((props: HarnessProps) => useHarness(props),
+    { initialProps: makeHarnessProps({ conversationId: 'conversation-1' }) });
+  let load!: Promise<void>;
+  await act(async () => { load = view.result.current.history.loadInitial(); });
+  await act(async () => { view.result.current.history.refreshConversation(); });
+  expect(mockedChatApi.getConversation).toHaveBeenCalledTimes(1);
+  await act(async () => { details.resolve({ id: 'conversation-1', kind: 'direct', title: 'Профиль' }); });
+  expect(view.result.current.conversation?.title).toBe('Профиль');
+  await act(async () => { snapshot.resolve(cachedSnapshot([])); });
+  expect(view.result.current.title).toBe('Профиль');
+  await act(async () => {
+    page.reject(new Error('page unavailable'));
+    await load;
+  });
+  expect(view.result.current.conversation?.title).toBe('Профиль');
+  await view.unmount();
+});
+
 it('starts the bootstrap page and conversation requests before the snapshot read resolves', async () => {
   const snapshot = deferred<NativeSnapshot<NativeChatThreadSnapshot> | null>();
   readSnapshot.mockImplementation(() => snapshot.promise);
@@ -253,6 +278,7 @@ it('starts the bootstrap page and conversation requests before the snapshot read
   });
   expect(mockedChatApi.getMessagesPage).not.toHaveBeenCalled();
   expect(mockedChatApi.getConversation).toHaveBeenCalledWith('conversation-1');
+  expect(view.result.current.title).toBe('Живой диалог');
 
   await act(async () => {
     snapshot.resolve(null);

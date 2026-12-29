@@ -1,8 +1,8 @@
 import { logChatDevice } from '../../diagnostics/chatDeviceLog';
-import React, { memo, useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import health from '../../../modules/hubit-device-health';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { Text, View, type ListRenderItemInfo, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { ChatAttachment, ChatConversationSummary, ChatMessage, ChatUserSummary } from '../../api/types';
-import { canSelectChatMessage } from '../../chat/chatMessageSelection';
 import {
   buildChatThreadRowDecorations,
   chatThreadDayKey,
@@ -21,7 +21,6 @@ import {
 import { SwipeableChatBubble } from '../../components/chat/SwipeableChatBubble';
 import type { ChatAttachmentTransfer } from '../../components/chat/ChatDocumentAttachment';
 import { buildChatMediaAlbumMap, type ChatMediaAlbum } from '../../chat/chatMediaAlbum';
-import { isVideoChatAttachment, pickChatAttachmentPreviewUrl } from '../../chat/chatMedia';
 import { hapticSelection } from '../../native/haptics';
 
 type ThreadStyles = Record<string, StyleProp<ViewStyle | TextStyle>>;
@@ -88,7 +87,7 @@ type MessageActionsBag = {
   conversationKind?: ChatConversationSummary['kind'];
   currentUserId?: number;
   showSenderAvatars: boolean;
-  focusMessageById: (targetMessageId: string) => Promise<void>;
+  focusMessageById: (targetMessageId: string, originId?: string) => Promise<void>;
   openAttachment: (message: ChatMessage, attachment: ChatAttachment) => void;
   openAttachmentActions: (message: ChatMessage, attachment: ChatAttachment) => void;
   openForward: (messagesToForward: ChatMessage | ChatMessage[]) => Promise<void>;
@@ -99,7 +98,6 @@ type MessageActionsBag = {
   runAiAction: (actionId: string, action: 'confirm' | 'cancel') => Promise<void>;
   retryAttachmentTransfer: (message: ChatMessage, attachment: ChatAttachment) => void;
   startReply: (message: ChatMessage) => void;
-  startSelection: (message: ChatMessage) => void;
   toggleReaction: (message: ChatMessage, emoji: string) => Promise<void>;
   toggleSelection: (message: ChatMessage) => void;
   /** F-REACTORS: show "who reacted" for a reaction chip long-press. */
@@ -159,14 +157,14 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
   const selecting = Boolean(rowFlags & THREAD_ROW_SELECTING);
   const openActions = item.kind === 'system'
     ? undefined
-    : () => {
+    : (anchor?: ChatMenuAnchor, target = item) => {
       void hapticSelection();
-      setActionAnchor(null);
+      setActionAnchor(anchor ?? null);
       logChatDevice('msg_actions_open');
-      setActionMessage(item);
+      setActionMessage(target);
     };
   const motionKey = chatMessageMotionKey(item);
-  const enterKind = messageEnterMotionsRef.current.get(motionKey);
+  const enterKind = health?.lowRamDevice ? undefined : messageEnterMotionsRef.current.get(motionKey);
   // DEV-MEDIA-1: non-head album rows collapse into the head's grid bubble.
   // While selecting, every message stays visible for per-message selection.
   const albumCollapsed = Boolean(album) && album!.headId !== item.id && !selecting;
@@ -204,25 +202,17 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
           actions.startReply(item);
         }
         : undefined}
-      onSwipeForward={!item.is_deleted && !item.local_status && item.kind !== 'system'
-        ? () => {
-          if (!rowStore.isSelecting()) void actions.openForward(item);
-        }
-        : undefined}
       onPress={openActions
-        ? () => {
-          if (rowStore.isSelecting()) actions.toggleSelection(item);
-          else openActions();
+        ? (anchor, target = item) => {
+          if (rowStore.isSelecting()) {
+            anchor?.endTap?.();
+            actionsRef.current.toggleSelection(target);
+          } else openActions(anchor, target);
         }
         : undefined}
-      onActionsAnchor={(next) => setActionAnchor(next)}
-      onLongPress={canSelectChatMessage(item) ? () => {
-        void hapticSelection();
-        actions.startSelection(item);
-      } : openActions}
       onReactionPress={actions.canWrite && !item.local_status ? (emoji) => void actions.toggleReaction(item, emoji) : undefined}
       onReactionLongPress={(emoji, userIds) => actions.showReactionUsers(item, emoji, userIds)}
-      onQuickReaction={actions.canWrite && !item.local_status ? (emoji) => {
+      onQuickReaction={actions.canWrite && !item.local_status && !item.is_deleted && item.kind !== 'system' ? (emoji) => {
         if (rowStore.isSelecting()) {
           actions.toggleSelection(item);
           return;
@@ -230,7 +220,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
         setActionMessage(null);
         void actions.toggleReaction(item, emoji);
       } : undefined}
-      onReplyPreviewPress={(targetId) => void actions.focusMessageById(targetId)}
+      onReplyPreviewPress={(targetId) => void actions.focusMessageById(targetId, item.id)}
       attachmentTransfers={attachmentTransfersRef.current}
       onAttachmentTransferCancel={(attachment) => actions.cancelAttachmentTransfer(item, attachment)}
       onAttachmentTransferRetry={(attachment) => actions.retryAttachmentTransfer(item, attachment)}
@@ -240,7 +230,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
             actions.toggleSelection(item);
             return;
           }
-          actions.openAttachment(item, attachment);
+          actionsRef.current.openAttachment(item, attachment);
         }
         : undefined}
       onAttachmentPress={!item.local_status
@@ -249,11 +239,11 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
             actions.toggleSelection(item);
             return;
           }
-          actions.openAttachmentActions(item, attachment);
+          actionsRef.current.openAttachmentActions(item, attachment);
         }
         : undefined}
       onSenderPress={showSenderAvatars || actions.conversationKind === 'direct'
-        ? (sender) => actions.openPersonProfile(sender)
+        ? (sender) => actionsRef.current.openPersonProfile(sender)
         : undefined}
       onTaskPress={actions.openTask}
       onPollVote={!item.local_status && actions.canWrite
@@ -270,7 +260,7 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
           actions.toggleSelection(entry.message);
           return;
         }
-        actions.openAttachment(entry.message, entry.attachment);
+        actionsRef.current.openAttachment(entry.message, entry.attachment);
       }}
       awaitingConnection={['queued', 'retry'].includes(getNativeChatQueueState(item) || '')}
       offline={offlineMode}
@@ -283,7 +273,8 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
         <ChatMessageEnterMotion
           motionKey={motionKey}
           kind={enterKind}
-          reduceMotion={reduceMotion}
+          deleted={Boolean(item.is_deleted)}
+          reduceMotion={reduceMotion || Boolean(health?.lowRamDevice)}
           onFinished={finishMessageEnterMotion}
         >
           {bubble}
@@ -292,27 +283,6 @@ const ThreadMessageRow = memo(function ThreadMessageRow({
     </View>
   );
 });
-
-/** Content key for the album identity cache (T12): head, caption and the
- * per-entry fields the album grid actually renders (preview, video badge,
- * duration, disabled state). A change to any of them yields a new album
- * object; unrelated message edits keep the previous identity. */
-function chatMediaAlbumRenderKey(album: ChatMediaAlbum): string {
-  return [
-    album.headId,
-    album.caption,
-    ...album.entries.map((entry) => [
-      entry.message.id,
-      entry.message.local_status || '',
-      entry.attachment.id,
-      entry.attachment.file_name || '',
-      entry.attachment.duration_seconds ?? '',
-      entry.attachment.local_uri || '',
-      pickChatAttachmentPreviewUrl(entry.attachment) || '',
-      isVideoChatAttachment(entry.attachment) ? 'v' : 'i',
-    ].join('~')),
-  ].join('|');
-}
 
 /** Row rendering for the inverted message list: decorations, selection,
  * enter-motion and the ref-held action bag that keeps renderMessage stable. */
@@ -343,7 +313,6 @@ export function useThreadRender({
   cancelAttachmentTransfer,
   retryAttachmentTransfer,
   startReply,
-  startSelection,
   toggleReaction,
   toggleSelection,
   showReactionUsers,
@@ -363,7 +332,7 @@ export function useThreadRender({
   messageEnterMotionsRef: MutableRefObject<Map<string, ChatMessageEnterKind>>;
   setActionMessage: Dispatch<SetStateAction<ChatMessage | null>>;
   setActionAnchor: Dispatch<SetStateAction<ChatMenuAnchor | null>>;
-  focusMessageById: (targetMessageId: string) => Promise<void>;
+  focusMessageById: (targetMessageId: string, originId?: string) => Promise<void>;
   openAttachment: (message: ChatMessage, attachment: ChatAttachment) => void;
   openAttachmentActions: (message: ChatMessage, attachment: ChatAttachment) => void;
   openForward: (messagesToForward: ChatMessage | ChatMessage[]) => Promise<void>;
@@ -375,7 +344,6 @@ export function useThreadRender({
   cancelAttachmentTransfer: (message: ChatMessage, attachment: ChatAttachment) => void;
   retryAttachmentTransfer: (message: ChatMessage, attachment: ChatAttachment) => void;
   startReply: (message: ChatMessage) => void;
-  startSelection: (message: ChatMessage) => void;
   toggleReaction: (message: ChatMessage, emoji: string) => Promise<void>;
   toggleSelection: (message: ChatMessage) => void;
   showReactionUsers: (message: ChatMessage, emoji: string, userIds: number[]) => void;
@@ -393,37 +361,28 @@ export function useThreadRender({
   const decorationsByIdRef = useRef(decorationsById);
   decorationsByIdRef.current = decorationsById;
 
-  // T12: the builder returns fresh album objects on every `messages` change,
-  // which would invalidate memoized album rows on unrelated edits. Keep the
-  // previous object while its render-relevant content key did not change.
-  const albumCacheRef = useRef<Map<string, { key: string; album: ChatMediaAlbum }> | null>(null);
+  // An album belongs to one immutable message. Reuse it across unrelated
+  // edits, never across revisions of the message used for actions or reactions.
+  const albumCacheRef = useRef<Map<string, ChatMediaAlbum> | null>(null);
   const stableAlbumByMessageId = useMemo(() => {
     const byId = buildChatMediaAlbumMap(messages);
-    const nextAlbumCache = new Map<string, { key: string; album: ChatMediaAlbum }>();
     byId.forEach((album, id) => {
-      const key = chatMediaAlbumRenderKey(album);
-      const cached = albumCacheRef.current?.get(album.headId);
-      const stable = cached && cached.key === key ? cached.album : album;
-      nextAlbumCache.set(album.headId, { key, album: stable });
-      byId.set(id, stable);
+      const cached = albumCacheRef.current?.get(id);
+      if (cached && cached.entries[0].message === album.entries[0].message) byId.set(id, cached);
     });
-    albumCacheRef.current = nextAlbumCache;
+    albumCacheRef.current = byId;
     return byId;
   }, [messages]);
   const albumByMessageIdRef = useRef(stableAlbumByMessageId);
   albumByMessageIdRef.current = stableAlbumByMessageId;
 
-  const selectedMessageIdsRef = useRef(selectedMessageIds);
-  selectedMessageIdsRef.current = selectedMessageIds;
-  const highlightedMessageIdRef = useRef(highlightedMessageId);
-  highlightedMessageIdRef.current = highlightedMessageId;
   // Selection/highlight live in a per-screen store subscribed per row; the
   // list's extraData stays stable, so toggling one message rerenders only the
   // rows whose own flags flipped (PERF-OPEN-2).
   const rowStoreRef = useRef<ThreadRowStore | null>(null);
   if (!rowStoreRef.current) rowStoreRef.current = createThreadRowStore();
   const rowStore = rowStoreRef.current;
-  useEffect(() => { rowStore.setSelectedIds(selectedMessageIds); }, [rowStore, selectedMessageIds]);
+  useLayoutEffect(() => { rowStore.setSelectedIds(selectedMessageIds); }, [rowStore, selectedMessageIds]);
   useEffect(() => { rowStore.setHighlightedId(highlightedMessageId); }, [rowStore, highlightedMessageId]);
   // T15: enter-motion intents are consumed by the mounted row's animation.
   // When the window is replaced before such a row ever mounts, its map entry
@@ -432,6 +391,10 @@ export function useThreadRender({
   useEffect(() => {
     const motions = messageEnterMotionsRef.current;
     if (!motions.size) return;
+    if (health?.lowRamDevice) {
+      motions.clear();
+      return;
+    }
     const liveKeys = new Set(messages.map((message) => chatMessageMotionKey(message)));
     motions.forEach((_kind, motionKey) => {
       if (!liveKeys.has(motionKey)) motions.delete(motionKey);
@@ -455,7 +418,6 @@ export function useThreadRender({
     runAiAction,
     retryAttachmentTransfer,
     startReply,
-    startSelection,
     toggleReaction,
     toggleSelection,
     showReactionUsers,
@@ -478,7 +440,6 @@ export function useThreadRender({
     runAiAction,
     retryAttachmentTransfer,
     startReply,
-    startSelection,
     toggleReaction,
     toggleSelection,
     showReactionUsers,
@@ -509,28 +470,5 @@ export function useThreadRender({
   ), [attachmentTransfersRef, canCompose, finishMessageEnterMotion, messageEnterMotionsRef,
     dayKey, offlineMode, reduceMotion, rowStore, setActionAnchor, setActionMessage, showSenderAvatars, styles]);
 
-  /** Static clone of a bubble, rendered by the actions menu over the dimmed
-   * backdrop at the measured anchor — Telegram's "bubble lifts in place". */
-  const renderLiftedBubble = useCallback((item: ChatMessage) => {
-    const actions = messageActionsRef.current;
-    const isOwn = Boolean(resolveChatMessageIsOwn(item, actions.currentUserId));
-    const decoration = decorationsByIdRef.current.get(item.id);
-    const selectedIds = selectedMessageIdsRef.current;
-    return (
-      <SwipeableChatBubble
-        message={item}
-        isOwn={isOwn}
-        selected={selectedIds.includes(item.id)}
-        highlighted={item.id === highlightedMessageIdRef.current}
-        swipeEnabled={false}
-        showSenderAvatars={actions.showSenderAvatars}
-        groupPosition={decoration?.groupPosition || 'single'}
-        attachmentTransfers={attachmentTransfersRef.current}
-        awaitingConnection={['queued', 'retry'].includes(getNativeChatQueueState(item) || '')}
-        offline={actions.offlineMode}
-      />
-    );
-  }, [attachmentTransfersRef]);
-
-  return { renderMessage, renderLiftedBubble };
+  return { renderMessage };
 }

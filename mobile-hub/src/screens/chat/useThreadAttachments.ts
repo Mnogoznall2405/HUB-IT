@@ -59,7 +59,10 @@ export function useThreadAttachments({
   retryPendingAttachmentUpload: (message: ChatMessage) => void;
 }) {
   const mediaManifestGenerationRef = useRef(0);
-  const mediaManifestLoadingRef = useRef(false);
+  const mediaManifestRequestRef = useRef(0);
+  const mediaManifestLoadingRef = useRef<{ cursor?: string; pending: Promise<boolean> } | null>(null);
+  const mediaManifestSeen = useRef(new Set<string>());
+  const [canLoadOlderMedia, setCanLoadOlderMedia] = useState(false);
   const mediaManifestHasMoreRef = useRef(false);
   const mediaManifestCursorRef = useRef<string | null>(null);
   const mediaManifestKindRef = useRef<'image' | 'video'>('image');
@@ -270,65 +273,85 @@ export function useThreadAttachments({
   }, [failedAttachmentActionsRef, retryPendingAttachmentUpload, runAttachmentAction]);
 
   const mediaManifestNextRetryAtRef = useRef(0);
-  const loadMoreMediaManifest = useCallback(async (restart = false) => {
-    if (offlineMode) {
-      mediaManifestHasMoreRef.current = false;
-      return;
+  const loadMoreMediaManifest = useCallback((anchor?: string) => {
+    if (offlineMode || !mediaManifestHasMoreRef.current || !focused.current || current.current !== scope) {
+      return Promise.resolve(false);
     }
-    if (mediaManifestLoadingRef.current) return;
-    if (!restart && !mediaManifestHasMoreRef.current) return;
-    if (!restart && Date.now() < mediaManifestNextRetryAtRef.current) return;
+    // The local thread can be years behind the first manifest page. A swipe
+    // at its edge needs the page immediately before this attachment.
+    const cursor = anchor || mediaManifestCursorRef.current || undefined;
+    const loading = mediaManifestLoadingRef.current;
+    if (loading && (!anchor || loading.cursor === cursor)) return loading.pending;
+    if (!anchor && Date.now() < mediaManifestNextRetryAtRef.current) return Promise.resolve(false);
     const generation = mediaManifestGenerationRef.current;
-    mediaManifestLoadingRef.current = true;
-    try {
-      const page = await chatApi.getConversationAttachments(conversationId, {
-        kind: mediaManifestKindRef.current,
-        limit: 48,
-        beforeAttachmentId: restart ? undefined : mediaManifestCursorRef.current || undefined,
-      });
-      if (!mountedRef.current || generation !== mediaManifestGenerationRef.current) return;
-      const nextItems = page.items.map((entry) => mediaItemFromConversationAttachment(entry, conversationId));
-      setMediaViewerItems((current) => mergeChatMediaItems(current || [], nextItems));
-      mediaManifestHasMoreRef.current = page.has_more;
-      mediaManifestCursorRef.current = page.next_before_attachment_id;
-    } catch {
-      // A failed page is not "no more pages" — keep hasMore but back off so a
-      // dead endpoint is not hammered by onEndReached refires.
-      if (generation === mediaManifestGenerationRef.current) {
-        mediaManifestNextRetryAtRef.current = Date.now() + 5_000;
-      }
-    } finally {
-      if (generation === mediaManifestGenerationRef.current) mediaManifestLoadingRef.current = false;
-    }
-  }, [conversationId, mountedRef, offlineMode]);
+    const request = ++mediaManifestRequestRef.current;
+    const ownsCursor = () => generation === mediaManifestGenerationRef.current && request === mediaManifestRequestRef.current;
+    const pending = chatApi.getConversationAttachments(conversationId, {
+      kind: mediaManifestKindRef.current, limit: 48, beforeAttachmentId: cursor,
+    }).then(page => {
+      if (!mountedRef.current || generation !== mediaManifestGenerationRef.current) return false;
+      const entries = page.items.filter(entry => entry.id !== cursor);
+      const nextItems = entries.map(entry => mediaItemFromConversationAttachment(entry, conversationId));
+      if (nextItems.length) setMediaViewerItems(current => mergeChatMediaItems(current || [], nextItems));
+      // The first page may arrive after an anchored swipe. Keep its newer
+      // photos, but only the latest request controls pagination and retries.
+      if (!ownsCursor()) return false;
+      if (cursor) mediaManifestSeen.current.add(cursor);
+      const next = page.next_before_attachment_id;
+      const more = Boolean(page.has_more && nextItems.length && next && !mediaManifestSeen.current.has(next));
+      if (more && next) mediaManifestSeen.current.add(next);
+      mediaManifestHasMoreRef.current = more;
+      setCanLoadOlderMedia(more);
+      mediaManifestCursorRef.current = more ? next : null;
+      return nextItems.length > 0;
+    }).catch(() => {
+      if (ownsCursor()) mediaManifestNextRetryAtRef.current = Date.now() + 5_000;
+      return false;
+    }).finally(() => {
+      if (ownsCursor()) mediaManifestLoadingRef.current = null;
+    });
+    mediaManifestLoadingRef.current = { cursor, pending };
+    return pending;
+  }, [conversationId, mountedRef, offlineMode, scope]);
 
   const openMediaViewer = useCallback((
     nextItem: ChatMediaItem,
-    seedItems: ChatMediaItem[] = [],
+    galleryItems?: ChatMediaItem[],
   ) => {
     if (!focused.current || current.current !== scope || !scope.canRead) return;
     const imageKind = isImageChatAttachment(nextItem.attachment);
     mediaManifestGenerationRef.current += 1;
-    mediaManifestLoadingRef.current = false;
-    mediaManifestHasMoreRef.current = !offlineMode;
+    mediaManifestLoadingRef.current = null;
+    mediaManifestSeen.current.clear();
+    mediaManifestNextRetryAtRef.current = 0;
+    mediaManifestHasMoreRef.current = !offlineMode && !galleryItems;
+    setCanLoadOlderMedia(mediaManifestHasMoreRef.current);
     mediaManifestCursorRef.current = null;
     mediaManifestKindRef.current = imageKind ? 'image' : 'video';
+    logChatDevice('media_open', { image: imageKind });
+    setMediaViewer(nextItem);
+    // The gallery already supplied an ordered selection. Restarting at the
+    // newest photo here walks the whole history for an old calendar date.
+    if (galleryItems) {
+      setMediaViewerItems(galleryItems);
+      return;
+    }
     const localCorpus = accumulatedMessagesRef.current.length
       ? accumulatedMessagesRef.current
       : messagesRef.current;
     const localItems = collectThreadMedia(localCorpus).filter((entry) => (
       isImageChatAttachment(entry.attachment) === imageKind
     ));
-    setMediaViewerItems(mergeChatMediaItems(seedItems, localItems, [nextItem]));
-    logChatDevice('media_open', { image: imageKind });
-    setMediaViewer(nextItem);
-    if (!offlineMode) void loadMoreMediaManifest(true);
+    setMediaViewerItems(mergeChatMediaItems(localItems, [nextItem]));
+    if (!offlineMode) void loadMoreMediaManifest();
   }, [accumulatedMessagesRef, loadMoreMediaManifest, messagesRef, offlineMode, scope]);
 
   const closeMediaViewer = useCallback(() => {
     logChatDevice('media_close');
     mediaManifestGenerationRef.current += 1;
-    mediaManifestLoadingRef.current = false;
+    mediaManifestLoadingRef.current = null;
+    mediaManifestSeen.current.clear();
+    setCanLoadOlderMedia(false);
     mediaManifestHasMoreRef.current = false;
     mediaManifestCursorRef.current = null;
     setMediaViewer(null);
@@ -365,6 +388,7 @@ export function useThreadAttachments({
     cancelAttachmentTransfer,
     retryAttachmentTransfer,
     loadMoreMediaManifest,
+    canLoadOlderMedia: canLoadOlderMedia && !offlineMode,
     openMediaViewer,
     closeMediaViewer,
     openAttachmentActions,

@@ -1,5 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 export function NativeMailQuickReplyBar({
@@ -45,7 +46,7 @@ export function NativeMailQuickReplyBar({
   embedded?: boolean;
   onCollapse?: () => void;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const stacked = width / fontScale < 380;
   const cannotSend = busy || disabled || !value.trim();
   const expandDisabled = busy || disabled || pending;

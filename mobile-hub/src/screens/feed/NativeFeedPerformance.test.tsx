@@ -103,3 +103,63 @@ it('does not rerender mounted feed cards for a draft keystroke or refresh spinne
     refreshSpinnerRenders: 0,
   });
 });
+
+it('renders one changed feed card when the server refreshes 30 posts', async () => {
+  mockedApi.listFeedCategories.mockResolvedValue([]);
+  mockedApi.listFeedTags.mockResolvedValue([]);
+  mockedApi.listFeedPosts.mockReset()
+    .mockResolvedValueOnce({ items: posts, total: posts.length, unread_total: 0 })
+    .mockResolvedValueOnce({
+      items: posts.map((post, index) => ({ ...post, title: index === 0 ? 'Edited post' : post.title })),
+      total: posts.length,
+      unread_total: 0,
+    });
+  const view = await render(<NativeFeedInboxScreen />);
+  await view.findByText('Post 09');
+  mockFeedPostCardRender.mockClear();
+  await act(async () => { view.getByTestId('feed-post-list').props.onRefresh(); });
+  expect(await view.findByText('Edited post')).toBeTruthy();
+  expect(mockFeedPostCardRender).toHaveBeenCalledTimes(1);
+  expect(mockFeedPostCardRender).toHaveBeenCalledWith(posts[0].id);
+});
+
+it.each([false, true])('keeps every post when two end events precede React commit (response between events: %s)', async (fastResponse) => {
+  mockedApi.listFeedCategories.mockResolvedValue([]);
+  mockedApi.listFeedTags.mockResolvedValue([]);
+  mockedApi.listFeedPosts.mockReset().mockImplementation(async ({ offset = 0 } = {}) => ({
+    items: posts.slice(offset, offset + 1), total: 3, unread_total: 0,
+  }));
+  const view = await render(<NativeFeedInboxScreen />);
+  await view.findByText('Post 00');
+  const end = () => view.getByTestId('feed-post-list').props.onEndReached();
+  await act(async () => {
+    end();
+    if (fastResponse) await Promise.resolve();
+    end();
+  });
+  if (!fastResponse) await act(async () => { end(); });
+  expect(await view.findByText('Post 02')).toBeTruthy();
+  expect(view.getByText('Post 00')).toBeTruthy();
+  expect(view.getByText('Post 01')).toBeTruthy();
+  expect(mockedApi.listFeedPosts.mock.calls.map(([params]) => params?.offset)).toEqual([0, 1, 2]);
+});
+
+it('keeps the first page refresh when an end event fires in the same frame', async () => {
+  mockedApi.listFeedCategories.mockResolvedValue([]);
+  mockedApi.listFeedTags.mockResolvedValue([]);
+  mockedApi.listFeedPosts.mockReset()
+    .mockResolvedValueOnce({ items: [posts[0]], total: 2, unread_total: 0 })
+    .mockImplementation(async ({ offset = 0 } = {}) => ({
+      items: [offset === 0 ? posts[2] : posts[1]], total: 2, unread_total: 0,
+    }));
+  const view = await render(<NativeFeedInboxScreen />);
+  await view.findByText('Post 00');
+  await act(async () => {
+    const list = view.getByTestId('feed-post-list');
+    list.props.onRefresh();
+    list.props.onEndReached();
+  });
+  expect(mockedApi.listFeedPosts.mock.calls.map(([params]) => params?.offset)).toEqual([0, 0]);
+  expect(view.getByText('Post 02')).toBeTruthy();
+  expect(view.queryByText('Post 00')).toBeNull();
+});

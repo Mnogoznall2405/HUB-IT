@@ -5,6 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Linking,
   Pressable,
   StyleSheet,
@@ -12,11 +14,35 @@ import {
   View,
 } from 'react-native';
 import { parseInventoryQrPayload, type InventoryQrPayload } from '../../database/nativeDatabaseModel';
+import { useMotionActive } from '../ui/useMotionActive';
 import { NativeToastHost } from '../nativeToast';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 const SAME_CODE_DELAY_MS = 1_500;
 const STREAM_ERROR_HIDE_MS = 2_500;
+
+function ScanBeam({ enabled }: { enabled: boolean }) {
+  const active = useMotionActive(enabled);
+  const [height, setHeight] = useState(0);
+  const [progress] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!active || !height) return;
+    progress.setValue(0);
+    const sweep = Animated.loop(Animated.timing(progress, {
+      toValue: 1, duration: 3400, easing: Easing.linear, useNativeDriver: true, isInteraction: false,
+    }));
+    sweep.start();
+    return () => sweep.stop();
+  }, [active, height, progress]);
+  if (!active) return null;
+  return (
+    <View testID="native-qr-beam-bounds" pointerEvents="none" style={styles.beamBounds} onLayout={event => setHeight(event.nativeEvent.layout.height)}>
+      {height > 0 ? <Animated.View testID="native-qr-sweep" style={[styles.beam, {
+        transform: [{ translateY: progress.interpolate({ inputRange: [0, 0.5, 1], outputRange: [0, height, 0] }) }],
+      }]} /> : null}
+    </View>
+  );
+}
 
 export function NativeDatabaseQrScannerModal({
   visible,
@@ -49,6 +75,12 @@ export function NativeDatabaseQrScannerModal({
   const frameWidth = Math.min(viewport.width, viewport.height * 3 / 4);
   const finderSize = Math.min(300, viewport.width * 0.66, viewport.height * 0.66);
   const [scanned, setScanned] = useState(false);
+  const [decoded, setDecoded] = useState(false);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!visible || cameraPaused || photoMode) setDecoded(false);
+    return () => { if (highlightTimer.current) clearTimeout(highlightTimer.current); };
+  }, [visible, cameraPaused, photoMode]);
   const [error, setError] = useState('');
   // Фонарик камеры сканера: в тёмных серверных QR и техника иначе не видны.
   const [torchOn, setTorchOn] = useState(false);
@@ -80,7 +112,9 @@ export function NativeDatabaseQrScannerModal({
     if (lastAt !== undefined && now - lastAt < SAME_CODE_DELAY_MS) return;
     if (!continuous && scanned) return;
     const payload = parseInventoryQrPayload(result.data);
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
     if (!payload) {
+      setDecoded(false);
       if (!continuous) setScanned(true);
       setError('QR-код не содержит поддерживаемый инвентарный номер.');
       if (continuous) {
@@ -91,8 +125,12 @@ export function NativeDatabaseQrScannerModal({
     }
     if (!continuous) setScanned(true);
     setError('');
+    if (!photoMode) {
+      setDecoded(true);
+      highlightTimer.current = setTimeout(() => setDecoded(false), 950);
+    }
     onScanned(payload);
-  }, [continuous, onScanned, scanned]);
+  }, [continuous, onScanned, photoMode, scanned]);
 
   return (
     <Modal
@@ -163,7 +201,15 @@ export function NativeDatabaseQrScannerModal({
               </View>
             )}
             <View pointerEvents="none" style={styles.overlay}>
-              <View style={[styles.finder, photoMode && { width: finderSize }]} />
+              <View style={[styles.finder, photoMode && { width: finderSize }, decoded && styles.decoded]}>
+                <ScanBeam enabled={visible && !photoMode && !cameraPaused && !scanned && !decoded && !error} />
+                {decoded ? (
+                  <View style={styles.decodedLabel}>
+                    <MaterialCommunityIcons name="qrcode-scan" size={17} color="#91f6ff" />
+                    <Text accessibilityLiveRegion="polite" style={styles.decodedText}>QR распознан</Text>
+                  </View>
+                ) : null}
+              </View>
               {!photoMode ? <Text style={styles.help}>Наведите камеру на QR-код инвентарной карточки</Text> : null}
             </View>
             {error && !photoMode ? (
@@ -222,6 +268,11 @@ const styles = StyleSheet.create({
   photoError: { marginHorizontal: 12, marginBottom: 6, borderRadius: 12, padding: 10 },
   overlay: { position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 28 },
   finder: { width: '78%', maxWidth: 320, aspectRatio: 1, borderWidth: 3, borderRadius: 24, borderColor: '#fff', backgroundColor: 'transparent' },
+  beamBounds: { position: 'absolute', top: 16, left: 12, right: 12, bottom: 18 },
+  beam: { height: 3, backgroundColor: '#93faff', borderRadius: 2, shadowColor: '#00f3ff', shadowOpacity: 0.9, shadowRadius: 6, elevation: 3 },
+  decoded: { borderColor: '#78f6ff', backgroundColor: '#00deef15' },
+  decodedLabel: { position: 'absolute', top: 8, maxWidth: '96%', alignSelf: 'center', backgroundColor: '#062537ed', paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  decodedText: { color: '#fff', fontSize: 13, fontWeight: '700', flexShrink: 1 },
   help: { marginTop: 16, color: '#fff', textAlign: 'center', fontSize: 14, lineHeight: 21, fontWeight: '700' },
   permissionTitle: { color: '#fff', textAlign: 'center', fontSize: 21, fontWeight: '900' },
   errorCard: { position: 'absolute', left: 20, right: 20, bottom: 28, borderRadius: 18, padding: 16 },

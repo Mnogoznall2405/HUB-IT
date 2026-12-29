@@ -1026,7 +1026,7 @@ describe('NativeAddressBookScreen', () => {
     expect(view.queryByTestId('address-book-favorite-toggle')).toBeNull();
   });
 
-  it('loads the next dismissed page on end reached', async () => {
+  it('loads the next dismissed page once for repeated end events in one frame', async () => {
     setViewerAuth(['address_book.dismissed.read']);
     mockDismissedSearch(async ({ offset = 0 }) => ({
       items: offset === 0 ? [dismissedItem('Petrov Petr Petrovich')] : [dismissedItem('Sidorov Sidor Sidorovich')],
@@ -1042,15 +1042,63 @@ describe('NativeAddressBookScreen', () => {
     await waitFor(() => expect(view.getByText('Petrov Petr Petrovich')).toBeTruthy());
 
     await act(async () => {
-      fireEvent(view.getByTestId('address-book-entry-list'), 'onEndReached');
+      const list = view.getByTestId('address-book-entry-list');
+      list.props.onEndReached();
+      list.props.onEndReached();
     });
-    await waitFor(() => {
-      expect(dismissedCalls().some((call) => (call as { offset?: number }).offset === 1)).toBe(true);
-    });
+    expect(dismissedCalls().map(call => (call as { offset?: number }).offset)).toEqual([0, 1]);
     expect(listData(view).map((item) => item.full_name)).toEqual([
       'Petrov Petr Petrovich',
       'Sidorov Sidor Sidorovich',
     ]);
+  });
+
+  it.each([true, false])('ignores a stale end event between response and commit (has_more=%s)', async hasMore => {
+    setViewerAuth(['address_book.dismissed.read']);
+    const page = (offset: number) => ({
+      items: [dismissedItem(`Employee ${offset}`)],
+      total: hasMore ? 3 : 2,
+      has_more: offset === 0 || (offset === 1 && hasMore),
+      offset,
+    });
+    mockDismissedSearch(async ({ offset = 0 }) => page(offset));
+    const view = await render(<NativeAddressBookScreen />);
+    await openDismissedTab(view);
+    await view.findByText('Employee 0');
+    // Resolve immediately: the continuation runs before React commits the appended rows.
+    (addressBookApi.searchAddressBook as jest.Mock).mockResolvedValueOnce(page(1));
+    await act(async () => {
+      const end = view.getByTestId('address-book-entry-list').props.onEndReached;
+      end();
+      await Promise.resolve();
+      end();
+    });
+    const offsets = () => dismissedCalls().map(call => (call as { offset?: number }).offset);
+    expect(offsets()).toEqual([0, 1]);
+    expect(listData(view).map(item => item.full_name)).toEqual(['Employee 0', 'Employee 1']);
+    await act(async () => { view.getByTestId('address-book-entry-list').props.onEndReached(); });
+    expect(offsets()).toEqual(hasMore ? [0, 1, 2] : [0, 1]);
+  });
+
+  it('does not let an end event replace a dismissed directory refresh', async () => {
+    setViewerAuth(['address_book.dismissed.read']);
+    let revision = 0;
+    mockDismissedSearch(async ({ offset = 0 }) => ({
+      items: [dismissedItem(offset ? 'Next Employee' : ++revision === 1 ? 'First Employee' : 'Updated Employee')],
+      total: 51_000,
+      has_more: true,
+      offset,
+    }));
+    const view = await render(<NativeAddressBookScreen />);
+    await openDismissedTab(view);
+    await view.findByText('First Employee');
+    await act(async () => {
+      const list = view.getByTestId('address-book-entry-list');
+      list.props.onRefresh();
+      list.props.onEndReached();
+    });
+    expect(dismissedCalls().map(call => (call as { offset?: number }).offset)).toEqual([0, 0]);
+    expect(listData(view).map(item => item.full_name)).toEqual(['Updated Employee']);
   });
 
   it('does not send a dismissed request for a one-character query', async () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { router } from 'expo-router';
-import { Alert, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
 import { NATIVE_CHAT_ENABLED } from '../../chat/nativeChatFeature';
@@ -57,7 +58,7 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { execute, updater } = useNativeCommands();
-  const { width: screenWidth, fontScale: screenFontScale } = useWindowDimensions();
+  const { width: screenWidth, fontScale: screenFontScale } = useWindowLayout();
   const compactTitles = screenWidth / Math.max(screenFontScale, 1) < 260;
   const [activeSection, setActiveSection] = useState<'updates' | 'offline' | 'diagnostics' | 'network' | null>(initialSection ?? null);
   const [updateState, setUpdateState] = useState<CommandState | null>(null);
@@ -137,8 +138,8 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
       const result = await execute(command, payload, guardedOptions) as CommandState;
       if (!current()) return null;
       applyState(group, result);
-      // Commands report failures as state (e.g. update.check returns
-      // status:'error' instead of throwing) — "Готово." must not mask that.
+      // A completed update command may only have queued the actual transfer.
+      if (group === 'update') return result;
       if (result && typeof result === 'object' && (result as { status?: unknown }).status === 'error') {
         setStatusFor(group, { error: String((result as { message?: unknown }).message || 'Действие завершилось с ошибкой.'), message: '' });
       } else if (command === 'offline.retryQueues') {
@@ -225,13 +226,24 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
     setStatusFor('network', { error: '', message: '' });
   }, [offlineMode, connectivityOffline, sessionNetworkRestricted, setStatusFor]);
 
+  const updateStatus = String(updateState?.status || 'idle');
   const updateAvailable = Boolean(updater?.state && hasPendingMobileUpdate(updater.state))
-    && ['available', 'paused', 'ready', 'error'].includes(String(updateState?.status || ''));
-  const updateBusy = ['checking', 'downloading', 'verifying', 'installing'].includes(String(updateState?.status || ''));
-  const feed = updateState?.feed as { version?: string } | undefined;
-  const updateActionLabel = updateState?.status === 'paused'
-    ? 'Продолжить'
-    : updateState?.status === 'ready' ? 'Установить' : `Обновить до ${feed?.version || ''}`;
+    && !updateState?.checkFailed && !updateState?.canOpenInstallerSettings
+    && ['available', 'paused', 'ready', 'error'].includes(updateStatus);
+  const updateBusy = ['checking', 'downloading', 'verifying', 'installing'].includes(updateStatus);
+  const feed = updateState?.feed as { version?: string; sizeBytes?: number; changelog?: string[] } | undefined;
+  const updateActionLabel = updateStatus === 'paused' ? 'Продолжить'
+    : updateStatus === 'ready' ? 'Установить'
+    : updateStatus === 'error' ? 'Повторить загрузку' : `Скачать ${feed?.version || ''}`;
+  const updateTitle = updateStatus === 'checking' ? 'Ищем обновления…'
+    : updateStatus === 'downloading' ? (updateState?.backgroundState === 'queued' ? 'Ожидание загрузки' : 'Загрузка обновления')
+    : updateStatus === 'verifying' ? 'Проверка APK'
+    : updateStatus === 'installing' ? 'Установка обновления'
+    : updateStatus === 'paused' ? 'Загрузка приостановлена'
+    : updateStatus === 'ready' ? 'Можно установить'
+    : updateStatus === 'error' ? 'Ошибка обновления'
+    : updateStatus === 'current' ? 'Обновлений нет' : 'HUB-IT для Android';
+  const updatePercent = Math.min(100, Math.max(0, Math.floor(Number(updateState?.progress || 0) * 100)));
   const releaseHealth = diagnosticsState?.releaseHealth as {
     queueDepth?: { total?: number };
   } | undefined;
@@ -435,64 +447,75 @@ function AppSettingsContent({ initialSection }: AppSettingsProps) {
       </AccountNavGroup>
       <AccountSubpage visible={activeSection === 'updates'} title="Обновления APK" tokens={tokens} onClose={() => closeSection('updates')}>
         {stateStatus('update')}
-        <AccountStatusText tokens={tokens} error={statuses.update?.error || ''} message={statuses.update?.message || ''} />
-      <AccountSectionCard
-        tokens={tokens}
-        title="Обновление APK"
-        icon="cellphone-arrow-down"
-        description={`Установлена версия ${String(updateState?.currentVersion || '—')} (${String(updateState?.currentBuild || '—')}).`}
-      >
-        <Text style={{ color: tokens.textSecondary, marginBottom: 10 }}>
-          {String(updateState?.message || 'Нажмите «Проверить обновление».')}
-        </Text>
-        {updateState?.status === 'downloading' || updateState?.status === 'paused' ? (
-          <View
-            testID="native-app-update-progress"
-            accessible
-            accessibilityRole="progressbar"
-            accessibilityValue={{ min: 0, max: 100, now: Math.round(Number(updateState.progress || 0) * 100) }}
-            style={styles.updateProgress}
-          >
-            <View style={[styles.updateTrack, { backgroundColor: tokens.actionBg }]}>
-              <View style={[
-                styles.updateValue,
-                { backgroundColor: tokens.primary, width: `${Math.round(Number(updateState.progress || 0) * 100)}%` },
-              ]}
+        <AccountStatusText tokens={tokens} error={statuses.update?.error || ''} message="" />
+        <AccountSectionCard
+          tokens={tokens}
+          title={updateTitle}
+          icon={updateStatus === 'current' || updateStatus === 'ready' ? 'check-circle-outline' : 'cellphone-arrow-down'}
+          description={`Установлена версия ${String(updateState?.currentVersion || '—')} (${String(updateState?.currentBuild || '—')})`}
+        >
+          {feed?.version && !updateState?.checkFailed && !['checking', 'current'].includes(updateStatus) ? (
+            <Text style={{ color: tokens.textPrimary, marginBottom: 8, fontWeight: '600' }}>
+              {`HUB-IT ${feed.version} · ${formatBytes(feed.sizeBytes)}`}
+            </Text>
+          ) : null}
+          {updateStatus !== 'checking' ? (
+            <Text accessibilityLiveRegion="polite" style={{ color: updateStatus === 'error' ? tokens.error : tokens.textSecondary, marginBottom: 12 }}>
+              {String(updateState?.message || 'Нажмите «Проверить обновление».')}
+            </Text>
+          ) : null}
+          {['downloading', 'paused', 'verifying'].includes(updateStatus) ? (
+            <View
+              testID="native-app-update-progress"
+              accessible
+              accessibilityRole="progressbar"
+              accessibilityLabel={updateStatus === 'verifying' ? 'Проверка APK' : 'Загрузка обновления'}
+              accessibilityValue={{ min: 0, max: 100, now: updatePercent }}
+              style={styles.updateProgress}
+            >
+              <View style={[styles.updateTrack, { backgroundColor: tokens.actionBg }]}>
+                <View style={[styles.updateValue, { backgroundColor: tokens.primary, width: `${updatePercent}%` }]} />
+              </View>
+              <Text style={{ color: tokens.textSecondary, fontSize: 13, textAlign: 'right', fontVariant: ['tabular-nums'] }}>
+                {updatePercent}% · {formatBytes(updateState?.bytesWritten)} из {formatBytes(updateState?.totalBytes)}
+              </Text>
+            </View>
+          ) : null}
+          {['checking', 'installing'].includes(updateStatus) ? <ActivityIndicator color={tokens.primary} accessibilityLabel={updateTitle} /> : null}
+          {updateStatus === 'available' && feed?.changelog?.length ? (
+            <View style={{ gap: 6, marginBottom: 16 }}>
+              <Text style={{ color: tokens.textPrimary, fontWeight: '600' }}>Что нового</Text>
+              {feed.changelog.map((item, index) => <Text key={index} style={{ color: tokens.textSecondary }}>• {item}</Text>)}
+            </View>
+          ) : null}
+          {!updateBusy ? (
+            <View style={styles.actions}>
+              {updateAvailable ? (
+                <AccountPrimaryButton
+                  tokens={tokens}
+                  loading={commandBusy('update.install')}
+                  label={updateActionLabel}
+                  onPress={() => { void run('update.install'); }}
+                />
+              ) : null}
+              {updateState?.canOpenInstallerSettings ? (
+                <AccountSecondaryButton
+                  tokens={tokens}
+                  loading={commandBusy('update.openInstallerSettings')}
+                  label="Разрешить установку APK"
+                  onPress={() => { void run('update.openInstallerSettings'); }}
+                />
+              ) : null}
+              <AccountSecondaryButton
+                tokens={tokens}
+                testID="native-app-check-update"
+                loading={commandBusy('update.check')}
+                label="Проверить обновление"
+                onPress={() => { void run('update.check'); }}
               />
             </View>
-            <Text style={{ color: tokens.textSecondary, fontSize: 12, textAlign: 'right' }}>
-              {Math.round(Number(updateState.progress || 0) * 100)}% · {formatBytes(updateState.bytesWritten)} из {formatBytes(updateState.totalBytes)}
-            </Text>
-          </View>
-        ) : null}
-        <View style={styles.actions}>
-          <AccountSecondaryButton
-            tokens={tokens}
-            testID="native-app-check-update"
-            disabled={updateBusy}
-            loading={commandBusy('update.check')}
-            label="Проверить обновление"
-            onPress={() => { void run('update.check'); }}
-          />
-          {updateAvailable ? (
-            <AccountPrimaryButton
-              tokens={tokens}
-              disabled={updateBusy}
-              loading={commandBusy('update.install')}
-              label={updateActionLabel}
-              onPress={() => { void run('update.install'); }}
-            />
           ) : null}
-          {updateState?.canOpenInstallerSettings ? (
-            <AccountSecondaryButton
-              tokens={tokens}
-              loading={commandBusy('update.openInstallerSettings')}
-              label="Разрешить установку APK"
-              onPress={() => { void run('update.openInstallerSettings'); }}
-            />
-          ) : null}
-        </View>
-      </AccountSectionCard>
+        </AccountSectionCard>
       </AccountSubpage>
       <AccountSubpage visible={activeSection === 'network'} title="Подключение" tokens={tokens} onClose={() => closeSection('network')}>
         <View style={{ alignItems: 'center', gap: 12, paddingVertical: 24 }}>

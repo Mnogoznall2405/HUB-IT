@@ -2,7 +2,7 @@ import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
 import { NativeTabPicker } from '../../components/ui/NativeTabPicker';
 import { useNativeAdminData } from './useNativeAdminData';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -369,6 +369,10 @@ function NativeAdminUsersScreenContent() {
     });
   }, [draft?.id]);
 
+  // Keep the action stable while the query changes. A delayed confirmation
+  // must still refresh the filters shown when its request completes.
+  const reloadUsers = useRef(loadUsers);
+  useLayoutEffect(() => { reloadUsers.current = loadUsers; }, [loadUsers]);
   const setActive = useCallback((item: userAdminApi.AdminUser, isActive: boolean) => {
     Alert.alert(
       isActive ? 'Включить пользователя?' : 'Отключить пользователя?',
@@ -384,7 +388,7 @@ function NativeAdminUsersScreenContent() {
               try {
                 await userAdminApi.updateUser(item.id, { is_active: isActive });
                 setStatus({ error: '', message: isActive ? 'Пользователь включён.' : 'Пользователь отключён.' });
-                await loadUsers(0);
+                await reloadUsers.current(0);
               } catch (error) {
                 setStatus({ error: formatApiError(error, 'Не удалось изменить активность.'), message: '' });
               }
@@ -393,7 +397,7 @@ function NativeAdminUsersScreenContent() {
         },
       ],
     );
-  }, [loadUsers]);
+  }, []);
 
   if (!allowed) {
     return (
@@ -660,37 +664,7 @@ function NativeAdminUsersScreenContent() {
           </View>
         )}
         renderItem={({ item }) => (
-        <Pressable
-          key={item.id}
-          accessibilityRole="button"
-          onPress={() => { void openUser(item); }}
-          style={[styles.userRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-            <View accessible={false} style={[styles.avatar, { backgroundColor: identityColor(item.full_name || item.username) }]}>
-              <Text style={{ fontWeight: '800', color: '#fff' }}>{getInitials(item.full_name || item.username)}</Text>
-            </View>
-            <Text style={[heading, { color: tokens.textPrimary, flex: 1, fontSize: 16 }]}>{item.full_name || item.username}</Text>
-          </View>
-          <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
-            @{item.username} · {roleLabel(item.role)} · {summarizePermissions(item)}
-          </Text>
-          <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
-            {item.is_active === false ? 'Отключён' : 'Активен'} · {getDbName(dbOptions, item.assigned_database)}
-          </Text>
-          <View style={styles.rowActions}>
-            {item.is_active === false ? (
-              <AccountSecondaryButton tokens={tokens} label="Включить" onPress={() => setActive(item, true)} />
-            ) : (
-              <AccountSecondaryButton
-                tokens={tokens}
-                danger
-                label="Отключить"
-                onPress={() => setActive(item, false)}
-              />
-            )}
-          </View>
-        </Pressable>
+          <AdminUserRow item={item} tokens={tokens} dbOptions={dbOptions} openUser={openUser} setActive={setActive} />
         )}
         ListFooterComponent={<>
       {usersHasMore ? (
@@ -705,6 +679,47 @@ function NativeAdminUsersScreenContent() {
     </AccountScreenScaffold>
   );
 }
+
+const AdminUserRow = memo(function AdminUserRow({ item, tokens, dbOptions, openUser, setActive }: {
+  item: userAdminApi.AdminUser;
+  tokens: ReturnType<typeof useWorkspaceTokens>;
+  dbOptions: DatabaseOption[];
+  openUser: (item: userAdminApi.AdminUser) => Promise<void>;
+  setActive: (item: userAdminApi.AdminUser, isActive: boolean) => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => { void openUser(item); }}
+      style={[styles.userRow, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View accessible={false} style={[styles.avatar, { backgroundColor: identityColor(item.full_name || item.username) }]}>
+          <Text style={{ fontWeight: '800', color: '#fff' }}>{getInitials(item.full_name || item.username)}</Text>
+        </View>
+        <Text style={[heading, { color: tokens.textPrimary, flex: 1, fontSize: 16 }]}>{item.full_name || item.username}</Text>
+      </View>
+      <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
+        @{item.username} · {roleLabel(item.role)} · {summarizePermissions(item)}
+      </Text>
+      <Text style={{ color: tokens.textSecondary, fontSize: 12 }}>
+        {item.is_active === false ? 'Отключён' : 'Активен'} · {getDbName(dbOptions, item.assigned_database)}
+      </Text>
+      <View style={styles.rowActions}>
+        {item.is_active === false ? (
+          <AccountSecondaryButton tokens={tokens} label="Включить" onPress={() => setActive(item, true)} />
+        ) : (
+          <AccountSecondaryButton
+            tokens={tokens}
+            danger
+            label="Отключить"
+            onPress={() => setActive(item, false)}
+          />
+        )}
+      </View>
+    </Pressable>
+  );
+});
 
 function DelegateAssignmentRow({
   candidate,

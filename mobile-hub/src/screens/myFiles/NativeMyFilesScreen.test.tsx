@@ -656,6 +656,13 @@ it('polls without rereading the cache, skips overlapping polls and stops on blur
     await act(async () => { finish(listPayload([{ ...readyFile, original_file_name: 'obsolete.pdf', download_file_name: 'obsolete.pdf' }])); jest.advanceTimersByTime(12_000); });
     expect(myFilesApi.listMyFiles).toHaveBeenCalledTimes(3);
     expect(view.queryByText('obsolete.pdf')).toBeNull();
+    await act(async () => { jest.advanceTimersByTime(3_900); });
+    focused = true;
+    await view.rerender(<NativeMyFilesScreen />);
+    await act(async () => { jest.advanceTimersByTime(100); });
+    expect(myFilesApi.listMyFiles).toHaveBeenCalledTimes(4);
+    await act(async () => { jest.advanceTimersByTime(3_900); });
+    expect(myFilesApi.listMyFiles).toHaveBeenCalledTimes(5);
     await view.unmount();
   } finally { focus.mockRestore(); AppState.currentState = initialState; jest.useRealTimers(); }
 });

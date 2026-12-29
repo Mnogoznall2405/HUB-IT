@@ -6,6 +6,21 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+it('keeps new screens in sync with the root and ignores reads from a previous mount', async () => {
+  let resolve!: (value: boolean) => void;
+  const reads = jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled')
+    .mockReturnValueOnce(new Promise<boolean>(done => { resolve = done; }))
+    .mockResolvedValue(false);
+  const old = await renderHook(useReducedMotion);
+  await old.unmount();
+  const root = await renderHook(useReducedMotion);
+  const screen = await renderHook(useReducedMotion);
+  await act(async () => resolve(true));
+  expect(root.result.current).toBe(false);
+  expect(screen.result.current).toBe(false);
+  expect(reads).toHaveBeenCalledTimes(2);
+});
+
 it('follows the Android reduced-motion preference and removes its listener', async () => {
   let onChange: ((enabled: boolean) => void) | undefined;
   const remove = jest.fn();

@@ -8,7 +8,7 @@ import * as Crypto from 'expo-crypto';
 import * as Print from 'expo-print';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { initialWindowMetrics, SafeAreaInsetsContext, SafeAreaView } from 'react-native-safe-area-context';
 import {
   deleteMailMessage,
@@ -138,6 +138,7 @@ function NativeMailMessageContent() {
   const [error, setError] = useState('');
   const [moveOpen, setMoveOpen] = useState(false);
   const [fileActionsOpen, setFileActionsOpen] = useState(false);
+  const [moveTargetsRequested, setMoveTargetsRequested] = useState(false);
   const [textMode, setTextMode] = useState(false);
   const [headersOpen, setHeadersOpen] = useState(false);
   const [headersLoading, setHeadersLoading] = useState(false);
@@ -178,10 +179,12 @@ function NativeMailMessageContent() {
   const [imageViewerKey, setImageViewerKey] = useState('');
   const [imageViewerLoading, setImageViewerLoading] = useState(false);
   const autoReadMessageIdRef = useRef('');
-  const moveTargets = useMemo(
-    () => buildNativeMailFolderOptions(folderTree).filter((folder) => folder.id !== String(message?.folder || folderParam || '')),
-    [folderParam, folderTree, message?.folder],
-  );
+  // Avoid sorting the entire mailbox on the reader's initial render. Keep
+  // the list available while the action sheet transitions to the picker.
+  const moveTargets = useMemo(() => {
+    if (!moveTargetsRequested) return [];
+    return buildNativeMailFolderOptions(folderTree).filter((folder) => folder.id !== String(message?.folder || folderParam || ''));
+  }, [folderParam, folderTree, message?.folder, moveTargetsRequested]);
   const imageViewerItems = useMemo(() => buildNativeMailImageGallery(message ? [message] : []), [message]);
   const imageViewerItem = imageViewerItems.find((item) => item.key === imageViewerKey) || null;
   const {
@@ -675,7 +678,7 @@ function NativeMailMessageContent() {
             </Pressable>
             <Pressable
               testID="native-mail-message-file-actions"
-              onPress={() => setFileActionsOpen(true)}
+              onPress={() => { setMoveTargetsRequested(true); setFileActionsOpen(true); }}
               accessibilityRole="button"
               accessibilityLabel="Ещё действия с письмом"
               style={styles.readerTopAction}
@@ -923,10 +926,12 @@ function NativeMailMessageContent() {
                     <MaterialCommunityIcons name="close" size={22} color={tokens.iconMuted} />
                   </Pressable>
                 </View>
-                <ScrollView style={styles.moveList} contentContainerStyle={styles.moveListContent}>
-                  {moveTargets.map((target) => (
+                <FlatList
+                  style={styles.moveList} contentContainerStyle={styles.moveListContent}
+                  data={moveTargets} keyExtractor={target => target.id}
+                  initialNumToRender={16} maxToRenderPerBatch={12} windowSize={7}
+                  renderItem={({ item: target }) => (
                     <Pressable
-                      key={target.id}
                       testID={`native-mail-move-target-${target.id}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Переместить в папку ${target.pathLabel}`}
@@ -951,8 +956,8 @@ function NativeMailMessageContent() {
                       </View>
                       <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.iconMuted} />
                     </Pressable>
-                  ))}
-                </ScrollView>
+                  )}
+                />
               </View>
             </View>
           </Modal>

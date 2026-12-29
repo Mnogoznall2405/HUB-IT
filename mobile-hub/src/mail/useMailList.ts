@@ -114,6 +114,8 @@ export function useMailList(options: {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
+  const [searchNotice, setSearchNotice] = useState('');
+  const [metadataNotice, setMetadataNotice] = useState('');
   const [summary, setSummary, summaryRef] = useListState<MailFolderSummary>({});
   const [folderTree, setFolderTree, folderTreeRef] = useListState<MailFolderNode[]>([]);
   const [mailboxes, setMailboxes, mailboxesRef] = useListState<MailMailbox[]>([]);
@@ -201,7 +203,11 @@ export function useMailList(options: {
     setError('');
     // A reset also clears the server cursor: a stale next_offset from the
     // previous scope would skip the head of the new list on the next page.
-    if (reset) nextOffsetRef.current = 0;
+    if (reset) {
+      nextOffsetRef.current = 0;
+      setSearchNotice('');
+      setMetadataNotice('');
+    }
     const offset = nextOffsetRef.current;
     const filters = pageFilters(folder, offset);
     const signature = nativeCollectionSignature({ ...filters, view });
@@ -291,6 +297,11 @@ export function useMailList(options: {
         const existingKeys = new Set(current.map((item) => item.key));
         return [...current, ...nextItems.filter((item) => !existingKeys.has(item.key))];
       });
+      const partial = [
+        pageResult.search_limited && 'Поиск охватил не все письма. Уточните запрос или выберите период.',
+        Number(pageResult.skipped_folders || 0) > 0 && 'Часть папок недоступна. Результаты могут быть неполными.',
+      ].filter(Boolean).join(' ');
+      if (partial) setSearchNotice(partial);
       setTotal(pageResult.total);
       setHasMore(pageResult.has_more);
       pendingPageRef.current = null;
@@ -318,9 +329,7 @@ export function useMailList(options: {
       if (mailboxesResult) {
         setMailboxes(applyPendingUnreadToMailboxes(mailboxesResult.filter((item) => item.is_active !== false)));
       }
-      if (pageResult.search_limited) warnings.push('Поиск выполнен по ограниченному окну писем. Уточните запрос.');
-      if (Number(pageResult.skipped_folders || 0) > 0) warnings.push('Часть папок недоступна — результаты могут быть неполными.');
-      setError(warnings.join(' '));
+      if (reset) setMetadataNotice(warnings.join(' '));
       if (owner) {
         void writeNativeCollectionSnapshot<NativeMailInboxSnapshot>('mail-inbox', owner, signature, {
           signature,
@@ -462,6 +471,8 @@ export function useMailList(options: {
     loadingMore,
     error,
     setError,
+    searchNotice,
+    metadataNotice,
     summary,
     setSummary,
     folderTree,

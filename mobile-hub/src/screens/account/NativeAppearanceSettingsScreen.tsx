@@ -1,6 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import {
   DEFAULT_MOBILE_BOTTOM_NAV_ITEMS,
   normalizeMobileBottomNavItems,
@@ -9,7 +10,7 @@ import {
 import { getVisibleNavigationItems, resolveMobileNavigationItems } from '../../navigation/mobileNavItems';
 import { useAuth } from '../../auth/AuthContext';
 import { usePreferences } from '../../preferences/PreferencesContext';
-import { useWorkspaceTokens } from '../../theme/workspaceTokens';
+import { useWorkspaceTokens, workspaceTokens } from '../../theme/workspaceTokens';
 import { formatApiError } from '../../api/formatError';
 import {
   AccountScreenScaffold,
@@ -25,7 +26,7 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 ];
 
 export function NativeAppearanceSettingsScreen() {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const textWidth = width / fontScale;
   const chipWidth = textWidth >= 700 ? '19%' : textWidth >= 380 ? '32%' : textWidth >= 270 ? '49%' : '100%';
   const { user, hasPermission } = useAuth();
@@ -134,7 +135,7 @@ export function NativeAppearanceSettingsScreen() {
                   },
                 ]}
               >
-                <View style={[styles.themeSample, { backgroundColor: option.value === 'light' ? '#eef3fa' : '#0a1523' }]}>
+                <View style={[styles.themeSample, { backgroundColor: workspaceTokens(option.value === 'light' ? 'light' : 'dark').pageBg }]}>
                   {option.value === 'system' ? <View style={styles.halfLight} /> : null}
                   <View style={styles.sampleHero} />
                   <View style={styles.sampleLine} /><View style={styles.sampleLine} />

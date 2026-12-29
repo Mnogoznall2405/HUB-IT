@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Animated, Text } from 'react-native';
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import {
   CHAT_MESSAGE_ENTER_DURATION_MS,
   ChatMessageEnterMotion,
@@ -8,6 +8,22 @@ import {
 } from './ChatMessageEnterMotion';
 
 describe('chat message enter motion', () => {
+  it('hides deleted text immediately and contracts only the previously visible row', async () => {
+    const row = (key: string, deleted: boolean) => (
+      <ChatMessageEnterMotion deleted={deleted} motionKey={key} reduceMotion={false} onFinished={jest.fn()}>
+        <Text>{deleted ? 'Сообщение удалено' : 'Исходный текст'}</Text>
+      </ChatMessageEnterMotion>
+    );
+    const view = await render(row('first', false));
+    await fireEvent(view.getByText('Исходный текст'), 'layout', { nativeEvent: { layout: { height: 126 } } });
+    await view.rerender(row('first', true));
+    expect(view.queryByText('Исходный текст')).toBeNull();
+    expect(view.getByText('Сообщение удалено')).toBeTruthy();
+    expect(view.getByTestId('chat-deletion-transition')).toBeTruthy();
+    await view.rerender(row('other', true));
+    expect(view.queryByTestId('chat-deletion-transition')).toBeNull();
+  });
+
   it('keeps the same render key when an optimistic message is reconciled by client id', () => {
     expect(chatMessageMotionKey({ id: 'pending:mobile-1', client_message_id: 'mobile-1', sender_user_id: 7 }))
       .toBe(chatMessageMotionKey({ id: 'server-42', client_message_id: 'mobile-1', sender_user_id: 7 }));

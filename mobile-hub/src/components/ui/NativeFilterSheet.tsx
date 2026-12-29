@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useContext } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
 import type { FluentTokens } from '../../theme/fluentTokens';
@@ -47,6 +47,8 @@ export function NativeFilterSheet({ visible, title, subtitle, sections, tokens, 
   testID?: string;
 }) {
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
+  // iOS keeps the contents mounted during native modal dismissal.
+  if (!visible && Platform.OS === 'android') return null;
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
       <KeyboardAvoidingView style={styles.root} {...chatKeyboardAvoidingProps()}>

@@ -110,14 +110,14 @@ export function MailFolderContent({ index, count, position, placeholder, childre
         accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         {placeholder}
       </Animated.View>
-      <Animated.View style={[styles.fill, active]}>{children}</Animated.View>
+      <Animated.View testID="native-mail-folder-content" style={[styles.fill, active]}>{children}</Animated.View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  viewport: { flex: 1, minWidth: 0, height: 44 },
-  row: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+  viewport: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: 44, alignItems: 'stretch' },
+  row: { width: '100%', height: 44, flexDirection: 'row', alignItems: 'center' },
   arrow: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.6 },
   title: { flex: 1, minWidth: 0, height: 44, justifyContent: 'center' },

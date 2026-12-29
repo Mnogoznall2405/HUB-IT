@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 import { bottomNavMetrics } from '../navigation/bottomNavMetrics';
 import { Appearance, type ColorSchemeName } from 'react-native';
 
@@ -61,14 +61,14 @@ const DARK = {
   primaryLight: '#479ef5',
   primaryDark: '#115ea3',
   secondary: '#038387',
-  pageBg: '#0f1115',
-  shellBg: '#11151b',
-  navBg: '#171a1f',
-  panelBg: '#171a1f',
-  panelMuted: '#1b1f26',
-  panelInset: '#262b31',
-  panelSolid: '#1f2329',
-  surfaceRaised: '#1f2329',
+  pageBg: '#0b0e13',
+  shellBg: '#0e1117',
+  navBg: '#12161c',
+  panelBg: '#12161c',
+  panelMuted: '#161b22',
+  panelInset: '#20262e',
+  panelSolid: '#191e25',
+  surfaceRaised: '#191e25',
   borderSoft: 'rgba(255, 255, 255, 0.08)',
   border: 'rgba(255, 255, 255, 0.12)',
   borderStrong: 'rgba(255, 255, 255, 0.18)',
@@ -93,7 +93,7 @@ const DARK = {
   warning: '#ffb900',
   success: '#6ccb5f',
   emptyStateBg: 'rgba(255, 255, 255, 0.025)',
-  headerBandBg: '#1b1f26',
+  headerBandBg: '#161b22',
   shadowSoft: '0 8px 24px rgba(0, 0, 0, 0.20)',
   bottomNavShadow: '0 -12px 30px rgba(0, 0, 0, 0.28)',
   radius: 12,
@@ -132,18 +132,29 @@ function readSystemScheme(): ColorSchemeName {
   return Appearance.getColorScheme() || 'light';
 }
 
+const listeners = new Set<() => void>();
+let subscription: ReturnType<typeof Appearance.addChangeListener> | undefined;
+
+function subscribeToAppearance(notify: () => void) {
+  listeners.add(notify);
+  subscription ??= Appearance.addChangeListener(() => listeners.forEach(update => update()));
+  return () => {
+    listeners.delete(notify);
+    if (listeners.size) return;
+    subscription?.remove();
+    subscription = undefined;
+  };
+}
+
+const skipAppearance = () => () => {};
+const fallbackScheme = (): ColorSchemeName => 'light';
+
 export function useFluentTokens(themeMode: FluentThemeMode | string = 'system'): FluentTokens {
-  const [systemScheme, setSystemScheme] = useState<ColorSchemeName>(readSystemScheme);
-
-  useEffect(() => {
-    const subscription = Appearance.addChangeListener(({ colorScheme }) => {
-      setSystemScheme(colorScheme || 'light');
-    });
-    return () => subscription.remove();
-  }, []);
-
-  return useMemo(
-    () => getFluentTokens(resolveFluentScheme(themeMode, systemScheme)),
-    [systemScheme, themeMode],
+  const pinned = themeMode === 'light' || themeMode === 'dark';
+  const systemScheme = useSyncExternalStore(
+    pinned ? skipAppearance : subscribeToAppearance,
+    pinned ? fallbackScheme : readSystemScheme,
+    fallbackScheme,
   );
+  return getFluentTokens(resolveFluentScheme(themeMode, systemScheme));
 }

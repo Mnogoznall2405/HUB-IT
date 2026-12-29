@@ -1,6 +1,7 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import type { NativeOfflineCoverageEntry } from '../../offline/nativeOfflineCoverage';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import {
@@ -90,7 +91,7 @@ export function OfflineCenter({
   onCheck: () => void;
   children?: ReactNode;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const effectiveWidth = width / Math.max(fontScale, 1);
   const compact = effectiveWidth < 300;
   const compactRows = effectiveWidth < 330;

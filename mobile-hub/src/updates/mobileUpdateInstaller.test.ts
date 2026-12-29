@@ -122,6 +122,7 @@ jest.mock('../../modules/hubit-device-health', () => ({
 
 import {
   inspectMobileUpdateDownload,
+  installPreparedMobileUpdate,
   sha256HexFromChunks,
   startBackgroundMobileUpdate,
   validateDownloadedUpdate,
@@ -171,6 +172,37 @@ describe('background update work', () => {
 
   afterAll(() => {
     if (originalPlatform) Object.defineProperty(Platform, 'OS', originalPlatform);
+  });
+
+  it('counts only this digest and blocks installation if the cached APK changed after download', async () => {
+    fsStore.set(partUri, Uint8Array.from([1, 2, 3]));
+    mockGetUpdateWork.mockResolvedValue({ state: 'complete', bytesWritten: 3 });
+    const native = jest.requireMock('../../modules/hubit-device-health').default;
+    const installer = jest.requireMock('expo-intent-launcher').startActivityAsync;
+    const remove = jest.fn();
+    const counts: number[] = [];
+    let report!: (event: { sha256: string; checked: number }) => void;
+    native.addListener = (_: string, listener: typeof report) => {
+      report = listener;
+      return { remove };
+    };
+    native.hashUpdateAsync = async (_version: string, _hash: string, _size: number, staged: boolean) => {
+      report({ sha256: '0'.repeat(64), checked: 1 });
+      report({ sha256: feed.sha256, checked: 2 });
+      return sha256HexFromChunks([fsStore.get(staged ? partUri : destinationUri)!]);
+    };
+    try {
+      await inspectMobileUpdateDownload(feed, checked => counts.push(checked));
+      expect(counts).toEqual([0, 2]);
+      fsStore.set(destinationUri, Uint8Array.from([3, 2, 1]));
+      await expect(installPreparedMobileUpdate(feed)).rejects.toMatchObject({ code: 'download_hash' });
+      expect(installer).not.toHaveBeenCalled();
+      expect(fsStore.has(destinationUri)).toBe(false);
+      expect(remove).toHaveBeenCalledTimes(2);
+    } finally {
+      delete native.hashUpdateAsync;
+      delete native.addListener;
+    }
   });
 
   it('adopts a completed native download only after size and SHA-256 verification', async () => {

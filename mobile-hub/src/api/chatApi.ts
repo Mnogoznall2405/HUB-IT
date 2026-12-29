@@ -490,19 +490,29 @@ export async function cancelAiAction(actionId: string): Promise<void> {
   await apiClient.post(`/chat/ai/actions/${actionId}/cancel`, {});
 }
 
-export async function searchMessages(conversationId: string, query: string, day?: Date): Promise<ChatMessage[]> {
+export async function searchMessages(
+  conversationId: string,
+  query: string,
+  day?: Date,
+  beforeMessageId?: string,
+): Promise<{ items: ChatMessage[]; has_more: boolean; total_count?: number }> {
   // The API bounds are inclusive. Construct both midnights in the phone's time zone.
   const range = day && {
     created_from: new Date(day.getFullYear(), day.getMonth(), day.getDate()).toISOString(),
     created_to: new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1, 0, 0, 0, -1).toISOString().replace('.999Z', '.999999Z'),
   };
-  const { data } = await apiClient.get<{ items?: unknown[] }>(
+  const { data } = await apiClient.get<{ items: unknown[]; has_more?: boolean; total_count?: number | null }>(
     `/chat/conversations/${conversationId}/messages/search`,
-    { params: { q: query, ...range } },
+    { params: { q: query, ...range, before_message_id: beforeMessageId } },
   );
-  return (data.items || [])
-    .map(normalizeChatMessage)
-    .filter((item): item is ChatMessage => Boolean(item));
+  if (!Array.isArray(data?.items)) throw new Error('Не удалось прочитать результаты поиска');
+  return {
+    items: data.items.map(normalizeChatMessage)
+      .filter((item): item is ChatMessage => item?.conversation_id === conversationId),
+    has_more: data.has_more === true,
+    total_count: typeof data.total_count === 'number' && Number.isSafeInteger(data.total_count) && data.total_count >= 0
+      ? data.total_count : undefined,
+  };
 }
 
 export async function searchMessagesGlobal(

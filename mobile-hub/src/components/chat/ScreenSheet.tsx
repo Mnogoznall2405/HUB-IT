@@ -2,17 +2,17 @@ import {
   createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode,
 } from 'react';
 import {
-  BackHandler, Keyboard, Pressable, StyleSheet, useWindowDimensions, View,
+  BackHandler, Keyboard, Pressable, StyleSheet, View,
   type DimensionValue, type StyleProp, type ViewStyle,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { KeyboardStickyView, useKeyboardState } from 'react-native-keyboard-controller';
-import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
-import Animated, { runOnJS, SlideInDown } from 'react-native-reanimated';
+import { GestureDetector } from 'react-native-gesture-handler';
+import { KeyboardStickyView } from 'react-native-keyboard-controller';
+import { useSheetViewport } from './useSheetViewport';
+import Animated, { SlideInDown } from 'react-native-reanimated';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
-import { resolveSheetEdgeStyle, shouldDismissSheet } from './ChatBottomSheet';
+import { resolveSheetEdgeStyle, useSheetDrag } from './ChatBottomSheet';
 
 /**
  * Bottom sheet drawn by a host mounted at the app root, over the whole screen
@@ -90,9 +90,7 @@ const ScreenSheetBody = memo(function ScreenSheetBody({
 }: ScreenSheetProps) {
   const { styles, chatTokens } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
-  const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
-  const keyboardState = useKeyboardState();
-  const { height: windowHeight } = useWindowDimensions();
+  const { height, windowHeight, insetBottom, onLayout, offset, sticky } = useSheetViewport(true);
 
   const dismiss = useCallback((reason: ScreenSheetDismissReason) => {
     onDismissReason?.(reason);
@@ -107,31 +105,24 @@ const ScreenSheetBody = memo(function ScreenSheetBody({
     return () => subscription.remove();
   }, [dismiss]);
 
-  const gesture = useMemo(() => Gesture.Pan()
-    .enabled(!reduceMotion)
-    .activeOffsetY(10)
-    .failOffsetX([-12, 12])
-    .onEnd((event) => {
-      'worklet';
-      if (shouldDismissSheet(event.translationY, event.velocityY)) runOnJS(dismiss)('gesture');
-    }), [dismiss, reduceMotion]);
+  const dismissByGesture = useCallback(() => dismiss('gesture'), [dismiss]);
+  const { gesture, sheetMotion } = useSheetDrag(true, reduceMotion, dismissByGesture);
 
-  // An open keyboard covers the nav bar: the inset would only leave a dead strip.
-  const insetBottom = keyboardState.isVisible ? 0 : Math.max(0, insets?.bottom || 0);
   // Percent heights resolve to window pixels (the sticky wrapper has no definite height).
   const flat = StyleSheet.flatten(sheetStyle);
   const toPx = (value: unknown): DimensionValue | undefined =>
     typeof value === 'string' && value.endsWith('%')
       ? (windowHeight * parseFloat(value)) / 100
       : (value as DimensionValue | undefined);
-  const flatSheetStyle = flat && {
+  const limit = toPx(flat?.maxHeight);
+  const flatSheetStyle = {
     ...flat,
-    ...(flat.maxHeight !== undefined ? { maxHeight: toPx(flat.maxHeight) } : null),
-    ...(flat.height !== undefined ? { height: toPx(flat.height) } : null),
+    maxHeight: typeof limit === 'number' ? Math.min(height, limit) : height,
+    ...(flat?.height !== undefined ? { height: toPx(flat.height) } : null),
   };
 
   return (
-    <View style={styles.fill} pointerEvents="box-none">
+    <View style={styles.fill} pointerEvents="box-none" onLayout={onLayout}>
       <Pressable
         testID={backdropTestID}
         style={[StyleSheet.absoluteFill, styles.backdrop]}
@@ -139,12 +130,12 @@ const ScreenSheetBody = memo(function ScreenSheetBody({
         accessibilityRole="button"
         accessibilityLabel={dismissAccessibilityLabel}
       />
-      <View style={styles.bottom} pointerEvents="box-none">
-        <KeyboardStickyView>
+      <View style={[styles.bottom, { paddingBottom: offset }]} pointerEvents="box-none">
+        <KeyboardStickyView enabled={sticky}>
           <Animated.View
             testID={sheetTestID}
             entering={reduceMotion ? undefined : SlideInDown.duration(180)}
-            style={[styles.panel, flatSheetStyle, resolveSheetEdgeStyle(flatSheetStyle, insetBottom)]}
+            style={[styles.panel, flatSheetStyle, resolveSheetEdgeStyle(flatSheetStyle, insetBottom), sheetMotion]}
             accessibilityViewIsModal
           >
             <GestureDetector gesture={gesture}>
@@ -156,7 +147,7 @@ const ScreenSheetBody = memo(function ScreenSheetBody({
                 <View style={[styles.handle, { backgroundColor: chatTokens.textSecondary }]} />
               </View>
             </GestureDetector>
-            <View style={contentStyle}>{children}</View>
+            <View style={[{ flexShrink: 1 }, contentStyle]}>{children}</View>
           </Animated.View>
         </KeyboardStickyView>
       </View>

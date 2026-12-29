@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { router } from 'expo-router';
+import { rowOrigin } from '../../components/chat/RowReveal';
 import * as chatApi from '../../api/chatApi';
 import type {
   ChatConversationSummary,
@@ -139,16 +140,16 @@ export function useInboxActions({
     await applyConversationSettings(item, settings);
   }, [applyConversationSettings]);
 
-  const goConversation = useCallback((conversationId: string, messageId?: string, source: ThreadOpenSource = 'other') => {
+  const goConversation = useCallback((conversationId: string, messageId?: string, source: ThreadOpenSource = 'other', pageY?: number) => {
     noteThreadOpenTap(messageId ? 'search' : source);
     router.push({
       pathname: '/(shell)/chat/[conversationId]',
-      params: messageId ? { conversationId, messageId } : { conversationId },
+      params: messageId ? { conversationId, messageId } : { conversationId, ...rowOrigin(pageY) },
     });
   }, []);
 
-  const openConversation = useCallback((item: ChatConversationSummary) => {
-    goConversation(item.id, undefined, 'list');
+  const openConversation = useCallback((item: ChatConversationSummary, pageY?: number) => {
+    goConversation(item.id, undefined, 'list', pageY);
   }, [goConversation]);
 
   const muteConversation = useCallback((item: ChatConversationSummary) => {

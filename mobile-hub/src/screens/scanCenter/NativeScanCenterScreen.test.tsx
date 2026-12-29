@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Alert, StyleSheet } from 'react-native';
+import { Alert, AppState, StyleSheet } from 'react-native';
 import * as scanApi from '../../api/scanCenterApi';
+import * as scanModel from '../../scanCenter/nativeScanCenterModel';
 import * as tokenStore from '../../auth/tokenStore';
 import { NativeScanCenterScreen } from './NativeScanCenterScreen';
 
@@ -85,6 +86,74 @@ function makeIncident(id: string, status = 'new') {
 }
 
 const emptyIncidentPage = { items: [], total: 0, limit: 50, offset: 0, has_more: false, next_offset: null };
+
+it('keeps the first page loading when the active incidents tab is pressed again', async () => {
+  let finish!: () => void;
+  (scanApi.listScanIncidents as jest.Mock).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...emptyIncidentPage, items: [makeIncident('resumed')], total: 1 });
+  }));
+  const view = await render(<NativeScanCenterScreen />);
+  await fireEvent.press(view.getByTestId('native-scan-tab-incidents'));
+  await fireEvent.press(view.getByTestId('native-scan-tab-incidents'));
+  await act(async () => { finish(); });
+  expect(scanApi.listScanIncidents).toHaveBeenCalledTimes(1);
+  expect(view.queryByText('resumed.pdf')).toBeTruthy();
+  await view.unmount();
+});
+
+it('does not reformat unchanged incident cards while typing or selecting one row', async () => {
+  const items = Array.from({ length: 12 }, (_, i) => makeIncident('row-' + i));
+  (scanApi.listScanIncidents as jest.Mock).mockResolvedValue({ ...emptyIncidentPage, items, total: items.length });
+  const format = jest.spyOn(scanModel, 'formatScanDate');
+  const view = await render(<NativeScanCenterScreen />);
+  try {
+    await fireEvent.press(view.getByTestId('native-scan-tab-incidents'));
+    await view.findByTestId('native-scan-incident-row-11');
+    expect(format.mock.calls.length).toBeGreaterThanOrEqual(12);
+    format.mockClear();
+    for (const q of ['ф', 'фа', 'фай', 'файл']) await fireEvent.changeText(view.getByTestId('native-scan-search'), q);
+    const typing = format.mock.calls.length;
+    expect(scanApi.listScanIncidents).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByTestId('native-scan-select-incidents'));
+    format.mockClear();
+    await fireEvent.press(view.getByTestId('native-scan-incident-row-7'));
+    expect(view.getByTestId('native-scan-incident-row-7').props.accessibilityState.selected).toBe(true);
+    expect({ typing, selection: format.mock.calls.length }).toEqual({ typing: 0, selection: 1 });
+  } finally { format.mockRestore(); await view.unmount(); }
+});
+
+it('waits for visibility and avoids a second overview request right after returning', async () => {
+  jest.useFakeTimers();
+  const initialState = AppState.currentState;
+  const listener = jest.mocked(AppState.addEventListener);
+  AppState.currentState = 'background';
+  try {
+    const view = await render(<NativeScanCenterScreen />);
+    const change = listener.mock.calls.find(([event]) => event === 'change')![1] as (state: string) => void;
+    await act(async () => { jest.advanceTimersByTime(30_000); });
+    expect(scanApi.getScanDashboard).not.toHaveBeenCalled();
+    expect(scanApi.listScanReviewItems).not.toHaveBeenCalled();
+    await act(async () => { AppState.currentState = 'active'; change('active'); });
+    expect(scanApi.getScanDashboard).toHaveBeenCalledTimes(1);
+    await act(async () => { AppState.currentState = 'background'; change('background'); });
+    await act(async () => { jest.advanceTimersByTime(59_900); });
+    await act(async () => { AppState.currentState = 'active'; change('active'); });
+    await act(async () => { jest.advanceTimersByTime(100); });
+    expect(scanApi.getScanDashboard).toHaveBeenCalledTimes(2);
+    await act(async () => { jest.advanceTimersByTime(29_900); });
+    expect(scanApi.getScanDashboard).toHaveBeenCalledTimes(3);
+    // Both events can arrive in one React batch after a busy frame.
+    await act(async () => {
+      AppState.currentState = 'background';
+      change('background');
+      AppState.currentState = 'active';
+      change('active');
+      change('active');
+    });
+    expect(scanApi.getScanDashboard).toHaveBeenCalledTimes(4);
+    await view.unmount();
+  } finally { AppState.currentState = initialState; jest.useRealTimers(); }
+});
 
 it('loads the operational overview without exposing a web fallback', async () => {
   const view = await render(<NativeScanCenterScreen />);

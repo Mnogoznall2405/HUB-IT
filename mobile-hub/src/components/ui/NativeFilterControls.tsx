@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 export function NativeFilterChip({ label, selected, count, tokens, onPress, testID }: {
@@ -89,7 +90,7 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
   testIDPrefix?: string;
   disabledValues?: readonly string[];
 }) {
-  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowLayout();
   const [measuredWidth, setMeasuredWidth] = useState(0);
   const width = measuredWidth || Math.max(1, windowWidth - 24);
   const fittingColumns = Math.max(1, Math.floor((width - 5) / (112 * Math.max(1, fontScale) + 3)));

@@ -1,13 +1,12 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import { Dimensions } from 'react-native';
 import { ChatDocumentAttachment, formatChatFileSize, getChatFileExtension } from './ChatDocumentAttachment';
 
-let mockDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 };
-jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
-  __esModule: true, default: () => mockDimensions,
-}));
+const originalWindow = Dimensions.get('window');
 
 describe('ChatDocumentAttachment', () => {
-  beforeEach(() => { mockDimensions = { width: 360, height: 800, scale: 1, fontScale: 1 }; });
+  beforeEach(() => { Dimensions.set({ window: { ...originalWindow, fontScale: 1 } }); });
+  afterEach(async () => { await act(async () => { Dimensions.set({ window: originalWindow }); }); });
   it('renders a Telegram-like file row and keeps open and more actions separate', async () => {
     const onOpen = jest.fn();
     const onMore = jest.fn();
@@ -119,7 +118,7 @@ describe('ChatDocumentAttachment', () => {
 
 
   it('uses narrow two-line copy, hides only the decorative badge and keeps busy progress visible', async () => {
-    mockDimensions = { width: 320, height: 800, scale: 1, fontScale: 2 };
+    Dimensions.set({ window: { width: 320, height: 800, scale: 1, fontScale: 2 } });
     const attachment = { id: 'narrow-file', file_name: 'very-long-quarterly-report.pdf', file_size: 1024, mime_type: 'application/pdf' };
     const view = await render(
       <ChatDocumentAttachment attachment={attachment} width={170} onOpen={jest.fn()} />,

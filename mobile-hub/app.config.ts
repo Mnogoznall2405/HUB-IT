@@ -14,6 +14,8 @@ const androidHttpsAppLinks = buildAndroidHttpsAppLinksConfig(
   process.env.HUBIT_ANDROID_ENABLE_APP_LINKS,
 );
 const mobileVersion = readMobileVersionMetadata();
+// Android draws before encrypted user preferences are available. Match the first BrandedLoader.
+const androidLaunchBackground = '#0a1523';
 
 const config: ExpoConfig = {
   name: 'HUB-IT',
@@ -39,6 +41,7 @@ const config: ExpoConfig = {
     package: 'ru.zsgp.hubit.mobile',
     versionCode: mobileVersion.versionCode,
     softwareKeyboardLayoutMode: 'resize',
+    backgroundColor: androidLaunchBackground,
     ...androidHttpsAppLinks,
     permissions: [
     'android.permission.REQUEST_INSTALL_PACKAGES',
@@ -150,6 +153,7 @@ const config: ExpoConfig = {
         imageWidth: 220,
         resizeMode: 'contain',
         backgroundColor: '#f5f7fa',
+        android: { backgroundColor: androidLaunchBackground },
       },
     ],
     [

@@ -1,11 +1,12 @@
 import type { ReactElement } from 'react';
 import { render } from '@testing-library/react-native';
-import { StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { Keyboard, Platform, StyleSheet, Text, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import type { ChatConversationSummary, ChatMember } from '../../api/types';
 import { AiConversationActionsSheet } from './AiConversationActionsSheet';
 import { ChatRenameSheet } from './ChatGroupEditSheets';
 import { ChatParticipantProfileSheet } from './ChatParticipantProfileSheet';
+import { ChatBottomSheet } from './ChatBottomSheet';
 
 jest.mock('../../accessibility/useReducedMotion', () => ({
   useReducedMotion: () => false,
@@ -22,6 +23,30 @@ const flatStyle = (props: { style?: StyleProp<ViewStyle> }) => (
 );
 
 describe('AUD-8 inset-aware centered sheets', () => {
+  it('reserves the Android keyboard inside the opaque profile panel until the IME is dismissed', async () => {
+    const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const keyboard = jest.spyOn(Keyboard, 'metrics').mockReturnValue({ screenY: 400, screenX: 0, height: 300, width: 360 });
+    const panel = (visible: boolean) => wrap(
+      <ChatBottomSheet visible={visible} avoidKeyboard sheetTestID="profile" onClose={jest.fn()} sheetStyle={{ flex: 1 }}>
+        <Text>Вложения</Text>
+      </ChatBottomSheet>,
+    );
+    try {
+      const view = await render(panel(true));
+      const style = () => flatStyle(view.getByTestId('profile').props);
+      expect(style().paddingBottom).toBeGreaterThan(insets.bottom);
+      expect(style().marginBottom ?? 0).toBe(0);
+      await view.rerender(panel(false));
+      keyboard.mockReturnValue(undefined);
+      await view.rerender(panel(true));
+      expect(style().paddingBottom).toBe(insets.bottom);
+    } finally {
+      keyboard.mockRestore();
+      Object.defineProperty(Platform, 'OS', os);
+    }
+  });
+
   it('keeps the AI conversation actions card inside the safe area', async () => {
     const conversation = { id: 'c1', title: 'AI-чат' } as ChatConversationSummary;
     const view = await render(wrap(

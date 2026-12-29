@@ -63,6 +63,14 @@ it('waits for unlock, defers one build across rechecks and offers the next build
   expect(view.getByText('Скачать')).toBeTruthy();
 });
 
+it('keeps restored background work visible when verification starts', async () => {
+  mockState = { ...mockState, status: 'downloading', backgroundState: 'running' };
+  const view = await render(<MobileUpdateGate />);
+  mockState = { ...mockState, status: 'verifying', progress: 0.25, bytesWritten: 20971520 };
+  await view.rerender(<MobileUpdateGate />);
+  expect(view.getByRole('progressbar', { name: 'Проверка APK' }).props.accessibilityValue.now).toBe(25);
+});
+
 it('can hide a background download, then offers install exactly once after verification', async () => {
   const view = await render(<MobileUpdateGate />);
   await fireEvent.press(view.getByText('Скачать'));

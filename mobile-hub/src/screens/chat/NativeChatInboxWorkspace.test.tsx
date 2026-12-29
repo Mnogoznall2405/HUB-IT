@@ -1,7 +1,11 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { router } from 'expo-router';
+import { readNativeChatInboxSnapshot } from '../../chat/nativeChatInboxSnapshot';
+import { readNativeEntitySnapshot } from '../../cache/nativeSnapshotCache';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
 import * as chatApi from '../../api/chatApi';
 import { setChatActiveWorkspace } from '../../chat/chatActiveWorkspace';
+import { chatSocket } from '../../chat/chatSocket';
 import { NativeChatInboxScreen } from './NativeChatInboxScreen';
 
 const mockFolderTabs = jest.fn();
@@ -21,9 +25,13 @@ jest.mock('expo-router', () => {
 
 jest.mock('../../api/chatApi', () => ({
   getConversationPage: jest.fn(),
+  getConversation: jest.fn(),
   listAllConversations: jest.fn(),
   listChatFolders: jest.fn(),
   searchMessagesGlobal: jest.fn(),
+  getMessagesPage: jest.fn(),
+  markConversationRead: jest.fn(),
+  updateConversationSettings: jest.fn(),
 }));
 
 jest.mock('../../auth/AuthContext', () => ({
@@ -32,6 +40,7 @@ jest.mock('../../auth/AuthContext', () => ({
 
 jest.mock('../../cache/nativeSnapshotCache', () => ({
   readNativeSnapshot: jest.fn(async () => null),
+  readNativeEntitySnapshot: jest.fn(async () => null),
   writeNativeSnapshot: jest.fn(async () => true),
 }));
 
@@ -64,19 +73,8 @@ jest.mock('../../chat/useAndroidBackHandler', () => ({
   useAndroidBackHandler: jest.fn(),
 }));
 
-jest.mock('../../components/chat/SwipeableConversationRow', () => {
-  const React = require('react');
-  const { Text } = require('react-native');
-  return {
-    SwipeableConversationRow: React.memo(({ item }: { item: { id: string; title: string } }) => (
-      React.createElement(Text, null, item.title)
-    )),
-  };
-});
-
 jest.mock('../../components/chat/ChatGroupEditSheets', () => ({ ChatRenameSheet: () => null }));
 jest.mock('../../components/chat/AiConversationActionsSheet', () => ({ AiConversationActionsSheet: () => null }));
-jest.mock('../../components/chat/ChatConversationActionsSheet', () => ({ ChatConversationActionsSheet: () => null }));
 jest.mock('../../components/chat/ChatFolderAssignSheet', () => ({ ChatFolderAssignSheet: () => null }));
 jest.mock('../../components/chat/ChatFolderManagerSheet', () => ({ ChatFolderManagerSheet: () => null }));
 jest.mock('../../components/chat/ChatFolderTabs', () => ({
@@ -84,6 +82,7 @@ jest.mock('../../components/chat/ChatFolderTabs', () => ({
 }));
 jest.mock('../../components/chat/NewChatSheet', () => ({ NewChatSheet: () => null }));
 jest.mock('../../components/chat/FolderSwipeHost', () => ({
+  FolderSwipeGestureContext: require('react').createContext({ pageOverRows: true }),
   FolderSwipeHost: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('../../components/layout/HubConnectionHeader', () => ({ HubConnectionInline: () => null }));
@@ -114,6 +113,105 @@ beforeEach(() => {
     folder_unread_counts: {},
   });
   api.searchMessagesGlobal.mockResolvedValue([]);
+});
+
+it('previews messages from this conversation only without navigating or marking read', async () => {
+  api.getMessagesPage.mockResolvedValueOnce({
+    items: [
+      { id: 'm1', conversation_id: 'c1', sender_user_id: 2, conversation_seq: 1, body_text: 'Текст для просмотра' },
+      { id: 'm2', conversation_id: 'c1', sender_user_id: 2, conversation_seq: 2, body_text: 'Текст новее' },
+      { id: 'foreign', conversation_id: 'c2', sender_user_id: 2, body_text: 'Чужой текст' },
+    ], has_more: false, has_older: false, has_newer: false, cursor_invalid: false,
+    older_cursor_message_id: null, newer_cursor_message_id: null,
+    viewer_last_read_message_id: null, viewer_last_read_at: null,
+  });
+  const view = await render(<NativeChatInboxScreen />);
+  await fireEvent(await view.findByLabelText('Предпросмотр Chat one'), 'longPress');
+  expect(await view.findByText('Текст для просмотра')).toBeTruthy();
+  expect(view.getAllByText(/^Текст /).map(node => node.props.children)).toEqual(['Текст новее', 'Текст для просмотра']);
+  expect(view.queryByText('Чужой текст')).toBeNull();
+  expect(api.getMessagesPage).toHaveBeenCalledTimes(1);
+  expect(api.markConversationRead).not.toHaveBeenCalled();
+  expect(router.push).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByText('Закрыть'));
+  expect(view.queryByText('Текст для просмотра')).toBeNull();
+});
+
+it('uses only the active user cache offline and closes the preview on account change', async () => {
+  mockAuth.offlineMode = true;
+  jest.mocked(readNativeChatInboxSnapshot).mockResolvedValueOnce({ savedAt: Date.now(), data: page });
+  jest.mocked(readNativeEntitySnapshot).mockResolvedValueOnce({ savedAt: Date.now(), data: {
+    messages: [{ id: 'm1', conversation_id: 'c1', sender_user_id: 2, body_text: 'Сохранённый текст' }],
+  } });
+  const view = await render(<NativeChatInboxScreen />);
+  await fireEvent(await view.findByLabelText('Предпросмотр Chat one'), 'longPress');
+  expect(await view.findByText('Сохранённый текст')).toBeTruthy();
+  expect(api.getMessagesPage).not.toHaveBeenCalled();
+  mockAuth.user.id = 2;
+  await view.rerender(<NativeChatInboxScreen />);
+  expect(view.queryByText('Сохранённый текст')).toBeNull();
+});
+
+it('archives selected dialogs and leaves failures selected for retry', async () => {
+  const second = { ...page.items[0], id: 'c2', title: 'Chat two' };
+  api.getConversationPage.mockResolvedValueOnce({ ...page, items: [page.items[0], second] });
+  api.updateConversationSettings.mockImplementation(async id => {
+    if (id === 'c2') throw new Error('unavailable');
+    return { ...page.items[0], is_archived: true };
+  });
+  const view = await render(<NativeChatInboxScreen />);
+  await fireEvent(await view.findByLabelText(/^Chat one/), 'longPress');
+  await fireEvent.press(view.getByLabelText('Выбрать несколько'));
+  await fireEvent.press(view.getByLabelText(/^Chat two/));
+  expect(view.getByText('Выбрано 2')).toBeTruthy();
+  await fireEvent.press(view.getByLabelText('В архив'));
+  expect(await view.findByText('Выбрано 1')).toBeTruthy();
+  expect(api.updateConversationSettings).toHaveBeenCalledTimes(2);
+  expect(api.updateConversationSettings).toHaveBeenCalledWith('c1', { is_archived: true });
+  expect(router.push).not.toHaveBeenCalled();
+  expect(view.queryByText('Chat one')).toBeNull();
+  await fireEvent.press(view.getByLabelText('Отменить выбор'));
+  await fireEvent.press(view.getByLabelText(/^Chat two/));
+  expect(router.push).toHaveBeenCalledTimes(1);
+});
+
+function updateConversation(conversation: typeof page.items[number]) {
+  const listener = jest.mocked(chatSocket.on).mock.calls.find(([key]) => key === 'chat.conversation.updated')![1];
+  (listener as (data: unknown) => void)({ type: 'chat.conversation.updated', payload: { conversation } });
+}
+
+it('drops dialogs archived on another device from the active selection', async () => {
+  const second = { ...page.items[0], id: 'c2', title: 'Chat two' };
+  api.getConversationPage.mockResolvedValueOnce({ ...page, items: [page.items[0], second] });
+  const view = await render(<NativeChatInboxScreen />);
+  await fireEvent(await view.findByLabelText(/^Chat one/), 'longPress');
+  await fireEvent.press(view.getByLabelText('Выбрать несколько'));
+  await fireEvent.press(view.getByLabelText(/^Chat two/));
+  const archived = { ...second, is_archived: true };
+  await act(async () => updateConversation(archived));
+  expect(view.queryByText('Chat two')).toBeNull();
+  expect(await view.findByText('Выбрано 1')).toBeTruthy();
+  const restored = { ...second, is_archived: false };
+  await act(async () => updateConversation(restored));
+  expect(await view.findByText('Chat two')).toBeTruthy();
+  expect(view.getByText('Выбрано 1')).toBeTruthy();
+});
+
+it('keeps new arrivals unread while marking only the originally selected messages read', async () => {
+  const original = { ...page.items[0], last_message_id: 'm10', last_message_seq: 10, unread_count: 10 };
+  const newer = { ...original, last_message_id: 'm11', last_message_seq: 11, unread_count: 11 };
+  api.getConversationPage.mockResolvedValueOnce({ ...page, items: [original] });
+  api.getConversation.mockResolvedValueOnce({ ...newer, viewer_last_read_seq: 10, unread_count: 1 });
+  let resolve!: (value: boolean) => void;
+  api.markConversationRead.mockReturnValueOnce(new Promise<boolean>(done => { resolve = done; }));
+  const view = await render(<NativeChatInboxScreen />);
+  await fireEvent(await view.findByLabelText(/^Chat one/), 'longPress');
+  await fireEvent.press(view.getByLabelText('Выбрать несколько'));
+  await fireEvent.press(view.getByLabelText('Прочитать выбранные'));
+  await act(async () => updateConversation(newer));
+  await act(async () => resolve(true));
+  expect(api.markConversationRead).toHaveBeenCalledWith('c1', 'm10');
+  await waitFor(() => expect(lastFolderProps().unreadCounts.personal).toBe(1));
 });
 
 it('keeps AI history and its unread count out of chat folders', async () => {

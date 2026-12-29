@@ -15,9 +15,9 @@ const light: FluentTokens = {
 };
 const dark: FluentTokens = {
   ...getFluentTokens('dark'),
-  pageBg: '#0a1523', shellBg: '#0a1523', headerBandBg: '#0a1523',
-  panelSolid: '#162638', panelBg: '#162638', surfaceRaised: '#1b3046', panelMuted: '#122235',
-  panelInset: '#1e3249', textPrimary: '#f1f6fc', iconPrimary: '#f1f6fc',
+  pageBg: '#07101b', shellBg: '#07101b', headerBandBg: '#07101b',
+  panelSolid: '#111e2e', panelBg: '#111e2e', surfaceRaised: '#16283b', panelMuted: '#0e1b2b',
+  panelInset: '#192b3f', textPrimary: '#f1f6fc', iconPrimary: '#f1f6fc',
   textSecondary: '#aabfd5', textTertiary: '#a3b8d0', iconMuted: '#aabfd5',
   primary: '#1866ce', accentText: '#80bcff', selected: '#19395e', accentSoft: '#19395e',
   selectedBorder: '#375f88', border: '#304660', borderSoft: '#293c50',

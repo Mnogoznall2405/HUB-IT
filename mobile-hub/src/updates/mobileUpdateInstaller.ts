@@ -63,18 +63,52 @@ export function sha256HexFromChunks(chunks: Iterable<Uint8Array>): string {
   return bytesToHex(hash.digest());
 }
 
-async function hashUpdateFile(file: File): Promise<string> {
+type VerificationListener = (checked: number) => void;
+
+async function verifyUpdateFile(
+  file: File,
+  feed: MobileUpdateFeed,
+  staged: boolean,
+  onVerifying?: VerificationListener,
+): Promise<void> {
+  if (!file.exists || file.size !== feed.sizeBytes) throw new MobileUpdateError('download_size');
+  onVerifying?.(0);
+  const native = HubitDeviceHealthModule;
+  if (Platform.OS === 'android' && native?.hashUpdateAsync) {
+    const subscription = onVerifying && native.addListener('onUpdateVerification', event => {
+      if (event.sha256 === feed.sha256 && event.checked > 0 && event.checked < feed.sizeBytes) {
+        onVerifying(event.checked);
+      }
+    });
+    try {
+      const digest = await native.hashUpdateAsync(feed.version, feed.sha256, feed.sizeBytes, staged);
+      validateDownloadedUpdate(file.size, digest, feed);
+    } finally {
+      subscription?.remove();
+    }
+    return;
+  }
+  validateDownloadedUpdate(file.size, await hashUpdateFile(file, onVerifying), feed);
+}
+
+async function hashUpdateFile(file: File, onVerifying?: VerificationListener): Promise<string> {
   const hash = sha256.create();
   const handle = file.open(FileMode.ReadOnly);
   try {
     // Yield to gestures and the progress UI even on slower devices.
-    let deadline = performance.now() + HASH_SLICE_MS;
+    let lastReport = performance.now();
+    let deadline = lastReport + HASH_SLICE_MS;
     while (handle.offset !== null && handle.size !== null && handle.offset < handle.size) {
       const remaining = handle.size - handle.offset;
       const chunk = handle.readBytes(Math.min(HASH_CHUNK_BYTES, remaining));
       if (!chunk.length) throw new MobileUpdateError('download_size');
       hash.update(chunk);
-      if (performance.now() >= deadline) {
+      const now = performance.now();
+      if (now - lastReport >= 100 && handle.offset !== null && handle.offset < handle.size) {
+        onVerifying?.(handle.offset);
+        lastReport = now;
+      }
+      if (now >= deadline) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         deadline = performance.now() + HASH_SLICE_MS;
       }
@@ -179,14 +213,14 @@ function pauseState(feed: MobileUpdateFeed, file: File, resumeData: string): Dow
   };
 }
 
-function progressSnapshot(feed: MobileUpdateFeed, bytesWritten: number, totalBytes: number) {
-  const safeWritten = Math.max(0, Math.min(feed.sizeBytes, Number(bytesWritten || 0)));
-  const safeTotal = Number(totalBytes) > 0 ? Number(totalBytes) : feed.sizeBytes;
-  return {
-    bytesWritten: safeWritten,
-    totalBytes: feed.sizeBytes,
-    progress: Math.max(0, Math.min(1, safeWritten / Math.max(1, safeTotal))),
-  };
+function progressSnapshot(feed: MobileUpdateFeed, bytesWritten: number) {
+  // A range response may describe only the remaining bytes. The manifest covers the whole APK.
+  const written = Math.max(0, Math.min(feed.sizeBytes, Number(bytesWritten || 0)));
+  return { bytesWritten: written, totalBytes: feed.sizeBytes, progress: written / feed.sizeBytes };
+}
+
+export function verificationProgress(feed: MobileUpdateFeed, checked: number): MobileUpdateProgress {
+  return { phase: 'verifying', ...progressSnapshot(feed, checked) };
 }
 
 async function persistPartialDownload(feed: MobileUpdateFeed, file: File): Promise<MobileUpdateDownloadSnapshot> {
@@ -215,19 +249,15 @@ function backgroundWorkBytes(workBytes: number, feed: MobileUpdateFeed): number 
  */
 async function adoptCompletedBackgroundUpdate(
   feed: MobileUpdateFeed,
+  onVerifying?: VerificationListener,
 ): Promise<MobileUpdateDownloadSnapshot> {
   const staged = new File(Paths.cache, 'hubit-update-work', `${feed.sha256}.part`);
-  const size = staged.exists ? Math.max(0, Number(staged.size || 0)) : 0;
   try {
-    validateDownloadedUpdate(size, await hashUpdateFile(staged), feed);
+    await verifyUpdateFile(staged, feed, true, onVerifying);
   } catch (error) {
     // Only proven-corrupt staging is removed (so the next inspect does not
     // loop over the same broken bytes); unreadable files are left alone.
-    if (
-      error instanceof MobileUpdateError
-      && (error.code === 'download_size' || error.code === 'download_hash')
-      && staged.exists
-    ) {
+    if (isCorruptUpdate(error) && staged.exists) {
       staged.delete();
     }
     throw error;
@@ -241,7 +271,7 @@ async function adoptCompletedBackgroundUpdate(
 
 export async function inspectBackgroundWork(
   feed: MobileUpdateFeed,
-  onVerifying?: () => void,
+  onVerifying?: VerificationListener,
 ): Promise<MobileUpdateDownloadSnapshot | null> {
   if (!hasBackgroundUpdateSupport()) return null;
   // A rejected native query is a real failure the caller must see: mapping it
@@ -249,10 +279,7 @@ export async function inspectBackgroundWork(
   const work = await HubitDeviceHealthModule!.getUpdateWorkAsync!(feed.version, feed.sha256, feed.sizeBytes);
   if (!work) return null;
   const bytesWritten = backgroundWorkBytes(work.bytesWritten, feed);
-  if (work.state === 'complete') {
-    onVerifying?.();
-    return adoptCompletedBackgroundUpdate(feed);
-  }
+  if (work.state === 'complete') return adoptCompletedBackgroundUpdate(feed, onVerifying);
   if (work.state === 'running' || work.state === 'queued') {
     return { kind: work.state, bytesWritten, totalBytes: feed.sizeBytes };
   }
@@ -267,20 +294,26 @@ export async function inspectBackgroundWork(
 
 export async function startBackgroundMobileUpdate(
   feed: MobileUpdateFeed,
+  onVerifying?: VerificationListener,
 ): Promise<MobileUpdateDownloadSnapshot> {
   if (Platform.OS !== 'android') throw new MobileUpdateError('android_only');
   if (!hasBackgroundUpdateSupport()) throw new MobileUpdateError('background_unsupported');
   const work = await HubitDeviceHealthModule!.startUpdateWorkAsync!(feed.version, feed.sha256, feed.sizeBytes);
   const bytesWritten = backgroundWorkBytes(Number(work?.bytesWritten || 0), feed);
-  if (work?.state === 'complete') return adoptCompletedBackgroundUpdate(feed);
+  if (work?.state === 'complete') return adoptCompletedBackgroundUpdate(feed, onVerifying);
   if (work?.state === 'running' || work?.state === 'queued') {
     return { kind: work.state, bytesWritten, totalBytes: feed.sizeBytes };
   }
   throw new MobileUpdateError('background_start_failed');
 }
 
+function isCorruptUpdate(error: unknown): boolean {
+  return error instanceof MobileUpdateError && (error.code === 'download_size' || error.code === 'download_hash');
+}
+
 export async function inspectMobileUpdateDownload(
   feed: MobileUpdateFeed,
+  onVerifying?: VerificationListener,
 ): Promise<MobileUpdateDownloadSnapshot> {
   const file = removeOtherUpdateFiles(feed);
   const saved = await readStoredState(feed, file);
@@ -288,11 +321,12 @@ export async function inspectMobileUpdateDownload(
     const readySize = Math.max(0, Number(file.size || 0));
     if (readySize === feed.sizeBytes) {
       try {
-        validateDownloadedUpdate(readySize, await hashUpdateFile(file), feed);
+        await verifyUpdateFile(file, feed, false, onVerifying);
         await writeStoredState(storedState('ready', feed, file));
         return { kind: 'ready', bytesWritten: readySize, totalBytes: feed.sizeBytes };
-      } catch {
-        file.delete();
+      } catch (error) {
+        if (!isCorruptUpdate(error)) throw error;
+        if (file.exists) file.delete();
         await deleteStoredState();
         return { kind: 'empty', bytesWritten: 0, totalBytes: feed.sizeBytes };
       }
@@ -300,7 +334,7 @@ export async function inspectMobileUpdateDownload(
   }
 
   if (hasBackgroundUpdateSupport()) {
-    const background = await inspectBackgroundWork(feed);
+    const background = await inspectBackgroundWork(feed, onVerifying);
     if (background) return background;
   }
 
@@ -328,13 +362,14 @@ async function downloadMobileUpdate(
   feed: MobileUpdateFeed,
   onProgress?: (progress: MobileUpdateProgress) => void,
 ): Promise<File> {
-  const cached = await inspectMobileUpdateDownload(feed);
+  const verifying = (checked: number) => onProgress?.(verificationProgress(feed, checked));
+  const cached = await inspectMobileUpdateDownload(feed, verifying);
   const destination = updateDestination(feed);
   if (cached.kind === 'ready') return destination;
 
   const saved = await readStoredState(feed, destination);
-  const reportProgress = ({ bytesWritten, totalBytes }: { bytesWritten: number; totalBytes: number }) => {
-    const snapshot = progressSnapshot(feed, bytesWritten, totalBytes);
+  const reportProgress = ({ bytesWritten }: { bytesWritten: number }) => {
+    const snapshot = progressSnapshot(feed, bytesWritten);
     onProgress?.({ phase: 'downloading', ...snapshot });
   };
   const task = saved?.status === 'paused' && saved.resumeData
@@ -344,23 +379,17 @@ async function downloadMobileUpdate(
 
   try {
     const initialBytes = saved?.status === 'paused' ? Number(saved.resumeData || 0) : 0;
-    reportProgress({ bytesWritten: initialBytes, totalBytes: feed.sizeBytes });
+    reportProgress({ bytesWritten: initialBytes });
     const file = saved?.status === 'paused'
       ? await task.resumeAsync()
       : await task.downloadAsync();
     if (!file) throw new MobileUpdateError('download_paused');
 
-    onProgress?.({
-      phase: 'verifying',
-      progress: 1,
-      bytesWritten: feed.sizeBytes,
-      totalBytes: feed.sizeBytes,
-    });
-    validateDownloadedUpdate(file.size, await hashUpdateFile(file), feed);
+    await verifyUpdateFile(file, feed, false, verifying);
     await writeStoredState(storedState('ready', feed, file));
     return file;
   } catch (error) {
-    if (error instanceof MobileUpdateError && (error.code === 'download_size' || error.code === 'download_hash')) {
+    if (isCorruptUpdate(error)) {
       if (destination.exists) destination.delete();
       await deleteStoredState();
       throw error;
@@ -397,13 +426,15 @@ export async function installPreparedMobileUpdate(
   if (Platform.OS !== 'android') throw new MobileUpdateError('android_only');
   const destination = updateDestination(feed);
   if (!destination.exists) throw new MobileUpdateError('download_missing');
-  onProgress?.({
-    phase: 'verifying',
-    progress: 1,
-    bytesWritten: feed.sizeBytes,
-    totalBytes: feed.sizeBytes,
-  });
-  validateDownloadedUpdate(destination.size, await hashUpdateFile(destination), feed);
+  try {
+    await verifyUpdateFile(destination, feed, false, checked => onProgress?.(verificationProgress(feed, checked)));
+  } catch (error) {
+    if (isCorruptUpdate(error)) {
+      if (destination.exists) destination.delete();
+      await deleteStoredState();
+    }
+    throw error;
+  }
   await writeStoredState(storedState('ready', feed, destination));
   if (AppState.currentState !== 'active') throw new MobileUpdateError('download_ready');
   onProgress?.({

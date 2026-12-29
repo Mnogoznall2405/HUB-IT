@@ -2,7 +2,8 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import type { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { showNativeToast } from '../nativeToast';
 
@@ -42,7 +43,7 @@ export function NativeCopyableField({
   multiline?: boolean;
   trailing?: ReactNode;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const inline = !multiline && !trailing && width / Math.max(1, fontScale) >= 370;
   if (value === null || value === undefined) return null;
   const shown = String(value);

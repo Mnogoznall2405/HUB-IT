@@ -1,10 +1,12 @@
+import { SlidingTabs } from '../../components/ui/SlidingTabs';
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import * as Print from 'expo-print';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import {
   getCurrentDatabase,
   getEquipment,
@@ -53,7 +55,7 @@ import { NativeEquipmentWorkHistoryCard } from '../../components/database/Native
 import { NativeToastHost } from '../../components/nativeToast';
 import { NativeEmployeeCompareSheet } from '../../components/warehouse1c/NativeEmployeeCompareSheet';
 import { downloadEquipmentAct } from '../../database/nativeDatabaseFiles';
-import { IconBlock } from '../../components/ui/WorkspaceVisuals';
+import { InventoryIcon } from '../../components/database/InventoryFeedback';
 import {
   equipmentIcon,
   equipmentLocation,
@@ -194,7 +196,7 @@ function EquipmentDetailContent() {
   const [checkFailed, setCheckFailed] = useState(false);
   const checkingRef = useRef(false);
   const actionsRef = useRef<NativeEquipmentActionsHandle>(null);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const compact = width / Math.max(fontScale, 1) < 360;
 
@@ -902,7 +904,7 @@ function EquipmentDetailContent() {
         <>
           <View style={[styles.hero, { backgroundColor: tokens.panelSolid }]}>
             <View style={styles.heroRow}>
-              {compact ? null : <IconBlock icon={equipmentIcon(equipment)} size={36} />}
+              {compact ? null : <InventoryIcon icon={equipmentIcon(equipment)} size={36} />}
               <Text style={[styles.heroMeta, { color: tokens.textSecondary }]}>
                 {[equipment.vendor_name, equipment.type_name].filter(Boolean).join(' · ') || 'Производитель и тип не указаны'}
               </Text>
@@ -941,38 +943,24 @@ function EquipmentDetailContent() {
             </View>
           </View>
 
-          <View style={[styles.tabs, { backgroundColor: tokens.panelInset }]} accessibilityRole="tablist">
-            {(['general', 'works', 'acts', 'photos', 'history'] as const).map((value) => {
-              const selected = tab === value;
-              const label = value === 'general'
-                ? 'Карточка'
-                : value === 'works'
-                  ? 'Работы'
-                  : value === 'acts'
-                    ? `Акты${loadedTabs.has('acts') ? ` ${acts.length}` : ''}`
-                    : value === 'photos'
-                      ? 'Фото'
-                      : `История${loadedTabs.has('history') ? ` ${history.length}` : ''}`;
-              return (
-                <Pressable
-                  key={value}
-                  testID={`native-equipment-tab-${value}`}
-                  onPress={() => {
-                    if (value === tab) return;
-                    setTabError('');
-                    setTabLoading(false);
-                    for (const key of tabRequests.current.keys()) tabRequests.current.set(key, (tabRequests.current.get(key) || 0) + 1);
-                    setTab(value);
-                  }}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected }}
-                  style={[styles.tab, { backgroundColor: selected ? tokens.panelSolid : 'transparent' }]}
-                >
-                  <Text style={[styles.tabText, { color: selected ? tokens.primary : tokens.textSecondary }]}>{label}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <SlidingTabs
+            options={[
+              ['general', 'Карточка'], ['works', 'Работы'],
+              ['acts', `Акты${loadedTabs.has('acts') ? ` ${acts.length}` : ''}`],
+              ['photos', 'Фото'],
+              ['history', `История${loadedTabs.has('history') ? ` ${history.length}` : ''}`],
+            ] as const}
+            selected={tab} testIDPrefix="native-equipment-tab"
+            onSelect={value => {
+              if (value === tab) return;
+              setTabError('');
+              setTabLoading(false);
+              for (const key of tabRequests.current.keys()) tabRequests.current.set(key, (tabRequests.current.get(key) || 0) + 1);
+              setTab(value);
+            }}
+            style={[styles.tabs, { backgroundColor: tokens.panelInset }]} tabStyle={styles.tab} labelStyle={styles.tabText}
+            highlight={tokens.panelSolid} radius={10} activeColor={tokens.primary} textColor={tokens.textSecondary}
+          />
 
           {tab === 'general' ? (
             <>

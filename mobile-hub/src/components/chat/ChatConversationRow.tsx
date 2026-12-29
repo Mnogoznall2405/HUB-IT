@@ -1,6 +1,8 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { readChatFrame } from '../../chat/chatPhotoOrigin';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { ChatConversationSummary } from '../../api/types';
 import { conversationKindLabel, isConversationEffectivelyMuted, shouldShowConversationKindChip } from '../../chat/chatFolders';
 import { stripChatMarkdownPreview } from '../../chat/chatMarkdown';
@@ -30,21 +32,28 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
   active,
   onPress,
   onLongPress,
+  onPreview,
   typingText,
   draftText,
 }: {
   item: ChatConversationSummary;
   active?: boolean;
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent, avatarY?: number) => void;
   onLongPress?: () => void;
+  onPreview?: () => void;
   /** F-TYPING-INBOX: replaces the preview while someone is typing. */
   typingText?: string;
   /** F-DRAFT-INBOX: "Черновик: …" preview when a local draft exists. */
   draftText?: string;
 }) {
   const { chatTokens, styles } = useChatStyles(createStyles);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const stacked = width / fontScale < 300;
+  const avatar = React.useRef<View>(null);
+  const open = (event: GestureResponderEvent) => {
+    const rect = Platform.OS === 'ios' && event?.nativeEvent?.pageY ? readChatFrame(avatar.current) : null;
+    onPress(event, rect?.height ? rect.y + rect.height / 2 : undefined);
+  };
   const muted = isConversationEffectivelyMuted(item);
   const title = item.title || item.direct_peer?.full_name || item.direct_peer?.username || `Диалог ${item.id}`;
   const basePreview = stripChatMarkdownPreview(item.last_message_preview) || item.last_message_preview || 'Нет сообщений';
@@ -81,20 +90,36 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
   return (
     <View style={[styles.row, active && { backgroundColor: chatTokens.sidebarRowActive }]}>
       <Pressable
-        onPress={onPress}
+        onPress={open}
         onLongPress={onLongPress}
         delayLongPress={400}
         style={({ pressed }) => [styles.open, pressed && !active && { backgroundColor: chatTokens.sidebarRowSoftActive }]}
         accessibilityRole="button"
         accessibilityHint={onLongPress ? 'Удерживайте, чтобы открыть действия диалога' : undefined}
-        accessibilityActions={onLongPress ? [{ name: 'longpress', label: 'Действия диалога' }] : undefined}
+        accessibilityActions={[
+          ...(onLongPress ? [{ name: 'longpress', label: 'Действия диалога' }] : []),
+          ...(onPreview ? [{ name: 'preview', label: 'Предпросмотр без прочтения' }] : []),
+        ]}
         onAccessibilityAction={(event) => {
           if (event.nativeEvent.actionName === 'longpress') onLongPress?.();
+          if (event.nativeEvent.actionName === 'preview') onPreview?.();
         }}
         accessibilityLabel={`${title}${kindLabel ? `. ${kindLabel}` : ''}. ${preview}${unread ? `. Непрочитанных: ${unread}` : ''}${mentions ? `. Упоминаний: ${mentions}` : ''}${pinned ? '. Закреплено' : ''}${muted ? '. Звук отключён' : ''}${time ? `. ${time}` : ''}`}
         accessibilityState={{ selected: Boolean(active) }}
       >
-        <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={stacked ? 44 : 52} />
+        {onPreview ? (
+          <Pressable ref={avatar} onPress={open} onLongPress={onPreview} delayLongPress={380}
+            accessibilityRole="button" accessibilityLabel={`Предпросмотр ${title}`}
+            accessibilityHint="Удерживайте для просмотра без отметки прочтения">
+            <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={stacked ? 44 : 52} />
+          </Pressable>
+        ) : (
+          <View>
+            <PresenceAvatar label={title} avatarUrl={item.avatar_url} size={stacked ? 44 : 52} />
+            {active ? <MaterialCommunityIcons name="check-circle" size={23} color={chatTokens.accentText}
+              style={[styles.selection, { backgroundColor: chatTokens.panelBg }]} /> : null}
+          </View>
+        )}
         <View style={styles.body}>
           <View style={styles.top}>
             {kindIcon ? (
@@ -141,6 +166,7 @@ export const ChatConversationRow = React.memo(function ChatConversationRow({
 });
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
+  selection: { position: 'absolute', right: -2, bottom: -1, borderRadius: 12 },
   row: {
     position: 'relative',
     minHeight: 70,

@@ -1,4 +1,7 @@
 import { earlyListSnapshot } from '../../cache/earlyListSnapshot';
+import Animated, { LinearTransition } from 'react-native-reanimated';
+import { useReducedMotion } from '../../accessibility/useReducedMotion';
+import health from '../../../modules/hubit-device-health';
 import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { reuseListRows } from '../../utils/reuseListRows';
 import { HeaderCreateButton } from '../../components/ui/HeaderCreateButton';
@@ -20,9 +23,9 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { formatApiError } from '../../api/formatError';
 import { listDepartments, type DepartmentRecord } from '../../api/departmentsApi';
 import {
@@ -184,7 +187,10 @@ function taskCountLabel(value: number): string {
   return `${count} задач`;
 }
 
+const taskMovement = LinearTransition.duration(210);
+
 export function NativeTasksInboxScreen() {
+  const reduced = useReducedMotion() || health?.lowRamDevice;
   const params = useLocalSearchParams<{
     q?: string | string[];
     status?: string | string[];
@@ -203,7 +209,7 @@ export function NativeTasksInboxScreen() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const navInset = useNativeBottomNavInset();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const compactPickers = width / Math.max(1, fontScale) < 360;
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const sheetBottom = Math.max(16, (insets?.bottom || 0) + 6);
@@ -477,7 +483,7 @@ export function NativeTasksInboxScreen() {
       count: taskListSections.active.items.length,
     }];
     taskListSections.active.items.forEach((task) => rows.push({
-      key: `active-${task.id}`,
+      key: `task-${task.id}`,
       kind: 'task',
       task,
     }));
@@ -488,7 +494,7 @@ export function NativeTasksInboxScreen() {
     });
     if (completedTasksOpen) {
       taskListSections.completed.items.forEach((task) => rows.push({
-        key: `completed-${task.id}`,
+        key: `task-${task.id}`,
         kind: 'task',
         task,
       }));
@@ -1079,7 +1085,8 @@ export function NativeTasksInboxScreen() {
           renderItem={renderTaskGroupedRow}
         />
       ) : (
-        <FlatList
+        <Animated.FlatList
+          itemLayoutAnimation={reduced ? undefined : taskMovement}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={5}

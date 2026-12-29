@@ -107,7 +107,6 @@ function RenderHarness({
     cancelAttachmentTransfer: noop,
     retryAttachmentTransfer: noop,
     startReply: noop,
-    startSelection: noop,
     toggleReaction: noopAsync,
     toggleSelection: noop,
     showReactionUsers: noop,
@@ -191,15 +190,19 @@ it('prunes enter motions for messages that left the window before mounting', asy
   expect(view.queryByTestId('chat-message-enter-incoming')).toBeNull();
 });
 
-it('keeps the enter motion for a message that joins the current window', async () => {
+it('animates new messages once, never history after scrolling back', async () => {
   const motions = new Map<string, ChatMessageEnterKind>();
   const m1 = textMessage('m-1', 'Первое', '2026-08-23T08:00:00Z');
-  const m2 = textMessage('m-2', 'Второе', '2026-08-23T08:01:00Z');
-
+  const m2 = textMessage('m-2', 'Второе', '2026-08-23T08:01:00Z', 1);
+  const incoming = textMessage('m-3', 'Ответ', '2026-08-23T08:02:00Z');
   const view = await render(<RenderHarness messages={[m1]} motions={motions} />);
-  motions.set(chatMessageMotionKey(m2), 'incoming');
-  await act(async () => {
-    view.rerender(<RenderHarness messages={[m2, m1]} motions={motions} />);
-  });
-  expect(view.getByTestId('chat-message-enter-incoming')).toBeTruthy();
+  motions.set(chatMessageMotionKey(m2), 'outgoing');
+  motions.set(chatMessageMotionKey(incoming), 'incoming');
+  await view.rerender(<RenderHarness messages={[incoming, m2, m1]} motions={motions} />);
+  expect(view.getAllByTestId('chat-message-enter-incoming')).toHaveLength(1);
+  expect(view.getAllByTestId('chat-message-enter-outgoing')).toHaveLength(1);
+  await view.rerender(<RenderHarness messages={[m1]} motions={motions} />);
+  await view.rerender(<RenderHarness messages={[incoming, m2, m1]} motions={motions} />);
+  expect(view.queryByTestId('chat-message-enter-incoming')).toBeNull();
+  expect(view.queryByTestId('chat-message-enter-outgoing')).toBeNull();
 });

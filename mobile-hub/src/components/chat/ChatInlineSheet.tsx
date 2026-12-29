@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useMemo } from 'react';
+import { memo, useContext, useEffect } from 'react';
 import {
   Keyboard,
   StyleSheet,
@@ -8,16 +8,16 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { GestureDetector } from 'react-native-gesture-handler';
 import { KeyboardStickyView, useKeyboardState } from 'react-native-keyboard-controller';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
-import Animated, { runOnJS, SlideInDown } from 'react-native-reanimated';
+import Animated, { SlideInDown } from 'react-native-reanimated';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import {
   resolveSheetEdgeStyle,
-  shouldDismissSheet,
+  useSheetDrag,
 } from './ChatBottomSheet';
 
 /**
@@ -62,14 +62,7 @@ export const ChatInlineSheet = memo(function ChatInlineSheet({
   // (same mutual exclusion as ChatAttachmentPanel).
   useEffect(() => { if (visible) Keyboard.dismiss(); }, [visible]);
 
-  const gesture = useMemo(() => Gesture.Pan()
-    .enabled(!reduceMotion)
-    .activeOffsetY(10)
-    .failOffsetX([-12, 12])
-    .onEnd((event) => {
-      'worklet';
-      if (shouldDismissSheet(event.translationY, event.velocityY)) runOnJS(onClose)();
-    }), [onClose, reduceMotion]);
+  const { gesture, sheetMotion } = useSheetDrag(visible, reduceMotion, onClose);
 
   if (!visible) return null;
 
@@ -97,7 +90,7 @@ export const ChatInlineSheet = memo(function ChatInlineSheet({
       <Animated.View
         testID={sheetTestID}
         entering={reduceMotion ? undefined : SlideInDown.duration(180)}
-        style={[styles.panel, flatSheetStyle, sheetInsetStyle]}
+        style={[styles.panel, flatSheetStyle, sheetInsetStyle, sheetMotion]}
         accessibilityLabel={dismissAccessibilityLabel}
       >
         <GestureDetector gesture={gesture}>

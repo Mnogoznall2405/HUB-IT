@@ -11,11 +11,12 @@ jest.setTimeout(20_000);
 
 let mockPermissions = ['company_structure.read', 'company_structure.write'];
 let mockOfflineMode = false;
+let mockOwner = 17;
 
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
     offlineMode: mockOfflineMode,
-    user: { id: 17 },
+    user: { id: mockOwner },
     hasPermission: (permission: string) => mockPermissions.includes(permission),
   }),
 }));
@@ -95,6 +96,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockPermissions = ['company_structure.read', 'company_structure.write'];
   mockOfflineMode = false;
+  mockOwner = 17;
   (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue(null);
   (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue(null);
   department = node('dep-1', 'department', 'Поддержка');
@@ -248,6 +250,92 @@ it('finds saved employees after a cold offline start before opening their depart
   await view.findByText('Иванов Иван');
   expect(companyApi.getCompanyStructureNodePeople).not.toHaveBeenCalled();
   expect(companyApi.searchCompanyStructure).not.toHaveBeenCalled();
+});
+
+it('reuses saved employee search fields while refining a large offline result set', async () => {
+  mockOfflineMode = true;
+  let fieldReads = 0;
+  const items = Array.from({ length: 2000 }, (_, index) => ({
+    ...employee,
+    full_name: 'Сотрудник ' + index,
+  }));
+  items.forEach(item => Object.defineProperty(item, 'department_location', {
+    enumerable: true, get() { fieldReads++; return 'Екатеринбург'; },
+  }));
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({ savedAt: 1, data: { items: [root], count: 1 } });
+  (snapshotCache.readNativeEntitySnapshots as jest.Mock).mockResolvedValueOnce([
+    { key: 'dep-1', savedAt: 1, data: { node: department, items, total: items.length } },
+  ]);
+  const view = await render(<NativeCompanyStructureScreen />);
+  const input = await view.findByTestId('native-company-search');
+  for (const query of ['Инж', 'Инже', 'Инжен', 'Инжене']) {
+    await fireEvent.changeText(input, query);
+    expect(await view.findByText('Результаты · 2000')).toBeTruthy();
+    expect(view.getByText('Показаны первые 30. Уточните запрос.')).toBeTruthy();
+  }
+  await fireEvent.changeText(input, 'сотрудник 1999');
+  expect(await view.findByText('Сотрудник 1999')).toBeTruthy();
+  expect(view.getByText('Результаты · 1')).toBeTruthy();
+  expect(companyApi.searchCompanyStructure).not.toHaveBeenCalled();
+  // One pass over the saved fields plus at most the visible results per query.
+  expect(fieldReads).toBeGreaterThanOrEqual(items.length);
+  expect(fieldReads).toBeLessThanOrEqual(items.length + 4 * 30 + 1);
+});
+
+it('drops the previous offline search and department cache on an account switch', async () => {
+  mockOfflineMode = true;
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({ savedAt: 1, data: { items: [root], count: 1 } });
+  (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValueOnce({
+    savedAt: 1, data: { node: block, items: [employee], total: 1 },
+  });
+  const view = await render(<NativeCompanyStructureScreen />);
+  const search = () => view.getByTestId('native-company-search');
+  await fireEvent.changeText(search(), 'Иванов');
+  await view.findByText('Иванов Иван');
+  mockOwner = 18;
+  await view.rerender(<NativeCompanyStructureScreen />);
+  await fireEvent.changeText(search(), 'Иван');
+  expect(view.queryByText('Иванов Иван')).toBeNull();
+  expect(view.getByText('Ничего не найдено')).toBeTruthy();
+});
+
+it.each(['tree', 'people'])('stops a delayed %s cache read when the account changes', async (stage) => {
+  const tree = stage === 'tree';
+  const read = tree ? snapshotCache.readNativeSnapshot : snapshotCache.readNativeEntitySnapshot;
+  const fetch = tree ? companyApi.getCompanyStructureTree : companyApi.getCompanyStructureNodePeople;
+  const write = tree ? snapshotCache.writeNativeSnapshot : snapshotCache.writeNativeEntitySnapshot;
+  let release!: () => void;
+  (read as jest.Mock).mockReturnValueOnce(new Promise(resolve => {
+    release = () => resolve(null);
+  }));
+  const view = await render(<NativeCompanyStructureScreen />);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  expect(fetch).not.toHaveBeenCalled();
+  mockOwner = 18;
+  await view.rerender(<NativeCompanyStructureScreen />);
+  await waitFor(() => expect(view.getByText('Поддержка')).toBeTruthy());
+  await act(async () => release());
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((write as jest.Mock).mock.calls.map(call => call[1])).toEqual([18]);
+});
+
+it('does not reissue the active online search when a department request finishes', async () => {
+  let release!: () => void;
+  (companyApi.getCompanyStructureNodePeople as jest.Mock).mockReturnValueOnce(new Promise(resolve => {
+    release = () => resolve({ node: block, items: [employee], total: 1 });
+  }));
+  const view = await render(<NativeCompanyStructureScreen />);
+  await waitFor(() => expect(companyApi.getCompanyStructureNodePeople).toHaveBeenCalled());
+  jest.useFakeTimers();
+  try {
+    await fireEvent.changeText(view.getByTestId('native-company-search'), 'Иван');
+    await act(async () => { jest.advanceTimersByTime(300); });
+    expect(view.getByText('Иванов Иван')).toBeTruthy();
+    await act(async () => release());
+    await act(async () => { jest.advanceTimersByTime(300); });
+    expect(companyApi.searchCompanyStructure).toHaveBeenCalledTimes(1);
+    expect(view.getByText('Иванов Иван')).toBeTruthy();
+  } finally { jest.useRealTimers(); }
 });
 
 it('searches from two characters and opens the found person in the native people sheet', async () => {

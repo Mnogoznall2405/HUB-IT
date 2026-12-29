@@ -29,6 +29,7 @@ jest.mock('./mobileUpdate', () => {
 });
 
 jest.mock('./mobileUpdateInstaller', () => ({
+  verificationProgress: jest.requireActual('./mobileUpdateInstaller').verificationProgress,
   downloadAndInstallMobileUpdate: (...args: unknown[]) => mockDownloadAndInstall(...args),
   openUnknownSourcesSettings: (...args: unknown[]) => mockOpenUnknownSourcesSettings(...args),
   inspectMobileUpdateDownload: (...args: unknown[]) => mockInspectDownload(...args),
@@ -203,6 +204,27 @@ describe('useMobileUpdater', () => {
     expect(mockInstallPrepared).toHaveBeenCalledWith(feed, expect.any(Function));
     expect(mockDownloadAndInstall).not.toHaveBeenCalled();
   });
+  it('offers a new download when the APK disappears while Android settings are open', async () => {
+    const { result } = await renderHook(() => useMobileUpdaterController());
+    mockDownloadAndInstall.mockImplementationOnce(async (_feed, progress) => {
+      progress({ phase: 'installing', progress: 1, bytesWritten: feed.sizeBytes, totalBytes: feed.sizeBytes });
+      throw new Error('installer unavailable');
+    });
+    await act(async () => {
+      await result.current.checkForUpdate();
+      await result.current.installUpdate();
+    });
+    expect(result.current.state.canOpenInstallerSettings).toBe(true);
+    mockInstallPrepared.mockRejectedValueOnce(new MobileUpdateError('download_missing'));
+    await act(async () => {
+      await result.current.openInstallerSettings();
+      await result.current.handleAppBecameActive();
+    });
+    expect(result.current.state).toMatchObject({ status: 'error', canOpenInstallerSettings: false });
+    await act(async () => { await result.current.installUpdate(); });
+    expect(mockDownloadAndInstall).toHaveBeenCalledTimes(2);
+  });
+
   it('runs only one download for two simultaneous install taps', async () => {
     const { result } = await renderHook(() => useMobileUpdaterController());
     await act(async () => {
@@ -248,7 +270,7 @@ describe('useMobileUpdater', () => {
     });
 
     expect(mockStartBackground).toHaveBeenCalledTimes(1);
-    expect(mockStartBackground).toHaveBeenCalledWith(feed);
+    expect(mockStartBackground).toHaveBeenCalledWith(feed, expect.any(Function));
     expect(mockDownloadAndInstall).not.toHaveBeenCalled();
     expect(mockInstallPrepared).not.toHaveBeenCalled();
     expect(result.current.state.status).toBe('downloading');
@@ -285,13 +307,16 @@ describe('useMobileUpdater', () => {
 
       let finishVerification!: () => void;
       mockInspectBackground.mockImplementationOnce((_feed, verifying) => {
-        verifying();
+        verifying(0);
+        verifying(5000);
         return new Promise(resolve => {
           finishVerification = () => resolve({ kind: 'ready', bytesWritten: feed.sizeBytes, totalBytes: feed.sizeBytes });
         });
       });
       await act(async () => { await jest.advanceTimersByTimeAsync(1_600); });
       expect(result.current.state.status).toBe('verifying');
+      expect(result.current.state.bytesWritten).toBe(5000);
+      expect(result.current.state.progress).toBe(5000 / feed.sizeBytes);
       expect(mockInstallPrepared).not.toHaveBeenCalled();
       await act(async () => { finishVerification(); });
 
@@ -305,6 +330,37 @@ describe('useMobileUpdater', () => {
       expect(mockInstallPrepared).toHaveBeenCalledTimes(1);
     } finally {
       if (originalCurrentState) Object.defineProperty(AppState, 'currentState', originalCurrentState);
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports real intermediate bytes, a stalled transfer and resumed progress without extrapolation', async () => {
+    jest.useFakeTimers();
+    const original = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+    try {
+      const running = (bytesWritten: number) => ({ kind: 'running', bytesWritten, totalBytes: feed.sizeBytes });
+      mockHasBackgroundSupport.mockReturnValue(true);
+      mockInspectDownload.mockResolvedValue(running(0));
+      mockInspectBackground.mockResolvedValue(running(0));
+      const { result, unmount } = await renderHook(() => useMobileUpdaterController());
+      await act(async () => { await result.current.checkForUpdate(); });
+      for (const bytes of [1024, 4096, 65536]) {
+        mockInspectBackground.mockResolvedValue(running(bytes));
+        await act(async () => { await jest.advanceTimersByTimeAsync(250); });
+        expect(result.current.state.bytesWritten).toBe(bytes);
+        expect(result.current.state.progress).toBe(bytes / feed.sizeBytes);
+      }
+      await act(async () => { await jest.advanceTimersByTimeAsync(5000); });
+      expect(result.current.state.message).toContain('Ждём данные');
+      expect(result.current.state.bytesWritten).toBe(65536);
+      mockInspectBackground.mockResolvedValue(running(90000));
+      await act(async () => { await jest.advanceTimersByTimeAsync(1500); });
+      expect(result.current.state.bytesWritten).toBe(90000);
+      expect(result.current.state.message).not.toContain('Ждём данные');
+      await unmount();
+    } finally {
+      if (original) Object.defineProperty(AppState, 'currentState', original);
       jest.useRealTimers();
     }
   });

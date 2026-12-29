@@ -10,9 +10,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { formatApiError } from '../../api/formatError';
 import {
   createMailFolder,
@@ -72,7 +72,7 @@ function MailFoldersContent({ initialMailboxId }: { initialMailboxId: string }) 
   const { hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const stacked = width / fontScale < 480;
   const createStacked = width / fontScale < 380;
   const allowed = hasPermission('mail.access');

@@ -219,7 +219,10 @@ function NativeMailConversationContent() {
   }, [allowed, conversation, imageViewerItem?.key, imageViewerItem?.uri, mailboxId, offlineMode]);
 
   const latest = conversation?.items?.[conversation.items.length - 1] || null;
-  const visibleMessageId = allCollapsed ? '' : conversation?.items.some((item) => item.id === expandedId) ? expandedId : (latest?.id || '');
+  const visibleMessageId = useMemo(() => {
+    if (allCollapsed) return '';
+    return conversation?.items.some((item) => item.id === expandedId) ? expandedId : (latest?.id || '');
+  }, [allCollapsed, conversation?.items, expandedId, latest?.id]);
   const visibleMessageIdRef = useRef(visibleMessageId);
   visibleMessageIdRef.current = visibleMessageId;
   const {
@@ -386,23 +389,8 @@ function NativeMailConversationContent() {
     }
   }, [latest, load, mailboxId, offlineMode, quickReply, quickReplyBusy, prepareQuickReply, completeQuickReply]);
 
-  if (!allowed) {
-    return <AccountScreenScaffold title="Переписка" tokens={tokens} onBack={() => requestLeave(() => goBackOrReplace('/(shell)/mail'))}><AccountSectionCard tokens={tokens} title="Нет доступа" description="Для почты нужно право mail.access.">{null}</AccountSectionCard></AccountScreenScaffold>;
-  }
-
-  return (
-    <AccountScreenScaffold
-      title="Переписка"
-      subtitle={conversation ? `Сообщений: ${conversation.messages_count || conversation.items.length} · Участников: ${(conversation.participants || []).length}` : undefined}
-      tokens={tokens}
-      onBack={() => requestLeave(() => goBackOrReplace('/(shell)/mail'))}
-      scroll={false}
-    >
-      <KeyboardAvoidingView
-        testID="native-mail-conversation-keyboard-host"
-        style={styles.screen}
-        {...chatKeyboardAvoidingProps()}
-      >
+  // Keep the list, including its header and footer, independent of quick reply edits.
+  const messageList = useMemo(() => allowed ? (
       <FlatList
         key={`${conversationId}:${Boolean(conversation)}`}
         ref={scrollRef}
@@ -529,6 +517,30 @@ function NativeMailConversationContent() {
           ) : null}
       </> : null}
         </>} />
+  ) : null, [
+    allowed, busyAttachment, cachedAt, compose, conversation, conversationId, error, latest, load, loading,
+    offlineMode, openAttachment, readStateBusy, runAttachment, saveAllAttachments, scrollToVisibleMessage,
+    toggleFlag, toggleReadState, tokens, visibleMessageId,
+  ]);
+
+  if (!allowed) {
+    return <AccountScreenScaffold title="Переписка" tokens={tokens} onBack={() => requestLeave(() => goBackOrReplace('/(shell)/mail'))}><AccountSectionCard tokens={tokens} title="Нет доступа" description="Для почты нужно право mail.access.">{null}</AccountSectionCard></AccountScreenScaffold>;
+  }
+
+  return (
+    <AccountScreenScaffold
+      title="Переписка"
+      subtitle={conversation ? `Сообщений: ${conversation.messages_count || conversation.items.length} · Участников: ${(conversation.participants || []).length}` : undefined}
+      tokens={tokens}
+      onBack={() => requestLeave(() => goBackOrReplace('/(shell)/mail'))}
+      scroll={false}
+    >
+      <KeyboardAvoidingView
+        testID="native-mail-conversation-keyboard-host"
+        style={styles.screen}
+        {...chatKeyboardAvoidingProps()}
+      >
+      {messageList}
       {latest ? (
         <NativeMailQuickReplyBar
           testID="native-mail-quick-reply-bar"

@@ -58,6 +58,21 @@ const mockedClient = apiClient as unknown as {
 };
 
 describe('native Chat API contract', () => {
+  it('continues a conversation search before the last hit without leaking unrelated messages', async () => {
+    mockedClient.get.mockResolvedValueOnce({ data: {
+      items: [{ id: 'older', conversation_id: 'thread', body: 'встреча' }, { id: 'wrong', conversation_id: 'other' }],
+      has_more: true,
+      total_count: null,
+    } });
+    const page = await searchMessages('thread', 'встреча', undefined, 'last');
+    expect(mockedClient.get).toHaveBeenCalledWith('/chat/conversations/thread/messages/search', {
+      params: { q: 'встреча', before_message_id: 'last' },
+    });
+    expect(page.items.map(item => item.id)).toEqual(['older']);
+    expect(page.has_more).toBe(true);
+    expect(page.total_count).toBeUndefined();
+  });
+
   it('sends both inclusive UTC bounds of the selected local calendar day', async () => {
     mockedClient.get.mockResolvedValueOnce({ data: { items: [] } });
     await searchMessages('thread', '', new Date(2026, 2, 29, 13, 42));

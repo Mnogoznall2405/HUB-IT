@@ -18,6 +18,7 @@ import { NativeActionSheet } from '../../components/ui/NativeActionSheet';
 import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeAppliedChip } from '../../components/ui/NativeFilterControls';
 import { NativeFilterSheet } from '../../components/ui/NativeFilterSheet';
+import { reuseListRows } from '../../utils/reuseListRows';
 import { AccountScreenScaffold, AccountSectionCard } from '../account/AccountChrome';
 
 const PAGE_SIZE = 40;
@@ -43,7 +44,6 @@ export function NativeGroupsAccessScreen() {
   const [groups, setGroups] = useState<GroupsAccessGroup[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -51,7 +51,7 @@ export function NativeGroupsAccessScreen() {
   const [statusError, setStatusError] = useState('');
   const [refreshRevision, setRefreshRevision] = useState(0);
   const requestRef = useRef(0);
-  const loadMoreBusyRef = useRef(false);
+  const nextPageRef = useRef<{ page: number; branch: string; query: string } | null>(null);
   const mainAbortRef = useRef<AbortController | null>(null);
   const statusAbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
@@ -78,11 +78,11 @@ export function NativeGroupsAccessScreen() {
   }, [canRead, offlineMode, refreshRevision]);
 
   useEffect(() => {
+    nextPageRef.current = null;
     if (!canRead || offlineMode) {
       requestRef.current += 1;
       mainAbortRef.current?.abort();
       loadMoreAbortRef.current?.abort();
-      loadMoreBusyRef.current = false;
       setLoading(false);
       setRefreshing(false);
       setLoadingMore(false);
@@ -91,19 +91,17 @@ export function NativeGroupsAccessScreen() {
     const requestId = ++requestRef.current;
     mainAbortRef.current?.abort();
     loadMoreAbortRef.current?.abort();
-    loadMoreBusyRef.current = false;
     setLoadingMore(false);
     const controller = new AbortController();
     mainAbortRef.current = controller;
     setLoading(true);
     setError('');
     setPage(1);
-    setHasMore(false);
     void listGroupsAccessGroups({ branch, q: query, page: 1, limit: PAGE_SIZE, signal: controller.signal }).then((result) => {
       if (requestId !== requestRef.current || controller.signal.aborted) return;
-      setGroups(result.items);
+      setGroups(current => reuseListRows(current, result.items, group => group.dn));
       setTotal(result.total);
-      setHasMore(result.has_more);
+      nextPageRef.current = result.has_more ? { page: 2, branch, query } : null;
     }).catch((cause) => {
       if (requestId === requestRef.current && !controller.signal.aborted) {
         setError(formatApiError(cause, 'Не удалось загрузить список папок и групп.'));
@@ -124,6 +122,8 @@ export function NativeGroupsAccessScreen() {
 
   const refresh = useCallback(() => {
     if (offlineMode) return;
+    requestRef.current += 1;
+    nextPageRef.current = null;
     setRefreshing(true);
     setRefreshRevision((value) => value + 1);
   }, [offlineMode]);
@@ -134,6 +134,7 @@ export function NativeGroupsAccessScreen() {
     else refresh();
     return () => {
       focusedRef.current = false;
+      nextPageRef.current = null;
       requestRef.current += 1;
       mainAbortRef.current?.abort();
       statusAbortRef.current?.abort();
@@ -144,6 +145,7 @@ export function NativeGroupsAccessScreen() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
+        nextPageRef.current = null;
         requestRef.current += 1;
         mainAbortRef.current?.abort();
         statusAbortRef.current?.abort();
@@ -156,10 +158,13 @@ export function NativeGroupsAccessScreen() {
   }, [refresh]);
 
   const loadMore = useCallback(async () => {
-    if (loading || loadingMore || !hasMore || offlineMode || loadMoreBusyRef.current) return;
-    loadMoreBusyRef.current = true;
-    setLoadingMore(true);
+    // Multiple end events can arrive before React commits the appended rows.
+    const cursor = nextPageRef.current;
     const nextPage = page + 1;
+    if (loading || loadingMore || offlineMode || !canRead || cursor?.page !== nextPage ||
+        cursor.branch !== branch || cursor.query !== query) return;
+    nextPageRef.current = null;
+    setLoadingMore(true);
     const baseRequestId = requestRef.current;
     loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
@@ -174,18 +179,18 @@ export function NativeGroupsAccessScreen() {
       });
       setTotal(result.total);
       setPage(nextPage);
-      setHasMore(result.has_more);
+      nextPageRef.current = result.has_more ? { page: nextPage + 1, branch, query } : null;
     } catch (cause) {
       if (!controller.signal.aborted && baseRequestId === requestRef.current) {
+        nextPageRef.current = cursor;
         setError(formatApiError(cause, 'Не удалось загрузить следующую страницу.'));
       }
     } finally {
       if (baseRequestId === requestRef.current) {
-        loadMoreBusyRef.current = false;
         setLoadingMore(false);
       }
     }
-  }, [branch, hasMore, loading, loadingMore, offlineMode, page, query]);
+  }, [branch, canRead, loading, loadingMore, offlineMode, page, query]);
 
   if (!canRead) {
     return (

@@ -44,7 +44,8 @@ function UpdateDialog({ updater }: { updater: MobileUpdaterController }) {
   if (!required) {
     if (!active || locked || loading || appLockPendingUnlock) return null;
     if (dismissed === 'ready' || (dismissed === 'offer' && !ready)) return null;
-    if (!engaged && !ready && !['available', 'paused', 'downloading'].includes(status)) return null;
+    const verifyingBackground = status === 'verifying' && Boolean(state.backgroundState);
+    if (!engaged && !ready && !verifyingBackground && !['available', 'paused', 'downloading'].includes(status)) return null;
     if (offlineMode && !ready && !engaged && !state.backgroundState) return null;
   }
   const dismiss = () => {
@@ -73,7 +74,7 @@ function UpdateDialog({ updater }: { updater: MobileUpdaterController }) {
       // download finishes: the first tap only downloads.
       : hasBackgroundUpdateSupport() ? 'Скачать' : 'Скачать и установить';
   const busyLabel = status === 'verifying' ? 'Проверка APK…' : 'Открытие установщика…';
-  const percent = Math.round(Math.max(0, Math.min(1, state.progress)) * 100);
+  const percent = Math.floor(Math.max(0, Math.min(1, state.progress)) * 100);
   const primaryLabel = checking ? 'Проверка…' : busy ? busyLabel
     : permission ? 'Разрешить установку APK' : failed ? 'Повторить' : actionLabel;
   const runAction = () => {
@@ -123,12 +124,12 @@ function UpdateDialog({ updater }: { updater: MobileUpdaterController }) {
                 ))}
               </View>
             ) : null}
-            {state.status === 'downloading' || state.status === 'paused' ? (
+            {state.status === 'downloading' || state.status === 'paused' || state.status === 'verifying' ? (
               <View
                 style={styles.progress}
                 accessible
                 accessibilityRole="progressbar"
-                accessibilityLabel="Загрузка обновления"
+                accessibilityLabel={state.status === 'verifying' ? 'Проверка APK' : 'Загрузка обновления'}
                 accessibilityValue={{
                   min: 0,
                   max: 100,

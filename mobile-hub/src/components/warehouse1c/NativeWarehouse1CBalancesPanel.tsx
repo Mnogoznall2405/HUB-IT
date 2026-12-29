@@ -6,9 +6,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import type {
   Warehouse1CBalance,
@@ -89,7 +89,7 @@ export function NativeWarehouse1CBalancesPanel({
   onOpenMovements: (item: Warehouse1CBalance) => void;
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const listRef = useRef<FlatList<Warehouse1CBalance>>(null);
   const panelRef = useRef<View>(null);
   const scrollOffset = useRef(0);

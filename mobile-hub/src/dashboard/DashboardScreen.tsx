@@ -10,9 +10,9 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../components/layout/useWindowLayout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { resolveAvatarUrl } from '../account/accountFormat';
 import * as docflowApi from '../api/docflowApi';
@@ -23,6 +23,10 @@ import { formatApiError } from '../api/formatError';
 import { useAuth } from '../auth/AuthContext';
 import { formatNativeSnapshotSavedAt, readNativeSnapshot, writeNativeSnapshot } from '../cache/nativeSnapshotCache';
 import { NativeDocflowAbsencesSection } from '../components/docflow/NativeDocflowAbsencesSection';
+import { DepthPressable } from '../components/ui/DepthPressable';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { useDisclosureMotion } from '../components/ui/useDisclosureMotion';
+import { DashboardMotion, MetricBar, MetricValue, useDashboardMotion, useDashboardPulse } from './DashboardMetrics';
 import { Cover } from '../components/ui/WorkspaceVisuals';
 import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
 import { NATIVE_DATABASE_ENABLED } from '../database/nativeDatabaseFeature';
@@ -352,6 +356,7 @@ function DashboardContent() {
   ));
 
   return (
+    <DashboardMotion loading={loading}>
     <SafeAreaView style={[styles.safe, { backgroundColor: tokens.pageBg, paddingBottom: bottomInset }]} edges={['top', 'left', 'right']}>
       <ScrollView
         testID="native-dashboard-scroll"
@@ -485,6 +490,7 @@ function DashboardContent() {
         />
       ) : null}
     </SafeAreaView>
+    </DashboardMotion>
   );
 }
 
@@ -561,7 +567,7 @@ function TodayHeader({
   const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
   const name = getAccountDisplayName(user);
   const department = user?.department?.trim() || user?.job_title?.trim();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const stacked = width / fontScale < 355;
   return (
     <View testID="dashboard-today-header" style={{ gap: 6 }}>
@@ -640,7 +646,7 @@ function QuickActions({
   canScanQr?: boolean;
   onScanQr?: () => void;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const twoColumns = (width - 24) / fontScale < 320;
   const actions: Array<{
     key: string;
@@ -691,7 +697,7 @@ function QuickActions({
   return (
     <View style={styles.quickRow}>
       {actions.map((action) => (
-        <Pressable
+        <DepthPressable
           key={action.key}
           testID={action.main ? 'dashboard-primary-action' : undefined}
           accessibilityRole="button"
@@ -704,6 +710,7 @@ function QuickActions({
             { backgroundColor: action.key === 'mail' ? ink.mint : action.key === 'chat' ? ink.coral : action.key === 'scan' ? ink.iris : tokens.primary },
           ]}
           >
+            <View pointerEvents="none" style={styles.quickShine} />
             <MaterialCommunityIcons
               name={action.icon}
               size={24}
@@ -711,7 +718,7 @@ function QuickActions({
             />
           </View>
           <Text numberOfLines={1} style={[styles.quickLabel, { color: tokens.textPrimary }]}>{action.label}</Text>
-        </Pressable>
+        </DepthPressable>
       ))}
     </View>
   );
@@ -748,7 +755,7 @@ function CountChip({ tokens, value, tone = 'accent' }: { tokens: FluentTokens; v
   const [bg, fg] = colors[tone];
   return (
     <View style={[styles.countChip, { backgroundColor: bg }]}>
-      <Text style={[typeScale.caption, { color: fg, fontWeight: '600' }]}>{value}</Text>
+      <MetricValue style={[typeScale.caption, { color: fg, fontWeight: '600' }]} value={value} />
     </View>
   );
 }
@@ -757,14 +764,15 @@ function PendingActs({ acts, tokens }: {
   acts: ReturnType<typeof buildAttentionItems>;
   tokens: FluentTokens;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const active = useDashboardMotion();
+  const { expanded, toggle, arrow, visible, clipProps, bodyProps } = useDisclosureMotion(active);
   return (
     <View>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Акты перемещения, задач: ${acts.length}`}
         accessibilityState={{ expanded }}
-        onPress={() => setExpanded(value => !value)}
+        onPress={toggle}
         style={({ pressed }) => [styles.row, pressed && styles.pressed]}
       >
         <IconTile tokens={tokens} icon="file-sign" />
@@ -773,31 +781,39 @@ function PendingActs({ acts, tokens }: {
           <Text style={[typeScale.caption, { color: tokens.textSecondary }]}>Нужны подписанные акты</Text>
         </View>
         <CountChip tokens={tokens} value={acts.length} />
-        <MaterialCommunityIcons name={expanded ? 'chevron-up' : 'chevron-down'} size={22} color={tokens.iconMuted} />
+        <Animated.View pointerEvents="none" style={arrow}>
+          <MaterialCommunityIcons name="chevron-down" size={22} color={tokens.iconMuted} />
+        </Animated.View>
       </Pressable>
-      {expanded && acts.map(({ item, id }) => {
-        const task = item as HubDashboardTask;
-        const author = task.created_by_full_name?.trim() || task.created_by_username?.trim();
-        return (
-          <Pressable
-            key={id}
-            testID="dashboard-task-row"
-            accessibilityRole="button"
-            onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(id)}`)}
-            style={({ pressed }) => [styles.actRow, { borderTopColor: tokens.borderSoft }, pressed && styles.pressed]}
-          >
-            <View style={styles.rowText}>
-              <Text style={[typeScale.caption, { color: tokens.accentText }]}>
-                {[id.length > 12 ? `#${id.slice(0, 8)}` : `№ ${id}`, author].filter(Boolean).join(' · ')}
-              </Text>
-              <Text numberOfLines={2} style={[typeScale.caption, { color: tokens.textPrimary }]}>
-                {task.title || 'Загрузить подписанный акт'}
-              </Text>
-            </View>
-            <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.iconMuted} />
-          </Pressable>
-        );
-      })}
+      {visible && (
+        <Animated.View {...clipProps}>
+          <View testID="dashboard-acts-content" {...bodyProps}>
+            {acts.map(({ item, id }) => {
+              const task = item as HubDashboardTask;
+              const author = task.created_by_full_name?.trim() || task.created_by_username?.trim();
+              return (
+                <Pressable
+                  key={id}
+                  testID="dashboard-task-row"
+                  accessibilityRole="button"
+                  onPress={() => openPortalPath(`/tasks?task=${encodeURIComponent(id)}`)}
+                  style={({ pressed }) => [styles.actRow, { borderTopColor: tokens.borderSoft }, pressed && styles.pressed]}
+                >
+                  <View style={styles.rowText}>
+                    <Text style={[typeScale.caption, { color: tokens.accentText }]}>
+                      {[id.length > 12 ? `#${id.slice(0, 8)}` : `№ ${id}`, author].filter(Boolean).join(' · ')}
+                    </Text>
+                    <Text numberOfLines={2} style={[typeScale.caption, { color: tokens.textPrimary }]}>
+                      {task.title || 'Загрузить подписанный акт'}
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.iconMuted} />
+                </Pressable>
+              );
+            })}
+          </View>
+        </Animated.View>
+      )}
     </View>
   );
 }
@@ -1008,7 +1024,7 @@ function CommunicationSection({
   chatCount: number;
   notificationCount: number;
 }) {
-  const { fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowLayout();
   const rows = [
     canReadMail ? {
       key: 'mail',
@@ -1035,28 +1051,31 @@ function CommunicationSection({
     onPress: () => void;
   }>;
 
+  // Relative to the busiest visible channel, never a sum of overlapping sources.
+  const maximum = Math.max(0, ...rows.map(row => row.count));
   return (
     <SectionCard tokens={tokens} sectionKey="communication">
       <View style={styles.statsRow}>
         {rows.map((row) => {
           const hasUnread = row.count > 0;
+          const color = row.key === 'chat' ? (tokens.scheme === 'dark' ? '#58d8bf' : ink.mint)
+            : row.key === 'notifications' ? (tokens.scheme === 'dark' ? '#bcb1ff' : ink.iris) : tokens.accentText;
           return (
-            <Pressable
+            <DepthPressable
               key={row.key}
               accessibilityRole="button"
               accessibilityLabel={`${row.title}: ${hasUnread ? `${row.count} непрочитанных` : 'нет непрочитанных'}`}
               onPress={row.onPress}
               style={({ pressed }) => [
                 styles.statTile,
-                { backgroundColor: tokens.panelInset, minWidth: (row.key === 'notifications' ? 100 : 48) * fontScale + 20 },
+                { backgroundColor: tokens.panelInset, borderColor: tokens.borderSoft, minWidth: (row.key === 'notifications' ? 100 : 48) * fontScale + 20 },
                 pressed && styles.pressed,
               ]}
             >
-              <Text style={[typeScale.title, { color: hasUnread ? tokens.accentText : tokens.textSecondary, fontWeight: hasUnread ? '700' : '500' }]}>
-                {row.count}
-              </Text>
+              <MetricValue value={row.count} style={[typeScale.title, { color: hasUnread ? color : tokens.textSecondary, fontWeight: hasUnread ? '700' : '500' }]} />
               <Text style={[typeScale.caption, { color: tokens.textSecondary }]}>{row.title}</Text>
-            </Pressable>
+              <MetricBar count={row.count} maximum={maximum} color={color} track={tokens.border} />
+            </DepthPressable>
           );
         })}
       </View>
@@ -1149,7 +1168,9 @@ function EmptyState({ tokens, title, text }: { tokens: FluentTokens; title: stri
 }
 
 function SkeletonCard({ tokens, height }: { tokens: FluentTokens; height: number }) {
-  return <View style={[styles.skeleton, { height, backgroundColor: tokens.actionBg }]} />;
+  const pulse = useDashboardPulse();
+  const motion = useAnimatedStyle(() => ({ opacity: pulse?.value ?? 1 }));
+  return <Animated.View pointerEvents="none" style={[styles.skeleton, { height, backgroundColor: tokens.actionBg }, motion]} />;
 }
 
 function RoundButton({
@@ -1224,7 +1245,12 @@ const styles = StyleSheet.create({
   quickTile: { alignItems: 'center', gap: 3, minWidth: 0 },
   quickTileQuarter: { flexBasis: '23%', flexGrow: 1 },
   quickTileHalf: { flexBasis: '47%', flexGrow: 1 },
+  quickShine: { position: 'absolute', top: 1, left: 3, right: 3, height: 17, borderRadius: 13, backgroundColor: '#ffffff19' },
   quickIconBox: {
+    borderTopWidth: 1,
+    borderTopColor: '#ffffff55',
+    borderBottomWidth: 3,
+    borderBottomColor: '#06143442',
     width: 44,
     height: 44,
     borderRadius: 15,
@@ -1289,6 +1315,10 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   statTile: {
+    borderWidth: 1,
+    borderBottomWidth: 2,
+    elevation: 2,
+    shadowColor: '#081a30',
     flexBasis: 0,
     flexGrow: 1,
     maxWidth: '100%',

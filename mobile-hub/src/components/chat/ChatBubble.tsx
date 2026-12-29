@@ -1,9 +1,13 @@
 import React, { memo, useMemo, useRef } from 'react';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import type { ChatMenuAnchor } from '../../chat/chatMessageMenuLayout';
+import { readChatFrame, rememberPhotoOrigin } from '../../chat/chatPhotoOrigin';
+import { useChatAppearance } from '../../chat/chatAppearance';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { ChatAttachment, ChatMessage, ChatUserSummary } from '../../api/types';
 import { ChatDeliveryStatus } from './ChatDeliveryStatus';
-import { ChatReactionButton } from './ChatReactionButton';
+import { ChatReactionBurst, ChatReactionButton } from './ChatReactionButton';
 import { ChatBubblePhoto } from './ChatBubblePhoto';
 import { ChatAuthenticatedImage } from './ChatAuthenticatedImage';
 import {
@@ -39,7 +43,6 @@ import {
 import { useChatAttachmentTransfer } from '../../chat/nativeChatAttachmentTransfers';
 import {
   CHAT_BUBBLE_LONG_PRESS_MS,
-  DEFAULT_CHAT_QUICK_REACTION,
   isAudioChatAttachment,
   formatVoiceDuration,
   resolveChatBubbleTapAction,
@@ -105,9 +108,7 @@ export const ChatBubble = memo(function ChatBubble({
   selected = false,
   highlighted = false,
   onPress,
-  onLongPress,
   onActionsPress,
-  onActionsAnchor,
   onAttachmentPress,
   onAttachmentOpen,
   attachmentTransfer,
@@ -138,10 +139,8 @@ export const ChatBubble = memo(function ChatBubble({
   showSenderAvatars?: boolean;
   awaitingConnection?: boolean;
   offline?: boolean;
-  onPress?: () => void;
-  onLongPress?: () => void;
+  onPress?: (anchor?: ChatMenuAnchor, target?: ChatMessage) => void;
   onActionsPress?: () => void;
-  onActionsAnchor?: (anchor: { x: number; y: number; width: number; height: number }) => void;
   onSenderPress?: (sender: ChatUserSummary) => void;
   onAttachmentPress?: (attachment: ChatAttachment) => void;
   onAttachmentOpen?: (attachment: ChatAttachment) => void;
@@ -165,8 +164,9 @@ export const ChatBubble = memo(function ChatBubble({
   groupPosition?: ChatBubbleGroupPosition;
 }) {
   const chatTokens = useChatTokens();
+  const { fontSize, quickReaction } = useChatAppearance();
+  const bodySize = { fontSize, lineHeight: Math.round(fontSize * 1.375) };
   const styles = useMemo(() => createStyles(chatTokens), [chatTokens]);
-  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
   const reactions = message.reactions || [];
   const isDeleted = Boolean(message.is_deleted);
   const attachments = isDeleted ? [] : message.attachments || [];
@@ -207,6 +207,8 @@ export const ChatBubble = memo(function ChatBubble({
   const pollVotable = Boolean(onPollVote) && !pollClosed;
   const structuredCard = Boolean(locationPayload || contactPayload || pollPayload);
   const photoAttachments = attachments.filter((attachment) => isPhotoChatAttachment(attachment));
+  const needsMediaHeight = !album && (photoAttachments.length > 0 || attachments.some(isVideoChatAttachment));
+  const { width: windowWidth, height: windowHeight, fontScale } = useWindowLayout(needsMediaHeight);
   const hasDocumentAttachments = attachments.some((attachment) => (
     !isStickerChatAttachment(attachment)
     && !isAudioChatAttachment(attachment)
@@ -252,7 +254,7 @@ export const ChatBubble = memo(function ChatBubble({
   const photoWidth = Math.min(contentWidth, resolveChatPhotoWidth(windowWidth));
   // DEV-MEDIA-2: cap by screen height, not photoWidth/1.35 — portraits were
   // rendered ~114–150×184 dp, far smaller than Telegram's portrait frames.
-  const photoMaxHeight = resolveChatPhotoMaxHeight(windowHeight);
+  const photoMaxHeight = resolveChatPhotoMaxHeight(windowHeight ?? 0);
   // DEV-MEDIA-1: 2-column mosaic; square cover cells keep the grid uniform.
   const albumCellSize = Math.floor((photoWidth - 4) / 2);
   const documentWidth = Math.min(contentWidth, 280);
@@ -283,28 +285,49 @@ export const ChatBubble = memo(function ChatBubble({
   ) : null;
 
   const pressHandler = onPress || onActionsPress;
-  const interactive = Boolean(pressHandler || onLongPress || onQuickReaction);
-  const lastTapAtRef = useRef(0);
+  const interactive = Boolean(pressHandler || onQuickReaction);
+  const lastTap = useRef<{ id: string; at: number; x?: number; y?: number } | null>(null);
   const bubbleRef = useRef<View>(null);
 
-  const handlePress = () => {
+  const openActions = (event?: GestureResponderEvent, tappedAt?: number, target = message) => {
+    if (!onPress) return onActionsPress?.();
+    const node = bubbleRef.current;
+    const rect = readChatFrame(node);
+    const tap = event?.nativeEvent;
+    const pending = lastTap.current;
+    onPress({
+      ...(rect ?? { x: 0, y: 0, width: 0, height: 0 }),
+      tapX: tap?.pageX, tapY: tap?.pageY, tappedAt,
+      endTap: () => { if (lastTap.current === pending) lastTap.current = null; },
+      measure: () => bubbleRef.current === node ? readChatFrame(node) : null,
+    }, target);
+  };
+  const handleHold = (event: GestureResponderEvent, target = message) => {
+    lastTap.current = null;
+    openActions(event, undefined, target);
+  };
+  const handlePress = (event?: GestureResponderEvent) => {
     const now = Date.now();
+    const previous = lastTap.current;
+    const x = event?.nativeEvent?.pageX;
+    const y = event?.nativeEvent?.pageY;
+    const sameSpot = previous?.id === message.id && (
+      x == null || y == null || previous.x == null || previous.y == null
+      || Math.hypot(x - previous.x, y - previous.y) <= 24
+    );
     const action = resolveChatBubbleTapAction({
       selected,
       hasQuickReaction: Boolean(onQuickReaction),
-      previousTapAt: lastTapAtRef.current,
+      previousTapAt: sameSpot ? previous.at : 0,
       now,
     });
     if (action === 'quick-reaction') {
-      lastTapAtRef.current = 0;
-      onQuickReaction?.(DEFAULT_CHAT_QUICK_REACTION);
+      lastTap.current = null;
+      onQuickReaction?.(quickReaction);
       return;
     }
-    lastTapAtRef.current = now;
-    bubbleRef.current?.measureInWindow?.((x, y, width, height) => {
-      if (width > 8 && height > 8) onActionsAnchor?.({ x, y, width, height });
-    });
-    pressHandler?.();
+    lastTap.current = { id: message.id, at: now, x, y };
+    openActions(event, onQuickReaction ? now : undefined);
   };
 
   return (
@@ -352,10 +375,10 @@ export const ChatBubble = memo(function ChatBubble({
         <Pressable
           ref={bubbleRef}
           onPress={handlePress}
-          onLongPress={onLongPress}
+          onLongPress={pressHandler ? handleHold : undefined}
           delayLongPress={CHAT_BUBBLE_LONG_PRESS_MS}
           disabled={!interactive}
-          style={({ pressed }) => [
+          style={[
               styles.bubble,
               stickerOnly ? styles.bubbleSticker : isOwn ? styles.own : styles.other,
               bleedMedia && styles.bubbleBleed,
@@ -368,17 +391,16 @@ export const ChatBubble = memo(function ChatBubble({
               !isOwn && groupPosition === 'last' && styles.groupLastOther,
               selected && styles.bubbleSelected,
               highlighted && styles.bubbleHighlighted,
-              pressed && interactive ? styles.bubblePressed : null,
             ]}
           accessibilityRole={interactive ? 'button' : undefined}
           accessibilityState={selected ? { selected: true } : undefined}
           accessibilityLabel={highlighted ? `Результат поиска. ${accessibilityLabel}` : accessibilityLabel}
-          accessibilityHint={onLongPress && !selected
-            ? 'Удерживайте, чтобы выделить. Нажмите, чтобы открыть действия. Нажмите дважды для реакции'
+          accessibilityHint={onQuickReaction && !selected
+            ? 'Нажмите, чтобы открыть действия. Смахните влево для ответа. Нажмите дважды для реакции'
             : selected
               ? 'Нажмите, чтобы снять выделение'
             : pressHandler
-              ? 'Нажмите, чтобы открыть действия. Смахните вправо для ответа или влево для пересылки'
+              ? 'Нажмите, чтобы открыть действия. Смахните влево для ответа'
               : undefined}
         >
         {showSenderName ? (
@@ -579,9 +601,9 @@ export const ChatBubble = memo(function ChatBubble({
         ) : null}
         {!album && message.body_text && !stickerOnly && !structuredCard ? (
           markdownBody ? (
-            <ChatMarkdownBody value={message.body_text} isOwn={isOwn} deleted={isDeleted} />
+            <ChatMarkdownBody fontSize={fontSize} value={message.body_text} isOwn={isOwn} deleted={isDeleted} />
           ) : (
-            <Text style={[styles.text, isOwn ? styles.textOwn : styles.textOther, isDeleted && styles.deletedText]}>
+            <Text style={[styles.text, bodySize, isOwn ? styles.textOwn : styles.textOther, isDeleted && styles.deletedText]}>
               {message.body_text}
               {metaMode === 'inline' ? (
                 <View style={[styles.metaSpacer, { width: estimateChatMetaWidth(metaPlainText, fontScale) }]} />
@@ -605,8 +627,10 @@ export const ChatBubble = memo(function ChatBubble({
                     key={`${entry.message.id}:${entry.attachment.id || entryIndex}`}
                     onPress={(event) => {
                       event.stopPropagation();
+                      if (!albumVideo) rememberPhotoOrigin(entry.attachment, event.currentTarget);
                       onAlbumAttachmentPress?.(entry);
                     }}
+                    onLongPress={pressHandler ? (event) => handleHold(event, entry.message) : undefined}
                     disabled={!onAlbumAttachmentPress || Boolean(entry.message.local_status)}
                     accessibilityRole={onAlbumAttachmentPress ? 'button' : undefined}
                     accessibilityLabel={(albumVideo
@@ -639,9 +663,9 @@ export const ChatBubble = memo(function ChatBubble({
             </View>
             {album.caption ? (
               markdownBody ? (
-                <ChatMarkdownBody value={album.caption} isOwn={isOwn} deleted={isDeleted} />
+                <ChatMarkdownBody fontSize={fontSize} value={album.caption} isOwn={isOwn} deleted={isDeleted} />
               ) : (
-                <Text style={[styles.text, isOwn ? styles.textOwn : styles.textOther]}>{album.caption}</Text>
+                <Text style={[styles.text, bodySize, isOwn ? styles.textOwn : styles.textOther]}>{album.caption}</Text>
               )
             ) : null}
             {!isDeleted && album.caption ? <ChatLinkPreviewCard text={album.caption} isOwn={isOwn} /> : null}
@@ -692,6 +716,7 @@ export const ChatBubble = memo(function ChatBubble({
                 key={attachmentIndex}
                 testID="chat-video-preview"
                 onPress={(event) => { event.stopPropagation(); onAttachmentPress?.(attachment); }}
+                onLongPress={pressHandler ? handleHold : undefined}
                 disabled={!onAttachmentPress || Boolean(message.local_status)}
                 accessibilityRole="button"
                 accessibilityLabel={`Воспроизвести видео ${attachment.file_name || ''}`.trim()}
@@ -738,8 +763,10 @@ export const ChatBubble = memo(function ChatBubble({
               key={attachmentIndex}
               onPress={(event) => {
                 event.stopPropagation();
+                rememberPhotoOrigin(attachment, event.currentTarget);
                 onAttachmentPress?.(attachment);
               }}
+              onLongPress={pressHandler ? handleHold : undefined}
               disabled={!onAttachmentPress || Boolean(message.local_status)}
               accessibilityRole={onAttachmentPress ? 'button' : undefined}
               accessibilityLabel={`Открыть фото ${attachment.file_name || ''}`.trim()}
@@ -858,6 +885,7 @@ export const ChatBubble = memo(function ChatBubble({
           ))}
         </View>
       ) : null}
+      {!isDeleted ? <ChatReactionBurst id={message.id} reactions={message.reactions} own={isOwn} /> : null}
     </View>
   );
 });
@@ -990,7 +1018,6 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   },
   bubbleBleed: { paddingHorizontal: 0, paddingVertical: 0 },
   bubbleSticker: { backgroundColor: 'transparent', paddingHorizontal: 0, paddingVertical: 0 },
-  bubblePressed: { opacity: 0.88 },
   bubbleSelected: { backgroundColor: chatTokens.sidebarRowSoftActive },
   bubbleHighlighted: {
     borderColor: chatTokens.composerActionBg,

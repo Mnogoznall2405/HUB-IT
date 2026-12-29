@@ -13,6 +13,8 @@ import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnap
 import * as mailConfigApi from '../../api/mailConfigApi';
 import * as mailboxApi from '../../api/mailMailboxesApi';
 import { pickMailAttachments } from '../../mail/nativeMailFiles';
+import * as mailModel from '../../mail/nativeMailModel';
+import * as mailFolders from '../../mail/nativeMailFolders';
 import { clearNativeMailSearchHistory, pushNativeMailSearchQuery, readNativeMailSearchHistory } from '../../mail/nativeMailSearchHistory';
 import { readNativeMailSwipeSettings, writeNativeMailSwipeSettings } from '../../mail/nativeMailSwipeSettings';
 import { publishNativeMailUnreadDelta } from '../../mail/nativeMailUnreadEvents';
@@ -28,10 +30,12 @@ import { MailReadingOrderContext } from '../../mail/mailReadingOrder';
 import { NativeMailMessageScreen } from './NativeMailMessageScreen';
 
 const mockRichInject = jest.fn();
+const mockHtmlRender = jest.fn();
 jest.mock('react-native-webview', () => {
   const React = require('react');
   const { View } = require('react-native');
   return { WebView: React.forwardRef((props: object, ref: unknown) => {
+    if ('testID' in props && props.testID === 'native-mail-html-body') mockHtmlRender();
     React.useImperativeHandle(ref, () => ({ injectJavaScript: (code: string) => mockRichInject(code) }));
     return React.createElement(View, props);
   }) };
@@ -40,6 +44,7 @@ jest.mock('react-native-webview', () => {
 let mockPermissions = ['mail.access'];
 jest.mock('../../cache/nativeAddressBookSnapshot', () => ({ readNativeAddressBookSnapshot: jest.fn() }));
 let mockOfflineMode = false;
+let mockThemeMode = 'system';
 let mockUserId = 1;
 
 jest.mock('../../auth/AuthContext', () => ({
@@ -51,7 +56,7 @@ jest.mock('../../auth/AuthContext', () => ({
 }));
 
 jest.mock('../../preferences/PreferencesContext', () => ({
-  usePreferences: () => ({ preferences: { theme_mode: 'system' } }),
+  usePreferences: () => ({ preferences: { theme_mode: mockThemeMode } }),
 }));
 
 
@@ -413,6 +418,7 @@ it('saves a new offline letter for a known mailbox even when no local draft exis
 });
 
 beforeEach(async () => {
+  mockThemeMode = 'system';
   await clearMailQuickReplyDrafts();
   jest.clearAllMocks();
   [
@@ -649,6 +655,7 @@ it('keeps undo available after a definitive rejected restoration', async () => {
   await waitFor(() => expect(view.getByTestId('native-mail-message-message-1')).toBeTruthy());
   await fireEvent(view.getByTestId('native-mail-message-message-1'), 'accessibilityAction', { nativeEvent: { actionName: 'delete' } });
   await waitFor(() => expect(view.getByTestId('native-mail-undo')).toBeTruthy());
+  expect(view.queryByTestId('native-mail-compose-fab')).toBeNull();
   await fireEvent.press(view.getByTestId('native-mail-undo'));
   await waitFor(() => expect(view.getByText('Операция отклонена')).toBeTruthy());
   await fireEvent.press(view.getByTestId('native-mail-undo'));
@@ -868,6 +875,43 @@ it('keeps mail settings native and omits the web fallback', async () => {
   expect(view.queryByTestId('native-mail-open-web')).toBeNull();
 });
 
+it.each(['folders', 'bulk', 'reader'])('opens %s without mounting all 150 custom mail folders', async (picker) => {
+  const items = Array.from({ length: 150 }, (_, index) => ({
+    id: `project-${index}`, label: `Проект ${String(index).padStart(3, '0')}`,
+  }));
+  (mailApi.getMailFolderTree as jest.Mock).mockResolvedValue({ items });
+  mockedParams.mockReturnValue({ mailboxId: 'box-1', messageId: message.id });
+  const buildFolders = jest.spyOn(mailFolders, 'buildNativeMailFolderOptions');
+  const view = await render(picker === 'reader' ? <NativeMailMessageScreen /> : <NativeMailInboxScreen />);
+  try {
+    if (picker === 'reader') {
+      const actions = await view.findByTestId('native-mail-message-file-actions');
+      expect(buildFolders.mock.calls.length).toBe(0);
+      await fireEvent.press(actions);
+      await fireEvent.press(await view.findByLabelText('Переместить в другую папку'));
+    } else if (picker === 'bulk') {
+      await fireEvent(await view.findByTestId('native-mail-message-message-1'), 'onLongPress');
+      await fireEvent.press(await view.findByLabelText('Переместить'));
+    } else {
+      await fireEvent.press(await view.findByTestId('native-mail-folder-menu'));
+    }
+    const prefix = picker === 'folders' ? 'folder' : picker === 'bulk' ? 'bulk-move-target' : 'move-target';
+    await view.findByTestId(`native-mail-${prefix}-project-0`);
+    const mounted = view.getAllByTestId(new RegExp(`^native-mail-${prefix}-project-`)).length;
+    expect(mounted).toBeLessThanOrEqual(16);
+    if (picker === 'folders') {
+      const filter = view.getByLabelText('Поиск папок');
+      await fireEvent.changeText(filter, 'не существует');
+      expect(view.getByText('Папки не найдены')).toBeTruthy();
+      await fireEvent.changeText(filter, 'Проект 149');
+      await fireEvent.press(view.getByTestId('native-mail-folder-project-149'));
+      await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ folder: 'project-149' })));
+    } else {
+      expect(view.queryByTestId(`native-mail-${prefix}-inbox`)).toBeNull();
+    }
+  } finally { buildFolders.mockRestore(); await view.unmount(); }
+});
+
 it('loads the server folder tree and opens a custom folder natively', async () => {
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const view = await render(<NativeMailInboxScreen />);
@@ -914,7 +958,9 @@ it('switches delegated mailboxes through the avatar account sheet', async () => 
     { id: 'box-1', label: 'Основной ящик', mailbox_email: 'me@example.com', is_primary: true, is_active: true, unread_count: 3 },
     { id: 'box-2', label: 'Длинное имя делегированного почтового ящика', mailbox_email: 'delegate@example.com', is_active: true, unread_count: 12 },
   ]);
-  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  await pushNativeMailSearchQuery(1, 'box-1', 'личное');
+  await pushNativeMailSearchQuery(1, 'box-2', 'делегированное');
+  mockedParams.mockReturnValue({ mailboxId: 'box-1', folder: 'sent', folderScope: 'all', q: 'личное' });
   const view = await render(<NativeMailInboxScreen />);
   await waitFor(() => expect(view.getByTestId('native-mail-account-menu')).toBeTruthy());
 
@@ -926,7 +972,15 @@ it('switches delegated mailboxes through the avatar account sheet', async () => 
   await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({
     mailboxId: 'box-2',
     folder: 'inbox',
+    folderScope: 'all',
+    q: '',
   })));
+  await view.findByTestId('native-mail-message-message-1');
+  expect(view.getByText('Все папки')).toBeTruthy();
+  expect(StyleSheet.flatten(view.getByTestId('native-mail-folder-content').props.style).transform).toEqual([{ translateX: '0%' }]);
+  await fireEvent.press(view.getByTestId('native-mail-history-toggle'));
+  await view.findByTestId('native-mail-search-history-делегированное');
+  expect(view.queryByTestId('native-mail-search-history-личное')).toBeNull();
 });
 
 it('keeps a long sender and the subject to one line and exposes unread state', async () => {
@@ -984,7 +1038,9 @@ it('shows a recoverable initial error state', async () => {
   (mailApi.getMailMessages as jest.Mock).mockResolvedValue({ items: [message], folder: 'inbox', limit: 50, offset: 0, total: 1, has_more: false });
   await act(async () => { fireEvent.press(errorView.getByTestId('native-mail-retry')); });
   await waitFor(() => expect(errorView.getByTestId('native-mail-message-message-1')).toBeTruthy());
-  expect(errorView.getByTestId('native-mail-compose-fab')).toBeTruthy();
+  const compose = errorView.getByTestId('native-mail-compose-fab');
+  expect(StyleSheet.flatten(compose.props.style)).toMatchObject({ position: 'absolute', right: 16 });
+  expect(StyleSheet.flatten(compose.props.style).bottom).toBeGreaterThan(0);
 });
 
 it('shows a footer while the next real page is loading', async () => {
@@ -1553,6 +1609,40 @@ it('marks an opened native message read even when the web reading-pane preferenc
   expect(view.queryByTestId('native-mail-message-open-web')).toBeNull();
 
   await waitFor(() => expect(mailApi.markMailMessageRead).toHaveBeenCalledWith('message-1', 'box-1'));
+});
+
+it.each(['message', 'conversation'])('keeps the HTML reader and %s rows stable during quick reply input', async (kind) => {
+  const items = Array.from({ length: 8 }, (_, index) => ({
+    ...message, id: `reply-${index}`, is_read: true, body_html: `<p>Body ${index}</p>`,
+  }));
+  (mailApi.getMailConversation as jest.Mock).mockResolvedValue({
+    conversation_id: 'reply-thread', items, messages_count: items.length, unread_count: 0,
+  });
+  (mailApi.getMailMessage as jest.Mock).mockResolvedValue(items[7]);
+  const thread = kind === 'conversation';
+  mockedParams.mockReturnValue(thread
+    ? { conversationId: 'reply-thread', mailboxId: 'box-1' }
+    : { messageId: items[7].id, mailboxId: 'box-1' });
+  const sender = jest.spyOn(mailModel, 'mailPreviewSender');
+  const view = await render(thread ? <NativeMailConversationScreen /> : <NativeMailMessageScreen />);
+  try {
+    await view.findByTestId('native-mail-html-body');
+    if (!thread) await fireEvent.press(await view.findByTestId('native-mail-reply'));
+    const field = await view.findByTestId(thread ? 'native-mail-quick-reply' : 'native-mail-message-quick-reply');
+    await waitFor(() => expect(field.props.editable).not.toBe(false));
+    expect(mockHtmlRender).toHaveBeenCalled();
+    sender.mockClear();
+    mockHtmlRender.mockClear();
+
+    for (const text of ['П', 'Пл', 'Пла', 'План']) await fireEvent.changeText(field, text);
+    expect(field.props.value).toBe('План');
+    expect(mockHtmlRender).not.toHaveBeenCalled();
+    if (thread) {
+      expect(sender).not.toHaveBeenCalled();
+      await fireEvent.press(view.getByTestId('native-mail-expand-reply-3'));
+      expect(view.getByTestId('native-mail-html-body').props.source.html).toContain('Body 3');
+    }
+  } finally { sender.mockRestore(); await view.unmount(); }
 });
 
 it('mounts one rich body for 100 messages and replies to the explicitly expanded message', async () => {
@@ -2343,7 +2433,8 @@ it('warns before sending when the text mentions a missing attachment', async () 
   alert.mockRestore();
 });
 
-it('opens a formatted draft in the isolated native rich editor', async () => {
+it.each(['light', 'dark'] as const)('opens a formatted draft in the isolated native rich editor in %s mode', async scheme => {
+  mockThemeMode = scheme;
   (mailApi.getMailMessage as jest.Mock).mockResolvedValue({
     ...message,
     id: 'draft-rich',
@@ -2356,6 +2447,8 @@ it('opens a formatted draft in the isolated native rich editor', async () => {
   const view = await render(<NativeMailComposeScreen />);
 
   await waitFor(() => expect(view.getByTestId('native-mail-rich-editor')).toBeTruthy());
+  expect(view.getByTestId('native-mail-rich-editor').props.source.html)
+    .toContain('background:' + workspaceTokens(scheme).panelSolid);
   expect(view.queryByTestId('native-mail-body')).toBeNull();
   expect(mailApi.saveMailDraft).not.toHaveBeenCalled();
   expect(view.queryByTestId('native-mail-rich-draft-open-web')).toBeNull();
@@ -3143,15 +3236,52 @@ it('applies stored swipe settings when the inbox opens', async () => {
   expect(view.getByTestId('native-mail-swipe-right-toggle-read').props.accessibilityState.selected).toBe(false);
 });
 
-it('replays a recent search query from local history on focus', async () => {
+it('searches on pause but remembers only the submitted query or an opened result', async () => {
+  await clearNativeMailSearchHistory(1, 'box-1');
+  mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+  const view = await render(<NativeMailInboxScreen />);
+  const input = await view.findByTestId('native-mail-search');
+  await fireEvent.changeText(input, 'Зу');
+  await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Зу' })));
+  await expect(readNativeMailSearchHistory(1, 'box-1')).resolves.toEqual([]);
+  await fireEvent.changeText(input, 'Зубков');
+  await fireEvent(input, 'submitEditing');
+  expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Зубков' }));
+  await expect(readNativeMailSearchHistory(1, 'box-1')).resolves.toEqual(['Зубков']);
+  await fireEvent.changeText(input, 'Отчёт');
+  await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'Отчёт' })));
+  await fireEvent.press(await view.findByTestId('native-mail-message-message-1'));
+  await expect(readNativeMailSearchHistory(1, 'box-1')).resolves.toEqual(['Отчёт', 'Зубков']);
+});
+
+it('offers a retry for an incomplete search instead of claiming there are no matches', async () => {
+  mockedParams.mockReturnValue({ mailboxId: 'box-1', q: 'Зубков' });
+  (mailApi.getMailMessages as jest.Mock).mockResolvedValue({ items: [], total: 0, has_more: false, search_limited: true });
+  const view = await render(<NativeMailInboxScreen />);
+  await view.findByTestId('native-mail-partial-search');
+  expect(view.queryByTestId('native-mail-error-state')).toBeNull();
+  expect(view.queryByTestId('native-mail-search-empty')).toBeNull();
+  (mailApi.getMailMessages as jest.Mock).mockResolvedValue({ items: [message], total: 1, has_more: false, skipped_folders: 2 });
+  await fireEvent.press(view.getByTestId('native-mail-retry'));
+  await view.findByTestId('native-mail-message-message-1');
+  expect(view.getByTestId('native-mail-notice').props.accessibilityRole).not.toBe('alert');
+  expect(view.getByText(/Часть папок недоступна/)).toBeTruthy();
+});
+
+it('replays a recent search only when explicitly requested and hides stale prefixes', async () => {
+  await pushNativeMailSearchQuery(1, 'box-1', 'кварт');
   await pushNativeMailSearchQuery(1, 'box-1', 'квартальный отчёт');
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const view = await render(<NativeMailInboxScreen />);
   const input = await view.findByTestId('native-mail-search');
-  fireEvent(input, 'onFocus');
+  await fireEvent(input, 'onFocus');
+  expect(view.queryByTestId('native-mail-search-history')).toBeNull();
+  await fireEvent.press(view.getByTestId('native-mail-history-toggle'));
 
   const chip = await view.findByTestId('native-mail-search-history-квартальный отчёт');
-  fireEvent.press(chip);
+  expect(view.queryByTestId('native-mail-search-history-кварт')).toBeNull();
+  await fireEvent.press(chip);
+  expect(view.queryByTestId('native-mail-search-history')).toBeNull();
 
   await waitFor(() => expect(view.getByTestId('native-mail-search').props.value).toBe('квартальный отчёт'));
   await waitFor(() => expect(mailApi.getMailMessages).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -3160,14 +3290,13 @@ it('replays a recent search query from local history on focus', async () => {
   })), { timeout: 3_000 });
 });
 
-it('clears only the current mailbox history from the history row', async () => {
+it('clears only the current mailbox history from the history sheet', async () => {
   await pushNativeMailSearchQuery(1, 'box-1', 'история ящика');
   await pushNativeMailSearchQuery(1, 'box-2', 'история второго');
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const view = await render(<NativeMailInboxScreen />);
-  fireEvent(await view.findByTestId('native-mail-search'), 'onFocus');
-
-  fireEvent.press(await view.findByTestId('native-mail-search-history-clear'));
+  await fireEvent.press(await view.findByTestId('native-mail-history-toggle'));
+  await fireEvent.press(await view.findByTestId('native-mail-search-history-clear'));
 
   await waitFor(() => expect(view.queryByTestId('native-mail-search-history-история ящика')).toBeNull());
   await expect(readNativeMailSearchHistory(1, 'box-1')).resolves.toEqual([]);

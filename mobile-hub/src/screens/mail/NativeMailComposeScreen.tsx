@@ -20,9 +20,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import {
   deleteMailDraft,
   getMailMessage,
@@ -141,7 +141,7 @@ function MailEditor() {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const allowed = hasPermission('mail.access');
   const currentAccessRef = useRef({ userId: user?.id, allowed, offlineMode });
   currentAccessRef.current = { userId: user?.id, allowed, offlineMode };

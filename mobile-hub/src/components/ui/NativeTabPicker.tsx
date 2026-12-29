@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useContext, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-area-context';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { NativeModal } from './NativeModal';
@@ -85,7 +85,7 @@ export function NativeTabPicker<T extends string>({
           >
             <NativeSheetHeader title={title} tokens={tokens} onClose={() => setOpen(false)} />
             <ScrollView contentContainerStyle={styles.menuBody} keyboardShouldPersistTaps="handled">
-              {options.map((option) => {
+              {(open || Platform.OS !== 'android') && options.map((option) => {
                 const active = option.value === selected;
                 return (
                   <Pressable

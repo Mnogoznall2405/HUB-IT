@@ -3,9 +3,12 @@ import type { ChatMessage } from '../api/types';
 import type { NativePickedFile } from '../files/nativeFilePicker';
 import { persistNativeChatDraftFiles, clearNativeChatDraftFiles, deleteUnreferencedChatFiles, pinNativeChatDraftFiles } from './nativeChatDraftFiles';
 
+export type UnconfirmedDelivery = { kind: 'schedule'; at: number; id?: string } | { kind: 'quiet'; id: string };
 export type NativeChatDraftContext = {
+  unconfirmed?: UnconfirmedDelivery;
   mode?: { type: 'reply' | 'edit'; message: ChatMessage };
   beforeEditText?: string;
+  beforeEditReply?: ChatMessage;
   files?: NativePickedFile[];
 };
 
@@ -50,11 +53,21 @@ function validateContext(value: unknown, conversationId: string): void {
   if (value === undefined) return;
   const invalid = () => { throw new Error('Не удалось прочитать черновики: повреждён контекст сообщения.'); };
   if (!isRecord(value)) return invalid();
+  if (value.unconfirmed !== undefined) {
+    const pending = value.unconfirmed;
+    if (!isRecord(pending)) return invalid();
+    if (pending.kind === 'schedule') {
+      if (typeof pending.at !== 'number' || !Number.isFinite(new Date(pending.at).getTime())) return invalid();
+      if (pending.id !== undefined && (typeof pending.id !== 'string' || !/^mobile-[a-zA-Z0-9._:-]{1,121}$/.test(pending.id))) return invalid();
+    } else if (pending.kind !== 'quiet' || typeof pending.id !== 'string' || !pending.id || pending.id.length > 128) return invalid();
+  }
   if (value.beforeEditText !== undefined && typeof value.beforeEditText !== 'string') return invalid();
-  if (value.mode !== undefined) {
-    const mode = value.mode;
-    if (!isRecord(mode) || !['reply', 'edit'].includes(String(mode.type)) || !isRecord(mode.message)) return invalid();
-    const message = mode.message;
+  const mode = value.mode;
+  if (mode !== undefined && (!isRecord(mode) || !['reply', 'edit'].includes(String(mode.type)) || !isRecord(mode.message))) return invalid();
+  if (value.beforeEditReply !== undefined && (!isRecord(mode) || mode.type !== 'edit')) return invalid();
+  for (const message of [isRecord(mode) ? mode.message : undefined, value.beforeEditReply]) {
+    if (message === undefined) continue;
+    if (!isRecord(message)) return invalid();
     if (typeof message.id !== 'string' || !message.id.trim()
       || (message.conversation_id !== undefined && message.conversation_id !== conversationId)
       || (message.body_text !== undefined && message.body_text !== null && typeof message.body_text !== 'string')) return invalid();
@@ -211,7 +224,12 @@ export async function setNativeChatDraft(
       const removed = candidates.filter((uri) => !retained.has(uri));
       await deleteUnreferencedChatFiles(removed).catch(() => undefined);
       return true;
-    }, { lane: 'draft', coalesceKey: draftKey });
+    // A delivery request must wait for its own durable write. A subsequent
+    // typing autosave can otherwise resolve a queued write without running it.
+    }, { lane: 'draft', coalesceKey: context?.unconfirmed ? undefined : draftKey });
+    if (context?.unconfirmed && (committed !== true || saveGeneration !== generation)) {
+      throw new Error('Сеанс сохранения черновика завершён');
+    }
     if (committed !== true && storedFiles?.length) {
       // The commit was coalesced by a newer queued draft before it ran — the
       // copies it just made are unreferenced; reclaim them now, not at logout.

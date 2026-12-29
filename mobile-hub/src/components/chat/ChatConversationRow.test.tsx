@@ -1,6 +1,32 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import { Dimensions } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
 import { ChatConversationRow } from './ChatConversationRow';
+
+it('skips rebuilding visible conversations during keyboard resize and reflows on a narrow window', async () => {
+  const original = Dimensions.get('window');
+  const normal = { ...original, width: 400, height: 800, fontScale: 1 };
+  Dimensions.set({ window: normal });
+  let reads = 0;
+  try {
+    const view = await render(<>{Array.from({ length: 12 }, (_, i) =>
+      <ChatConversationRow key={i} item={{
+        id: String(i), kind: 'direct', get title() { reads++; return `Диалог ${i}`; },
+      }} onPress={jest.fn()} />)}</>);
+    expect(view.getByText('Диалог 0').props.numberOfLines).toBe(1);
+    reads = 0;
+    for (const height of [720, 600, 480, 600, 720, 800]) {
+      await act(async () => { Dimensions.set({ window: { ...normal, height } }); });
+    }
+    const keyboardReads = reads;
+    await act(async () => { Dimensions.set({ window: { ...normal, width: 280 } }); });
+    expect(view.getByText('Диалог 0').props.numberOfLines).toBe(2);
+    expect(keyboardReads).toBe(0);
+    await view.unmount();
+  } finally {
+    await act(async () => { Dimensions.set({ window: original }); });
+  }
+});
 
 it('opens conversation actions from long press after removing the visible menu button', async () => {
   const onPress = jest.fn();

@@ -33,7 +33,7 @@ export function useThreadSheets({
   user,
   offlineMode,
   mountedRef,
-  loadGenerationRef,
+  refreshConversation,
   isCurrentSendScope,
   conversation,
   mentionQuery,
@@ -49,7 +49,7 @@ export function useThreadSheets({
   user?: HubUser | null;
   offlineMode: boolean;
   mountedRef: MutableRefObject<boolean>;
-  loadGenerationRef: MutableRefObject<number>;
+  refreshConversation: () => void;
   isCurrentSendScope: () => boolean;
   conversation: ChatConversationSummary | null;
   mentionQuery: string | null;
@@ -92,14 +92,8 @@ export function useThreadSheets({
 
   const openConversationInfo = useCallback(() => {
     setInfoVisible(true);
-    if (offlineMode) return;
-    const generation = loadGenerationRef.current;
-    void chatApi.getConversation(conversationId).then((details) => {
-      if (!mountedRef.current || loadGenerationRef.current !== generation) return;
-      setConversation(details);
-      setTitle(details.title || 'Chat');
-    }).catch(() => undefined);
-  }, [conversationId, mountedRef, offlineMode, setConversation, setTitle]);
+    if (!offlineMode) refreshConversation();
+  }, [offlineMode, refreshConversation]);
 
   const updateConversationSetting = useCallback(async (
     key: 'is_muted' | 'is_pinned' | 'is_archived',

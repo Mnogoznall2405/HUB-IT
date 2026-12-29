@@ -7,7 +7,7 @@ import React, {
   useState,
   useRef,
 } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as settingsApi from '../api/settingsApi';
 import { useAuth } from '../auth/AuthContext';
 import { cachePreferences, readCachedPreferences, readPendingPreferences, writePendingPreferences } from './preferenceCache';
@@ -31,12 +31,17 @@ type PreferencesContextValue = {
 const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 
 export function PreferencesProvider({ children }: { children: React.ReactNode }) {
-  const { user, offlineMode } = useAuth();
+  const { user, offlineMode, loading: restoringSession } = useAuth();
   const userId = Number(user?.id || 0);
   const [owner, setOwner] = useState(userId);
   const homePins = useHomePins(userId);
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [loading, setLoading] = useState(true);
+  // Only a display hint: never save the splash colour as the user's preference.
+  // Keep the pre-auth theme during 0 -> user, then rely on the scoped cache.
+  const [startupTheme, setStartupTheme] = useState<UserPreferences['theme_mode'] | null>(
+    Platform.OS === 'android' ? 'dark' : null,
+  );
   const preferencesRef = useRef(preferences);
   const epoch = useRef(0);
   const revision = useRef(0);
@@ -99,9 +104,16 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
       const cached = await readCachedPreferences(userId || undefined);
       const pending = userId ? await readPendingPreferences(userId) : {};
       if (generation !== epoch.current || version !== revision.current) return;
-      apply(normalizePreferencePayload({ ...cached, ...pending }));
+      const local = normalizePreferencePayload({ ...cached, ...pending });
+      apply(local);
+      if (userId) setStartupTheme(null);
       setLoading(false);
-    }).catch(() => { if (generation === epoch.current) setLoading(false); });
+    }).catch(() => {
+      if (generation === epoch.current) {
+        if (userId) setStartupTheme(null);
+        setLoading(false);
+      }
+    });
     return () => { epoch.current += 1; };
   }, [apply, enqueue, refreshPreferences, userId]);
 
@@ -124,6 +136,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
       ...(patch.mobile_bottom_nav_items !== undefined
         ? { mobile_bottom_nav_items: normalizeMobileBottomNavItems(patch.mobile_bottom_nav_items) } : {}),
     });
+    setStartupTheme(null);
     apply(optimistic);
     try {
       await enqueue(async () => {
@@ -143,15 +156,25 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     return optimistic;
   }, [apply, enqueue, refreshPreferences, userId]);
 
+  // A pre-auth cache can be empty or stale. Use it only if restoration
+  // actually ends on the signed-out screen, never between two launch frames.
+  useEffect(() => {
+    if (Platform.OS === 'android' && !userId && !owner && !restoringSession && !loading) {
+      setStartupTheme(preferences.theme_mode);
+    }
+  }, [loading, owner, preferences.theme_mode, restoringSession, userId]);
+
   const value = useMemo(
     () => ({
-      preferences: owner === userId ? preferences : DEFAULT_PREFERENCES,
+      preferences: startupTheme && (owner !== userId || loading || (!userId && restoringSession))
+        ? { ...DEFAULT_PREFERENCES, theme_mode: startupTheme }
+        : owner === userId ? preferences : DEFAULT_PREFERENCES,
       homePins,
       loading: owner !== userId || loading,
       refreshPreferences,
       savePreferences,
     }),
-    [homePins, loading, owner, preferences, refreshPreferences, savePreferences, userId],
+    [homePins, loading, owner, preferences, refreshPreferences, restoringSession, savePreferences, startupTheme, userId],
   );
 
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;

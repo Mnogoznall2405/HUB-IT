@@ -6,9 +6,9 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
 const SHUTTER_GREEN = '#2e7d32';
@@ -98,7 +98,7 @@ export const NativeScanPhotoPanel = memo(function NativeScanPhotoPanel({
   onSendDiagnostics?: () => void;
   onBatterySettings?: () => void;
 }) {
-  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowLayout();
   const narrow = windowWidth / (fontScale || 1) < 340;
   const hasTarget = Boolean(invNo);
   const [settingsOpen, setSettingsOpen] = useState(false);

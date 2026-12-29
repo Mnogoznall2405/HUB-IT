@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo, useRef } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import type { MailConversationPreview, MailMessagePreview } from '../../api/mailApi';
 import { mailCorrespondent, mailDateLabel, mailPersonDisplay, mailSubject, type NativeMailSwipeAction, type NativeMailSwipeSetting } from '../../mail/nativeMailModel';
 import { identityColor as senderColor, type FluentTokens } from '../../theme/workspaceTokens';
@@ -24,7 +25,7 @@ type MessageRowProps = {
   isSearch?: boolean;
   mailboxEmails?: string[];
   busy?: boolean;
-  onOpen: (item: MailMessagePreview) => void;
+  onOpen: (item: MailMessagePreview, pageY?: number) => void;
   onToggleSelected: (messageId: string) => void;
   onAction: (item: MailMessagePreview, action: Exclude<NativeMailSwipeAction, null>) => void | Promise<void>;
 };
@@ -43,7 +44,7 @@ function MailRowHeading({
   tokens: FluentTokens;
   count?: number;
 }) {
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const stacked = width / fontScale < 340 || (date.length > 10 && width / fontScale < 420);
   const countBadge = count && count > 1 ? (
     <View style={[styles.countBadge, { backgroundColor: unread ? tokens.accentSoft : tokens.panelInset }]}>
@@ -136,10 +137,10 @@ export const NativeMailInboxMessageRow = memo(function NativeMailInboxMessageRow
   const date = mailDateLabel(item.received_at);
   const blockPressUntil = useRef(0);
   const allowTap = () => Date.now() >= blockPressUntil.current;
-  const activate = () => {
+  const activate = (event: GestureResponderEvent) => {
     if (!allowTap()) return;
     if (selectionMode) onToggleSelected(item.id);
-    else onOpen(item);
+    else onOpen(item, event?.nativeEvent?.pageY);
   };
   const actionsUnavailable = busy || selectionMode || actionsDisabled;
   const starDisabled = Boolean(actionsDisabled || selectionMode || busy);
@@ -249,7 +250,7 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
   showPreview: boolean;
   compact: boolean;
   selected?: boolean; selectionMode?: boolean; onToggleSelected?: (id: string) => void;
-  onOpen: (item: MailConversationPreview) => void;
+  onOpen: (item: MailConversationPreview, pageY?: number) => void;
   onFlag?: (item: MailConversationPreview) => void;
   flagDisabled?: boolean;
 }) {
@@ -286,7 +287,7 @@ export const NativeMailInboxConversationRow = memo(function NativeMailInboxConve
       )}
       <Pressable
         testID={`native-mail-conversation-${item.conversation_id}`}
-        onPress={() => selectionMode ? onToggleSelected?.(item.conversation_id) : onOpen(item)}
+        onPress={(event) => selectionMode ? onToggleSelected?.(item.conversation_id) : onOpen(item, event?.nativeEvent?.pageY)}
         onLongPress={() => onToggleSelected?.(item.conversation_id)}
         accessibilityState={{ selected }}
         accessibilityRole="button"

@@ -1,15 +1,20 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, BackHandler, FlatList, KeyboardAvoidingView, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import type { ListRenderItemInfo } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import {
   fetchMonitoringOverview,
   getMonitoringEvents,
   type MonitoringEvent,
   type MonitoringOverview,
+  type MonitoringTarget,
 } from '../../api/monitoringApi';
 import { formatApiError } from '../../api/formatError';
 import { useAuth } from '../../auth/AuthContext';
+import { chatKeyboardAvoidingProps } from '../../chat/chatKeyboard';
+import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
 import { NativeSearchRow } from '../../components/ui/NativeSearchRow';
 import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import {
@@ -31,6 +36,7 @@ import { usePreferences } from '../../preferences/PreferencesContext';
 import { heading, useWorkspaceTokens } from '../../theme/workspaceTokens';
 import { AccountScreenScaffold, AccountSecondaryButton, AccountSectionCard } from '../account/AccountChrome';
 import { NativeMonitoringDetail, toneColor } from './NativeMonitoringDetail';
+import { MonitoringNode } from './MonitoringNode';
 
 type MonitoringSection = 'targets' | 'events';
 const MONITORING_SECTION_OPTIONS = [
@@ -47,7 +53,8 @@ function MonitoringContent() {
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const { hasPermission, offlineMode } = useAuth();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
+  const navInset = useNativeBottomNavInset();
   const wide = width / Math.max(1, fontScale) >= 760;
   const canView = hasPermission('monitoring.read');
 
@@ -56,6 +63,8 @@ function MonitoringContent() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState('');
+  const [compact, setCompact] = useState(false);
+  const columns = compact ? Math.min(6, Math.max(1, Math.floor((width - 16) / (112 * Math.max(1, fontScale))))) : wide ? 2 : 1;
   const [filter, setFilter] = useState<MonitoringFilter>('all');
   const [selectedId, setSelectedId] = useState('');
   const [section, setSection] = useState<MonitoringSection>('targets');
@@ -150,6 +159,51 @@ function MonitoringContent() {
     void loadRef.current(true);
   }, []);
 
+  const renderTarget = useCallback(({ item: target }: ListRenderItemInfo<MonitoringTarget>) => {
+    const status = targetStatus(target);
+    const color = toneColor(tokens, status.tone);
+    if (compact) return (
+      <MonitoringNode id={target.id} name={names[target.id]} address={target.address} status={status.label}
+        color={color} tokens={tokens} columns={columns} onOpen={setSelectedId} />
+    );
+    const summary = target.summary;
+    const fresh = summary && !isStale(summary.checked_at);
+    const notice = status.tone === 'success' ? null : outageNotice(target);
+    return (
+      <Pressable
+        testID={`native-monitoring-target-${target.id}`}
+        accessibilityRole="button"
+        accessibilityLabel={`Открыть ${names[target.id]}. ${status.label}`}
+        onPress={() => setSelectedId(target.id)}
+        style={({ pressed }) => [
+          styles.card,
+          wide && styles.gridCard,
+          { backgroundColor: tokens.panelSolid, borderColor: status.tone === 'success' || status.tone === 'neutral' ? tokens.borderSoft : color },
+          pressed && { backgroundColor: tokens.actionHover },
+        ]}
+      >
+        <View style={styles.cardHead}>
+          <View style={[styles.dot, { backgroundColor: color }]} />
+          <View style={styles.cardMain}>
+            <Text numberOfLines={2} style={[styles.cardTitle, { color: tokens.textPrimary }]}>{names[target.id]}</Text>
+            <Text numberOfLines={1} style={[styles.cardMeta, { color: tokens.textSecondary }]}>{target.address}</Text>
+          </View>
+          <Text style={[styles.cardStatus, { color }]}>{status.label}</Text>
+        </View>
+        {notice ? (
+          <Text numberOfLines={2} style={[styles.cardMeta, { color: status.tone === 'error' ? tokens.error : tokens.textSecondary }]}>{notice}</Text>
+        ) : null}
+        {summary ? (
+          <Text style={[styles.cardMeta, { color: tokens.textSecondary }]}>
+            ↓ {formatBps(fresh ? summary.rx_bps : undefined)} · ↑ {formatBps(fresh ? summary.tx_bps : undefined)}
+            {summary.name ? ` · ${summary.name}` : ''}
+          </Text>
+        ) : null}
+      </Pressable>
+    );
+  }, [columns, compact, names, tokens, wide]);
+
+  const showTargetList = canView && !offlineMode && (!loading || data !== null) && !selected && section === 'targets';
   const body = (() => {
     if (!canView) {
       return <Text accessibilityRole="alert" style={[styles.notice, { color: tokens.textSecondary }]}>Нет доступа к разделу «Мониторинг».</Text>;
@@ -269,48 +323,6 @@ function MonitoringContent() {
             {targets.length && !visible.length ? (
               <Text style={[styles.notice, { color: tokens.textSecondary }]}>По этому запросу устройств нет.</Text>
             ) : null}
-            <View style={[styles.stack, wide && styles.grid]}>
-              {visible.map((target) => {
-                const status = targetStatus(target);
-                const color = toneColor(tokens, status.tone);
-                const summary = target.summary;
-                const fresh = summary && !isStale(summary.checked_at);
-                const notice = outageNotice(target);
-                return (
-                  <Pressable
-                    key={target.id}
-                    testID={`native-monitoring-target-${target.id}`}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Открыть ${displayTargetName(target)}. ${status.label}`}
-                    onPress={() => setSelectedId(target.id)}
-                    style={({ pressed }) => [
-                      styles.card,
-                      wide && styles.gridCard,
-                      { backgroundColor: tokens.panelSolid, borderColor: status.tone === 'success' || status.tone === 'neutral' ? tokens.borderSoft : color },
-                      pressed && { backgroundColor: tokens.actionHover },
-                    ]}
-                  >
-                    <View style={styles.cardHead}>
-                      <View style={[styles.dot, { backgroundColor: color }]} />
-                      <View style={styles.cardMain}>
-                        <Text numberOfLines={2} style={[styles.cardTitle, { color: tokens.textPrimary }]}>{displayTargetName(target)}</Text>
-                        <Text numberOfLines={1} style={[styles.cardMeta, { color: tokens.textSecondary }]}>{target.address}</Text>
-                      </View>
-                      <Text style={[styles.cardStatus, { color }]}>{status.label}</Text>
-                    </View>
-                    {notice && status.tone !== 'success' ? (
-                      <Text numberOfLines={2} style={[styles.cardMeta, { color: status.tone === 'error' ? tokens.error : tokens.textSecondary }]}>{notice}</Text>
-                    ) : null}
-                    {summary ? (
-                      <Text style={[styles.cardMeta, { color: tokens.textSecondary }]}>
-                        ↓ {formatBps(fresh ? summary.rx_bps : undefined)} · ↑ {formatBps(fresh ? summary.tx_bps : undefined)}
-                        {summary.name ? ` · ${summary.name}` : ''}
-                      </Text>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </View>
           </>
         ) : null}
       </View>
@@ -320,20 +332,51 @@ function MonitoringContent() {
   return (
     <AccountScreenScaffold
       title={selected ? displayTargetName(selected) : 'Мониторинг'}
+      rightAction={showTargetList && targets.length ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={compact ? 'Показать список устройств' : 'Показать схему устройств'}
+          onPress={() => setCompact(value => !value)}
+          style={({ pressed }) => [styles.switchView, pressed && { backgroundColor: tokens.actionHover }]}
+        >
+          <MaterialCommunityIcons name={compact ? 'format-list-bulleted' : 'cube-outline'} size={24} color={tokens.accentText} />
+        </Pressable>
+      ) : null}
       tokens={tokens}
       onBack={selected ? () => setSelectedId('') : undefined}
+      scroll={!showTargetList}
+      contentUnderNav={showTargetList}
       refreshing={refreshing}
       onRefresh={canView && !offlineMode ? refresh : undefined}
     >
-      {body}
+      {showTargetList ? (
+        <KeyboardAvoidingView style={styles.fill} {...chatKeyboardAvoidingProps()}>
+          <FlatList
+            key={compact ? `scheme-${columns}` : wide ? 'grid' : 'list'}
+            data={visible}
+            keyExtractor={target => target.id}
+            numColumns={columns}
+            columnWrapperStyle={columns > 1 ? styles.stack : undefined}
+            initialNumToRender={compact ? 5 : 12}
+            maxToRenderPerBatch={compact ? 4 : 10}
+            windowSize={7}
+            contentContainerStyle={[styles.stack, { paddingBottom: navInset + 12 }]}
+            keyboardShouldPersistTaps="handled"
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={tokens.primary} />}
+            ListHeaderComponent={body}
+            renderItem={renderTarget}
+          />
+        </KeyboardAvoidingView>
+      ) : body}
     </AccountScreenScaffold>
   );
 }
 
 const styles = StyleSheet.create({
+  switchView: { width: 44, height: 44, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
   stack: { gap: 8 },
   wideSearch: { flexDirection: 'row', alignItems: 'center' },
-  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  fill: { flex: 1 },
   gridCard: { flexBasis: '48%', flexGrow: 1, minWidth: 0 },
   loader: { marginVertical: 24 },
   notice: { fontSize: 13, lineHeight: 18, fontWeight: '600' },

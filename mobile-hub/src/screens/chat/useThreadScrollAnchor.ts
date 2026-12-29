@@ -8,6 +8,7 @@ import { findLatestIncomingMessage, mergeMessages } from '../../chat/chatState';
 import { mergeNativeChatThreadHistory } from '../../chat/nativeChatThreadHistory';
 import { showNativeToast } from '../../components/nativeToast';
 import type { useThreadSearch } from './useThreadSearch';
+import type { ScrollDateHandle } from '../../components/chat/ChatScrollDate';
 
 type ThreadSearch = ReturnType<typeof useThreadSearch>;
 
@@ -98,20 +99,31 @@ export function useThreadScrollAnchor({
   // F-JUMPBACK: id of the message nearest the visible top edge (inverted
   // list → the largest viewable index). Used as the "where I was" anchor when
   // a reply/search jump leaves the current window.
-  const [returnAnchorId, setReturnAnchorId] = useState<string | null>(null);
+  const [returnPath, setReturnPath] = useState<string[]>([]);
+  const returnAnchorId = returnPath[returnPath.length - 1] ?? null;
   const visibleTopMessageIdRef = useRef<string | null>(null);
-  const skipAnchorRecordRef = useRef(false);
+  const dateBadge = useRef<ScrollDateHandle>(null);
+  // A local jump must supersede a pending history request too.
+  const focusRequest = useRef(0);
+  useEffect(() => {
+    focusRequest.current += 1;
+    visibleTopMessageIdRef.current = null;
+    setReturnPath(path => path.length ? [] : path);
+  }, [conversationId, userId]);
   const handleViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken[] }) => {
     let top: string | null = null;
+    let date: string | undefined;
     let maxIndex = -1;
     for (const token of viewableItems) {
       const index = Number(token.index ?? -1);
       if (index > maxIndex && token.item && typeof token.item.id === 'string') {
         maxIndex = index;
         top = token.item.id;
+        date = token.item.created_at;
       }
     }
     visibleTopMessageIdRef.current = top;
+    dateBadge.current?.update(date);
   });
 
   useEffect(() => {
@@ -131,7 +143,16 @@ export function useThreadScrollAnchor({
     return () => clearTimeout(timer);
   }, [focusAnchorId, loading, messages]);
 
-  const focusSearchResult = useCallback(async (message: ChatMessage, index?: number) => {
+  const invalidatePages = useCallback(() => {
+    historyNavigationRef.current += 1;
+    loadingOlderRef.current = false;
+    loadingNewerRef.current = false;
+    setLoadingOlder(false);
+    return historyNavigationRef.current;
+  }, [historyNavigationRef, loadingOlderRef, loadingNewerRef, setLoadingOlder]);
+
+  const focusWindow = useCallback(async (message: ChatMessage, index?: number) => {
+    const focus = ++focusRequest.current;
     const request = searchRequestRef.current;
     const finishFocus = () => index == null ? closeSearch() : setResultIndex(index);
     if (offlineMode && (
@@ -148,18 +169,16 @@ export function useThreadScrollAnchor({
       }
       setFocusAnchorId(message.id);
       finishFocus();
-      return;
+      return true;
     }
     if (offlineMode) {
       showNativeToast('Сообщение не сохранено', 'Для загрузки этого участка переписки нужно подключение.');
       return;
     }
     const generation = loadGenerationRef.current;
-    const navigation = ++historyNavigationRef.current;
-    loadingOlderRef.current = false;
-    loadingNewerRef.current = false;
-    setLoadingOlder(false);
+    const navigation = invalidatePages();
     const isCurrentHistory = () => mountedRef.current
+      && focus === focusRequest.current
       && generation === loadGenerationRef.current
       && navigation === historyNavigationRef.current
       && (index == null || request === searchRequestRef.current);
@@ -172,6 +191,13 @@ export function useThreadScrollAnchor({
       });
       if (!isCurrentHistory()) return;
       const normalized = mergeMessages([], page.items, userId);
+      // A missing anchor can return a successful latest-page response.
+      if (!normalized.some(item => item.id === message.id && (index == null || !item.is_deleted))) {
+        showNativeToast('Сообщение недоступно', 'Не удалось найти исходное сообщение.');
+        return;
+      }
+      // The old window could start another page while the jump was pending.
+      invalidatePages();
       knownMessageIdsRef.current = new Set([
         ...knownMessageIdsRef.current,
         ...normalized.map((item) => item.id),
@@ -200,6 +226,7 @@ export function useThreadScrollAnchor({
       nearBottomRef.current = !page.has_newer;
       setShowJumpToBottom(page.has_newer);
       finishFocus();
+      return true;
     } catch (cause) {
       if (isCurrentHistory()) {
         showNativeToast('Не удалось перейти к сообщению', formatApiError(cause, 'Повторите попытку'));
@@ -209,54 +236,48 @@ export function useThreadScrollAnchor({
       // spinner still must be released, only unmount may skip it.
       if (mountedRef.current && request === searchRequestRef.current) setSearching(false);
     }
-  }, [closeSearch, conversationId, messages, offlineMode, searchRequestRef, setResultIndex, userId]);
+  }, [closeSearch, conversationId, invalidatePages, messages, offlineMode, searchRequestRef, setResultIndex, userId]);
 
-  const focusMessageById = useCallback(async (targetMessageId: string) => {
+  const focusSearchResult = useCallback(async (message: ChatMessage, index?: number) => {
+    await focusWindow(message, index);
+  }, [focusWindow]);
+
+  const focusMessageById = useCallback(async (targetMessageId: string, originId?: string, returning = false) => {
     const normalizedId = String(targetMessageId || '').trim();
     if (!normalizedId) return;
-    // Leaving the loaded window → remember where to return to.
-    if (!skipAnchorRecordRef.current && !messages.some((message) => message.id === normalizedId)) {
-      const origin = visibleTopMessageIdRef.current || messages[messages.length - 1]?.id;
-      if (origin && origin !== normalizedId) setReturnAnchorId(origin);
-    }
-    if (messages.some((message) => message.id === normalizedId)) {
+    const loaded = messages.some(message => message.id === normalizedId);
+    const origin = originId || (!loaded ? visibleTopMessageIdRef.current || messages[messages.length - 1]?.id : null);
+    if (loaded) {
+      focusRequest.current += 1;
       setFocusAnchorId(normalizedId);
-      return;
+    } else {
+      // Offline the accumulated history is the only source. Online the
+      // server supplies a contiguous window and its own pair of cursors.
+      const focused = await focusWindow({
+        id: normalizedId, conversation_id: conversationId, sender_user_id: 0,
+      });
+      if (!focused) return;
     }
-    if (accumulatedMessagesRef.current.some((message) => message.id === normalizedId)) {
-      setMessages((current) => mergeMessages(
-        accumulatedMessagesRef.current,
-        current.filter((item) => item.local_status),
-        userId,
-      ));
-      setFocusAnchorId(normalizedId);
-      return;
+    // Keep an exact, bounded trail of replies, even within the loaded page.
+    // Failed or superseded jumps must neither add nor consume a step.
+    if (returning) {
+      setReturnPath(path => path[path.length - 1] === normalizedId ? path.slice(0, -1) : path);
+    } else if (origin && origin !== normalizedId) {
+      setReturnPath(path => path[path.length - 1] === origin ? path : [...path.slice(-15), origin]);
     }
-    await focusSearchResult({
-      id: normalizedId,
-      conversation_id: conversationId,
-      sender_user_id: 0,
-    });
-  }, [conversationId, focusSearchResult, messages, userId]);
+  }, [conversationId, focusWindow, messages]);
 
   const returnToAnchor = useCallback(async () => {
-    const targetId = returnAnchorId;
-    if (!targetId) return;
-    setReturnAnchorId(null);
-    skipAnchorRecordRef.current = true;
-    try {
-      await focusMessageById(targetId);
-    } finally {
-      skipAnchorRecordRef.current = false;
-    }
+    if (returnAnchorId) await focusMessageById(returnAnchorId, undefined, true);
   }, [focusMessageById, returnAnchorId]);
 
   const jumpToBottom = useCallback(async () => {
     logChatDevice('jump_bottom', { detached: hasNewer });
-    setReturnAnchorId(null);
+    const focus = ++focusRequest.current;
     if (offlineMode) {
       const local = mergeMessages(accumulatedMessagesRef.current, messages, userId);
       if (!local.length) return;
+      setReturnPath([]);
       setMessages(local);
       setFocusAnchorId(local[0].id);
       setShowJumpToBottom(false);
@@ -264,6 +285,7 @@ export function useThreadScrollAnchor({
       return;
     }
     if (!hasNewer) {
+      setReturnPath([]);
       listRef.current?.scrollToOffset({ offset: 0, animated: !reduceMotion });
       nearBottomRef.current = true;
       setShowJumpToBottom(false);
@@ -272,16 +294,16 @@ export function useThreadScrollAnchor({
       return;
     }
     const generation = loadGenerationRef.current;
-    const navigation = ++historyNavigationRef.current;
-    loadingOlderRef.current = false;
-    loadingNewerRef.current = false;
-    setLoadingOlder(false);
+    const navigation = invalidatePages();
     const isCurrentHistory = () => mountedRef.current
+      && focus === focusRequest.current
       && generation === loadGenerationRef.current
       && navigation === historyNavigationRef.current;
     try {
       const page = await chatApi.getMessagesPage(conversationId, { limit: 80 });
       if (!isCurrentHistory()) return;
+      setReturnPath([]);
+      invalidatePages();
       const normalized = mergeMessages([], page.items, userId);
       knownMessageIdsRef.current = new Set([
         ...knownMessageIdsRef.current,
@@ -313,7 +335,7 @@ export function useThreadScrollAnchor({
         showNativeToast('Не удалось перейти к новым сообщениям', formatApiError(cause, 'Повторите попытку'));
       }
     }
-  }, [conversationId, hasNewer, markRead, messages, offlineMode, reduceMotion, userId]);
+  }, [conversationId, hasNewer, invalidatePages, markRead, messages, offlineMode, reduceMotion, userId]);
 
   const handleMessageListEndReached = useCallback(() => {
     void loadOlder();
@@ -384,9 +406,10 @@ export function useThreadScrollAnchor({
     focusSearchResult,
     focusMessageById,
     jumpToBottom,
-    returnAnchorId,
+    returnDepth: returnPath.length,
     returnToAnchor,
     handleViewableItemsChanged,
+    dateBadge,
     handleMessageListEndReached,
     handleMessageListScroll,
     handleMessageScrollFailure,

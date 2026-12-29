@@ -1,4 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import equal from 'fast-deep-equal';
 import { router, useFocusEffect } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -118,7 +119,10 @@ const NotificationRow = memo(function NotificationRow({
     ) : null}
     </View>
   );
-});
+// Refreshes return fresh JSON even for unchanged notifications. Compare the
+// full item (including routing data) only for rows mounted by SectionList.
+}, (before, after) => before.tokens === after.tokens && before.busy === after.busy
+  && before.onPress === after.onPress && before.onRead === after.onRead && equal(before.item, after.item));
 
 export function NativeNotificationCenterScreen() {
   const { user, hasPermission } = useAuth();
@@ -172,6 +176,14 @@ function NotificationCenterContent() {
     else if (!silent) setLoading(true);
     setError('');
     const userId = Number(user?.id || 0);
+    // Start both allowed requests during storage I/O. Apply cached data first
+    // so a failed source can still display its previous notifications.
+    const live = offlineMode ? null : Promise.allSettled([
+      notificationApi.pollHubNotifications({ limit: HUB_LIMIT, unreadOnly: true }),
+      canReadMail
+        ? notificationApi.getMailNotificationFeed(MAIL_LIMIT)
+        : Promise.resolve(null),
+    ]);
     let cached = snapshotAvailableRef.current === userId;
     if (!refresh && userId) {
       const snapshot = await readNativeSnapshot<NotificationCenterSnapshot>('notifications', userId);
@@ -187,19 +199,14 @@ function NotificationCenterContent() {
         setLoading(false);
       }
     }
-    if (offlineMode) {
+    if (!live) {
       loadPending.current = false;
       if (!cached) setError('Нет подключения и сохранённых уведомлений.');
       setLoading(false);
       setRefreshing(false);
       return;
     }
-    const [hubResult, mailResult] = await Promise.allSettled([
-      notificationApi.pollHubNotifications({ limit: HUB_LIMIT, unreadOnly: true }),
-      canReadMail
-        ? notificationApi.getMailNotificationFeed(MAIL_LIMIT)
-        : Promise.resolve(null),
-    ]);
+    const [hubResult, mailResult] = await live;
     if (!isCurrent()) return;
     const errors: string[] = [];
     const nextSnapshot = { ...snapshotRef.current };

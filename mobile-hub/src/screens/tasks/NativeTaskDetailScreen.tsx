@@ -1,7 +1,9 @@
+import { SlidingTabs } from '../../components/ui/SlidingTabs';
 import { useTaskPeopleSearch } from '../../tasks/useTaskPeopleSearch';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Clipboard from 'expo-clipboard';
 import { router } from 'expo-router';
+import { useNavigation } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -13,9 +15,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { formatApiError } from '../../api/formatError';
 import { listDepartments, type DepartmentRecord } from '../../api/departmentsApi';
 import {
@@ -83,6 +85,7 @@ import { downloadNativeTaskAttachment, downloadNativeTaskReport, pickNativeTaskF
 import { TaskPeople, TaskResult, TaskSection, TaskSheet } from '../../components/tasks/TaskDetailPanels';
 import { NativeMailDateField } from '../../components/mail/NativeMailDateField';
 import { NativeTaskParentLink, NativeTaskSubtasksCard, openSubtasksWarning } from '../../components/tasks/NativeTaskSubtasks';
+import { TaskStatusMotion } from '../../components/tasks/TaskStatusMotion';
 import { useWorkspaceTokens, type FluentTokens } from '../../theme/workspaceTokens';
 import {
   AccountActionRow,
@@ -152,7 +155,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const accent = tokens.accentText;
   const bottomInset = useNativeBottomNavInset(true);
   const allowed = hasPermission('tasks.read');
@@ -219,10 +222,24 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [presencePeers, setPresencePeers] = useState<TaskPresencePeer[]>([]);
 
+  const navigation = useNavigation();
   const goBack = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else goBackOrReplace('/(shell)/tasks');
-  }, []);
+    // Tabs retain their nested stack. A new task opened from another tab
+    // must not pop into a stale discussion from a previous visit.
+    const stack = navigation.getState();
+    const previous = stack?.routes[stack.index - 1];
+    if (stack && previous?.name === '[taskId]') {
+      const current = stack.routes[stack.index].params as { fromTaskId?: string } | undefined;
+      const previousId = (previous.params as { taskId?: string } | undefined)?.taskId;
+      if (!current?.fromTaskId || current.fromTaskId !== previousId) {
+        const listIndex = stack.routes.slice(0, stack.index).map(route => route.name).lastIndexOf('index');
+        if (listIndex >= 0) router.dismiss(stack.index - listIndex);
+        else router.navigate('/(shell)/dashboard');
+        return;
+      }
+    }
+    goBackOrReplace('/(shell)/tasks');
+  }, [navigation]);
 
   const cancelAction = useCallback(() => {
     if (submitting.current) return;
@@ -824,7 +841,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   };
 
   const openRelatedTask = (relatedTaskId: string) => {
-    router.push({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: relatedTaskId } } as never);
+    router.push({ pathname: '/(shell)/tasks/[taskId]', params: { taskId: relatedTaskId, fromTaskId: taskId } } as never);
   };
 
   const openSubtaskCreate = () => {
@@ -888,21 +905,15 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
       )}
     >
       {task ? (
-        <View style={[styles.tabBar, { backgroundColor: tokens.panelSolid }]} accessibilityRole="tablist">
-          {([['overview', 'Задача'], ['discussion', 'Обсуждение'], ['files', transfer ? 'Файлы' : `Файлы · ${files.length}`]] as const).map(([key, label]) => {
-            const active = detailTab === key;
-            return (
-              <Pressable key={key} testID={`native-task-tab-${key}`} accessibilityRole="tab"
-                accessibilityState={{ selected: active }} onPress={() => setDetailTab(key)}
-                style={[styles.tab, active && { backgroundColor: tokens.accentSoft }]}>
-                <Text style={[styles.tabLabel, { color: active ? accent : tokens.textSecondary }]}>{label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <SlidingTabs
+          options={[['overview', 'Задача'], ['discussion', 'Обсуждение'], ['files', transfer ? 'Файлы' : `Файлы · ${files.length}`]] as const}
+          selected={detailTab} onSelect={setDetailTab} testIDPrefix="native-task-tab"
+          style={[styles.tabBar, { backgroundColor: tokens.panelSolid }]} tabStyle={styles.tab} labelStyle={styles.tabLabel}
+          highlight={tokens.accentSoft} radius={14} activeColor={accent} textColor={tokens.textSecondary}
+        />
       ) : null}
       {thread ? (
-        NATIVE_CHAT_ENABLED ? <TaskDiscussion key={`${user?.id}:${taskId}`} taskId={taskId} userId={Number(user?.id)} offline={offlineMode} tokens={tokens} />
+        NATIVE_CHAT_ENABLED ? <TaskDiscussion onBack={goBack} key={`${user?.id}:${taskId}`} taskId={taskId} userId={Number(user?.id)} offline={offlineMode} tokens={tokens} />
           : <Text style={{ color: tokens.textSecondary }}>Чат отключён в этой сборке.</Text>
       ) : <KeyboardAvoidingView
         testID="native-task-detail-keyboard-host"
@@ -965,7 +976,9 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
                 <NativeTaskParentLink parent={task.parent} tokens={tokens} onOpen={openRelatedTask} />
               ) : null}
               <View style={styles.badgeRow}>
-                <TaskBadge label={taskStatusLabel(task.status)} color={statusColor} tokens={tokens} />
+                <TaskStatusMotion taskId={task.id} status={task.status} color={statusColor}>
+                  <TaskBadge label={taskStatusLabel(task.status)} color={statusColor} tokens={tokens} />
+                </TaskStatusMotion>
                 <TaskBadge label={taskPriorityLabel(task.priority)} color={task.priority === 'urgent' ? tokens.error : task.priority === 'high' ? tokens.warning : tokens.textSecondary} tokens={tokens} />
                 {task.is_overdue ? <TaskBadge label="Просрочена" color={tokens.error} tokens={tokens} /> : null}
               </View>

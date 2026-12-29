@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Modal,
   PanResponder,
@@ -16,6 +17,7 @@ import {
 } from 'react-native';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
+import { clearPhotoOrigin, photoOrigin } from '../../chat/chatPhotoOrigin';
 import { useUiOpenTiming } from '../../diagnostics/uiOpenTiming';
 import {
   clampMediaTranslation,
@@ -55,14 +57,24 @@ function mediaKey(item?: ChatMediaItem | null): string {
   return item ? `${item.message.id}:${item.attachment.id}` : '';
 }
 
-export function ChatMediaViewer(props: Omit<ComponentProps<typeof ChatMediaViewerPage>, 'closeRequestRef'>) {
-  const reduceMotion = useReducedMotion();
+type ViewerProps = Omit<ComponentProps<typeof ChatMediaViewerPage>, 'closeRequestRef'>;
+
+export function ChatMediaViewer(props: ViewerProps) {
   useUiOpenTiming('media-viewer', Boolean(props.item));
+  return props.item ? <OpenMediaViewer {...props} /> : null;
+}
+
+function OpenMediaViewer(props: ViewerProps) {
+  const reduceMotion = useReducedMotion();
+  // Android recreates the native dialog if animationType changes. Keep the
+  // opening transition stable even after the page consumes the thumbnail.
+  const [animationType] = useState<'none' | 'fade'>(() =>
+    reduceMotion || photoOrigin(props.item?.attachment) ? 'none' : 'fade');
   const closeRequestRef = useRef<(() => void) | null>(null);
   return (
-    <Modal testID="chat-media-modal" visible={Boolean(props.item)} animationType={reduceMotion ? 'none' : 'fade'} transparent
+    <Modal testID="chat-media-modal" visible animationType={animationType} transparent
       statusBarTranslucent navigationBarTranslucent presentationStyle="overFullScreen" onRequestClose={() => (closeRequestRef.current || props.onClose)()}>
-      {props.item ? <ChatMediaViewerPage {...props} closeRequestRef={closeRequestRef} /> : null}
+      <ChatMediaViewerPage {...props} closeRequestRef={closeRequestRef} />
     </Modal>
   );
 }
@@ -88,7 +100,7 @@ function ChatMediaViewerPage({
   onShare: () => void;
   onSave: () => void;
   onForward: () => void;
-  onRequestMore?: () => void;
+  onRequestMore?: (anchor?: string) => Promise<boolean>;
   offline?: boolean;
   closeRequestRef: RefObject<(() => void) | null>;
 }) {
@@ -97,6 +109,25 @@ function ChatMediaViewerPage({
   const message = item?.message || null;
   const attachment = item?.attachment || null;
   const visible = Boolean(item);
+  const [origin] = useState(() => {
+    const frame = !reduceMotion && photoOrigin(attachment);
+    return frame && item ? { frame, key: mediaKey(item), windowWidth, windowHeight } : null;
+  });
+  const [flight] = useState(() => new Animated.Value(origin ? 0 : 1));
+  const closing = useRef(false);
+  useLayoutEffect(() => {
+    if (attachment) clearPhotoOrigin(attachment);
+  }, [attachment]);
+  useLayoutEffect(() => {
+    if (!origin || reduceMotion) {
+      flight.setValue(1);
+      return;
+    }
+    const animation = Animated.timing(flight, { toValue: 1, duration: 205, useNativeDriver: true, isInteraction: false });
+    animation.start();
+    return () => animation.stop();
+  }, [flight, origin, reduceMotion]);
+  useLayoutEffect(() => () => flight.stopAnimation(), [flight]);
   const transitionGeneration = useRef(0);
   const transitioning = useRef(false);
   const offsetY = useRef(new Animated.Value(0)).current;
@@ -142,7 +173,8 @@ function ChatMediaViewerPage({
   const previousItem = previousIndex == null ? null : resolvedItems[previousIndex];
   const nextItem = nextIndex == null ? null : resolvedItems[nextIndex];
   const canPrev = Boolean(previousItem && onChange);
-  const canNext = Boolean(nextItem && onChange);
+  const canNext = Boolean(onChange && (nextItem || onRequestMore));
+  const [olderRequest, setOlderRequest] = useState<{ generation: number; ready: boolean } | null>(null);
   const safeInsets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const topInset = safeInsets?.top ?? (Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 47);
   const bottomInset = Math.max(safeInsets?.bottom || 0, 12);
@@ -167,6 +199,7 @@ function ChatMediaViewerPage({
 
   useLayoutEffect(() => {
     transitionGeneration.current += 1;
+    setOlderRequest(null);
     transitioning.current = false;
     if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
     singleTapTimer.current = null;
@@ -175,9 +208,15 @@ function ChatMediaViewerPage({
     setChromeVisible(true);
   }, [item?.message.id, item?.attachment.id, resetTransforms]);
 
+  // The thread starts its first page on open. Inserting newer items before
+  // an old active photo moves its index, but is not a swipe to another item.
+  const activeKey = mediaKey(item);
+  const lastViewed = useRef(activeKey);
   useEffect(() => {
-    if (visible && safeIndex >= Math.max(0, resolvedItems.length - 3)) onRequestMore?.();
-  }, [onRequestMore, resolvedItems.length, safeIndex, visible]);
+    if (lastViewed.current === activeKey) return;
+    lastViewed.current = activeKey;
+    if (visible && safeIndex >= Math.max(0, resolvedItems.length - 3)) void onRequestMore?.();
+  }, [activeKey, onRequestMore, resolvedItems.length, safeIndex, visible]);
 
   useLayoutEffect(() => () => {
     transitionGeneration.current += 1;
@@ -291,13 +330,59 @@ function ChatMediaViewerPage({
       });
   }, [goPage, onChange, pageX, reduceMotion, resetTransforms, settlePage, stageSize.width]);
 
+  const requestPage = useCallback((direction: 'next' | 'prev') => {
+    if (direction === 'prev' || nextItem) {
+      completePage(direction);
+      return;
+    }
+    // Keep the current frame on screen while the older neighbour is unknown.
+    settlePage();
+    if (!onRequestMore || !item || olderRequest || transitioning.current) return;
+    const generation = ++transitionGeneration.current;
+    setOlderRequest({ generation, ready: false });
+    void onRequestMore(item.message.local_status ? undefined : item.attachment.id).then(loaded => {
+      if (generation !== transitionGeneration.current) return;
+      setOlderRequest(loaded ? { generation, ready: true } : null);
+    });
+  }, [completePage, item, nextItem, olderRequest, onRequestMore, settlePage]);
+
+  useEffect(() => {
+    if (!olderRequest?.ready) return;
+    setOlderRequest(null);
+    if (olderRequest.generation !== transitionGeneration.current || !nextItem || transitioning.current) return;
+    // Animate only once the adjacent slot is mounted. A single gesture must
+    // not also start a speculative request at the end of a short page.
+    lastViewed.current = mediaKey(nextItem);
+    completePage('next');
+  }, [completePage, nextItem, olderRequest]);
+
   const requestClose = useCallback(() => {
+    if (closing.current) return;
     transitionGeneration.current += 1;
     transitioning.current = true;
     [pageX, translateX, offsetY, scale, translateY].forEach((value) => value.stopAnimation());
     if (singleTapTimer.current) clearTimeout(singleTapTimer.current);
+    if (origin && !reduceMotion && origin.key === mediaKey(item) && windowWidth === origin.windowWidth
+      && windowHeight === origin.windowHeight && scaleValue.current === 1) {
+      const { frame } = origin;
+      const current = frame.source();
+      // Avoid flying to a different row after scrolling, rotation or recycling.
+      if (current && Math.abs(current.x - frame.x) < 4 && Math.abs(current.y - frame.y) < 4
+        && Math.abs(current.width - frame.width) < 4 && Math.abs(current.height - frame.height) < 4) {
+        closing.current = true;
+        Animated.timing(flight, { toValue: 0, duration: 155, useNativeDriver: true, isInteraction: false })
+          .start(({ finished }) => {
+            if (finished) onClose();
+            else {
+              closing.current = false;
+              transitioning.current = false;
+            }
+          });
+        return;
+      }
+    }
     onClose();
-  }, [offsetY, onClose, pageX, scale, translateX, translateY]);
+  }, [flight, item, offsetY, onClose, origin, pageX, reduceMotion, scale, translateX, translateY, windowHeight, windowWidth]);
 
   useLayoutEffect(() => {
     closeRequestRef.current = requestClose;
@@ -434,7 +519,7 @@ function ChatMediaViewerPage({
         dragAxis.current = mediaViewerDragAxis(gesture.dx, gesture.dy, scaleValue.current);
       }
       if (dragAxis.current === 'page') {
-        const rubber = gesture.dx < 0 && !canNext
+        const rubber = gesture.dx < 0 && !nextItem
           ? gesture.dx / 3
           : gesture.dx > 0 && !canPrev
             ? gesture.dx / 3
@@ -474,7 +559,7 @@ function ChatMediaViewerPage({
         canNext,
       });
       if (action === 'dismiss') completeDismiss();
-      else if (action === 'next' || action === 'prev') completePage(action);
+      else if (action === 'next' || action === 'prev') requestPage(action);
       else settlePage();
     },
     onPanResponderTerminate: () => {
@@ -487,7 +572,8 @@ function ChatMediaViewerPage({
     canNext,
     canPrev,
     completeDismiss,
-    completePage,
+    nextItem,
+    requestPage,
     handleTap,
     isVideo,
     mediaSize.height,
@@ -513,6 +599,7 @@ function ChatMediaViewerPage({
     if (width > 0 && height > 0 && (width !== stageSize.width || height !== stageSize.height)) {
       // Rotation/resizing invalidates pixel-based swipe targets and zoom bounds.
       transitionGeneration.current += 1;
+      setOlderRequest(null);
       transitioning.current = false;
       resetTransforms();
       setStageSize({ width, height });
@@ -525,8 +612,21 @@ function ChatMediaViewerPage({
     extrapolate: 'clamp',
   });
 
+  const flightStyle = useMemo(() => {
+    if (!origin || reduceMotion) return undefined;
+    const { frame } = origin;
+    const from = (value: number, to = 0) => flight.interpolate({ inputRange: [0, 1], outputRange: [value, to] });
+    return {
+      opacity: from(0, 1),
+      transform: [
+        { translateX: from(frame.x + (frame.width - origin.windowWidth) / 2) },
+        { translateY: from(frame.y + (frame.height - origin.windowHeight) / 2) },
+        { scale: from(Math.min(1, frame.width / origin.windowWidth, frame.height / origin.windowHeight), 1) },
+      ],
+    };
+  }, [origin, flight, reduceMotion]);
   return (
-      <View testID="chat-media-safe-area" style={[styles.root, { paddingTop: topInset, paddingBottom: bottomInset, paddingLeft: safeInsets?.left || 0, paddingRight: safeInsets?.right || 0 }]}>
+      <Animated.View testID="chat-media-safe-area" style={[styles.root, flightStyle, { paddingTop: topInset, paddingBottom: bottomInset, paddingLeft: safeInsets?.left || 0, paddingRight: safeInsets?.right || 0 }]}>
         <Animated.View pointerEvents="none" style={[styles.backdrop, { opacity: dismissProgress }]} />
           <View testID="chat-media-top-bar" style={[styles.topBar, !chromeVisible && styles.hiddenChrome]}
             pointerEvents={chromeVisible ? 'auto' : 'none'} accessibilityElementsHidden={!chromeVisible}
@@ -555,12 +655,15 @@ function ChatMediaViewerPage({
             ) : null}
             {canNext ? (
               <Pressable
-                onPress={() => completePage('next')}
+                onPress={() => requestPage('next')}
+                disabled={Boolean(olderRequest)}
+                accessibilityState={{ busy: Boolean(olderRequest) }}
                 style={styles.iconButton}
                 accessibilityRole="button"
                 accessibilityLabel="Следующее фото"
               >
-                <MaterialCommunityIcons name="chevron-right" size={25} color="#fff" />
+                {olderRequest ? <ActivityIndicator size="small" color="#fff" />
+                  : <MaterialCommunityIcons name="chevron-right" size={25} color="#fff" />}
               </Pressable>
             ) : null}
             {!isVideo ? (
@@ -645,7 +748,7 @@ function ChatMediaViewerPage({
             {!offline ? <Action icon="share-outline" label="Переслать" onPress={onForward} /> : null}
             {!offline ? <Action icon="folder-download-outline" label="В «Мои файлы»" onPress={onSave} /> : null}
           </View>
-      </View>
+      </Animated.View>
   );
 }
 

@@ -36,13 +36,12 @@ jest.mock('../../components/chat/SwipeableChatBubble', () => {
   const React = require('react');
   const { Pressable, Text } = require('react-native');
   return {
-    SwipeableChatBubble: ({ message, onPress, onLongPress }: {
+    SwipeableChatBubble: ({ message, onPress }: {
       message: { id: string; body_text?: string };
       onPress?: () => void;
-      onLongPress?: () => void;
     }) => {
       mockChatBubbleRender(message.id);
-      return React.createElement(Pressable, { onPress, onLongPress },
+      return React.createElement(Pressable, { onPress },
         React.createElement(Text, null, message.body_text));
     },
   };
@@ -88,7 +87,8 @@ it('rerenders at most two rows when the selection set changes by one message', a
   mockChatBubbleRender.mockClear();
 
   // Enter selection mode: header may change, but only the picked row rerenders.
-  await fireEvent(view.getByText('Сообщение 3'), 'longPress');
+  await fireEvent.press(view.getByText('Сообщение 3'));
+  await fireEvent.press(await view.findByLabelText('Выбрать'));
   await waitFor(() => expect(view.getByLabelText('Готово')).toBeTruthy());
   expect(mockChatBubbleRender.mock.calls.length).toBeLessThanOrEqual(2);
 

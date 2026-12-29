@@ -3,6 +3,13 @@ export type ChatMenuAnchor = {
   y: number;
   width: number;
   height: number;
+  tapY?: number;
+  tapX?: number;
+  tappedAt?: number;
+  pointOnly?: boolean;
+  clip?: { top: number; bottom: number };
+  endTap?: () => void;
+  measure?: () => Pick<ChatMenuAnchor, 'x' | 'y' | 'width' | 'height'> | null;
 };
 
 export type ChatMenuPlacement = 'above' | 'below' | 'center';
@@ -12,9 +19,26 @@ export function isUsableChatMenuAnchor(anchor?: ChatMenuAnchor | null): anchor i
     anchor
     && Number.isFinite(anchor.x)
     && Number.isFinite(anchor.y)
-    && anchor.width > 8
-    && anchor.height > 8,
+    && Number.isFinite(anchor.width) && anchor.width > 8
+    && Number.isFinite(anchor.height) && anchor.height > 8,
   );
+}
+
+// An inverted list can move between touch and measurement. Never cut a
+// window in the dimmer over a different row. Keep the menu at the finger.
+export function resolveMenuAnchor(anchor?: ChatMenuAnchor | null): ChatMenuAnchor | null {
+  if (!anchor) return null;
+  const { tapX, tapY, tappedAt } = anchor;
+  const hasTap = tapX != null && tapY != null && Number.isFinite(tapX) && Number.isFinite(tapY);
+  const y = Math.max(anchor.y, anchor.clip?.top ?? anchor.y);
+  const bottom = Math.min(anchor.y + anchor.height, anchor.clip?.bottom ?? Infinity);
+  const visible = { ...anchor, y, height: bottom - y };
+  if (isUsableChatMenuAnchor(visible) && (!hasTap || (
+    tapX >= visible.x && tapX <= visible.x + visible.width && tapY >= y && tapY <= bottom
+  ))) return visible;
+  return hasTap
+    ? { x: tapX - 8, y: tapY - 8, width: 16, height: 16, tapX, tapY, tappedAt, pointOnly: true, endTap: anchor.endTap }
+    : null;
 }
 
 export function placeMessageActionMenu(options: {
@@ -41,7 +65,7 @@ export function placeMessageActionMenu(options: {
   const { anchor } = options;
   const spaceAbove = anchor.y - padding;
   const spaceBelow = options.viewport.height - (anchor.y + anchor.height) - padding;
-  const placement: ChatMenuPlacement = spaceAbove >= menuHeight || spaceAbove >= spaceBelow
+  const placement: ChatMenuPlacement = spaceAbove >= menuHeight + gap || spaceAbove >= spaceBelow
     ? 'above'
     : 'below';
   const rawTop = placement === 'above'

@@ -116,3 +116,26 @@ it('does not rerender 1C DO task cards for a draft keystroke or refresh spinner'
     refreshSpinnerRenders: 0,
   });
 });
+
+it('renders one changed 1C task card when the server refreshes 30 tasks', async () => {
+  mockedApi.getDocflowProfile.mockReset().mockResolvedValue(profile);
+  const page = {
+    items: tasks,
+    returned: tasks.length,
+    scope: 'inbox' as const,
+    source: 'live_1c' as const,
+    as_of: '2026-09-02T10:00:00+05:00',
+    truncated: false,
+  };
+  mockedApi.listDocflowTasks.mockResolvedValueOnce(page).mockResolvedValueOnce({
+    ...page,
+    items: tasks.map((task, index) => ({ ...task, title: index === 0 ? 'Edited task' : task.title })),
+  });
+  const view = await render(<NativeDocflowInboxScreen />);
+  await view.findByText('Document task 00');
+  mockTaskCardRender.mockClear();
+  await act(async () => { view.getByTestId('native-docflow-list').props.onRefresh(); });
+  expect(await view.findByText('Edited task')).toBeTruthy();
+  expect(mockTaskCardRender).toHaveBeenCalledTimes(1);
+  expect(mockTaskCardRender).toHaveBeenCalledWith(tasks[0].ref);
+});

@@ -107,6 +107,13 @@ describe('SwipeableConversationRow ↔ folder pager coordination (CHAT-INBOX-06)
     expect(onLongPress).toHaveBeenCalledWith(item);
   });
 
+  it('passes the tapped row position without waiting for layout', async () => {
+    const open = jest.fn();
+    const view = await render(<SwipeableConversationRow item={item} onPress={open} />);
+    await fireEvent.press(view.getByText('Мария'), { nativeEvent: { pageY: 320 } });
+    expect(open).toHaveBeenCalledWith(item, 320);
+  });
+
   it('still swipes when no FolderSwipeHost is mounted', async () => {
     const view = await render(<SwipeableConversationRow item={item} onPress={jest.fn()} />);
     const config = panConfig(createSpy);

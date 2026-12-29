@@ -63,7 +63,6 @@ export function ChatThreadOverlays({
   setActionAnchor,
   pinnedMessageId,
   viewerMediaItems,
-  renderBubble,
   isCurrentSendScope,
   sheets,
   composer,
@@ -90,7 +89,6 @@ export function ChatThreadOverlays({
   setActionAnchor: React.Dispatch<React.SetStateAction<ChatMenuAnchor | null>>;
   pinnedMessageId: string | null;
   viewerMediaItems: ChatMediaItem[];
-  renderBubble?: (message: ChatMessage) => React.ReactNode;
   isCurrentSendScope: () => boolean;
   sheets: Sheets;
   composer: Composer;
@@ -261,7 +259,6 @@ export function ChatThreadOverlays({
           : undefined}
         onDiscardPending={actionMessage?.local_status ? discardPendingMessage : undefined}
         pinnedMessageId={pinnedMessageId}
-        renderBubble={renderBubble}
       />
       <ChatAttachmentActionsSheet
         attachment={attachmentActionTarget?.attachment || null}
@@ -408,7 +405,7 @@ export function ChatThreadOverlays({
         offline={attachments.offlineMode}
         onChange={setMediaViewer}
         onClose={closeMediaViewer}
-        onRequestMore={() => void loadMoreMediaManifest()}
+        onRequestMore={attachments.canLoadOlderMedia ? loadMoreMediaManifest : undefined}
         onOpen={() => {
           if (!mediaViewer) return;
           void runAttachmentAction(mediaViewer.message.id, mediaViewer.attachment, 'open');

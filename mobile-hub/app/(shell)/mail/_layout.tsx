@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { MailReadingOrderContext, type MailReadingOrder } from '../../../src/mail/mailReadingOrder';
 import { useReducedMotion } from '../../../src/accessibility/useReducedMotion';
 import { Stack } from 'expo-router';
+import { rowPosition, rowScreenLayout } from '../../../src/components/chat/RowReveal';
 import { useAppFluentTokens } from '../../../src/theme/fluentTokens';
 
 export default function MailLayout() {
@@ -11,12 +12,13 @@ export default function MailLayout() {
   return (
     <MailReadingOrderContext.Provider value={readingOrder}>
       <Stack
-        screenOptions={{
+        screenLayout={rowScreenLayout}
+        screenOptions={({ route }) => ({
           headerShown: false,
-          animation: reduceMotion ? 'none' : 'slide_from_right',
-          contentStyle: { backgroundColor: tokens.pageBg },
+          animation: reduceMotion ? 'none' : rowPosition(route) == null ? 'slide_from_right' : 'fade',
+          contentStyle: { backgroundColor: !reduceMotion && rowPosition(route) != null ? 'transparent' : tokens.pageBg },
           freezeOnBlur: true,
-        }}
+        })}
       />
     </MailReadingOrderContext.Provider>
   );

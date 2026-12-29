@@ -1,6 +1,8 @@
 ﻿export const BACK_SWIPE_EDGE_DP = 16;
 export const BACK_SWIPE_START_DP = 14;
 export const BACK_SWIPE_TRIGGER_DP = 84;
+// Allow the native exit transition to finish before recovering a dropped pop.
+export const CHAT_BACK_RECOVERY_MS = 600;
 export const FOLDER_SWIPE_START_DP = 14;
 export const FOLDER_SWIPE_TRIGGER_DP = 80;
 export const MEDIA_DISMISS_TRIGGER_DP = 80;

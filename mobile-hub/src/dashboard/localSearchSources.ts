@@ -47,7 +47,9 @@ export type LocalSource = {
 };
 
 function matches<T>(rows: T[], project: (row: T, index: number) => LocalHit): LocalMatches {
-  return { count: rows.length, at: (index) => project(rows[index], index) };
+  // Only materialize hits as they become visible. The cache belongs to this query result.
+  const hits: LocalHit[] = [];
+  return { count: rows.length, at: (index) => hits[index] ??= project(rows[index], index) };
 }
 
 function emptyMatches(): LocalMatches {

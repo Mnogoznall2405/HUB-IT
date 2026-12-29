@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Animated, Linking, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useMotionActive } from '../ui/useMotionActive';
 import { WebView } from 'react-native-webview';
 import type { MailAttachment } from '../../api/mailApi';
 import { getSafeNativeMailExternalUrl, prepareNativeMailHtml, shouldAllowMailDocumentNavigation } from '../../mail/nativeMailHtml';
@@ -7,16 +8,28 @@ import type { FluentTokens } from '../../theme/fluentTokens';
 
 const MAIL_HEIGHT_BRIDGE = `
   (function () {
-    var sendHeight = function () {
+    var pending = false;
+    var lastHeight = 0;
+    var measure = function () {
+      pending = false;
       var body = document.body;
       var root = document.documentElement;
+      // The root scrollHeight includes the initial WebView viewport, even for one line.
       var height = Math.ceil(Math.max(
         body ? body.scrollHeight : 0,
         body ? body.offsetHeight : 0,
-        root ? root.scrollHeight : 0,
-        root ? root.offsetHeight : 0
+        root && root.scrollHeight > root.clientHeight ? root.scrollHeight : 0,
+        root ? root.offsetHeight : 0,
+        1
       ));
+      if (height === lastHeight) return;
+      lastHeight = height;
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mail-height', height: height }));
+    };
+    var sendHeight = function () {
+      if (pending) return;
+      pending = true;
+      window.requestAnimationFrame(measure);
     };
     window.addEventListener('load', sendHeight);
     Array.prototype.forEach.call(document.images || [], function (image) {
@@ -32,24 +45,18 @@ const MAIL_HEIGHT_BRIDGE = `
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mail-link', url: target.href }));
     }, true);
     if (window.ResizeObserver && document.documentElement) {
-      new ResizeObserver(sendHeight).observe(document.documentElement);
+      var observer = new ResizeObserver(sendHeight);
+      observer.observe(document.documentElement);
+      if (document.body) observer.observe(document.body);
     }
-    setTimeout(sendHeight, 0);
+    measure();
     setTimeout(sendHeight, 120);
     setTimeout(sendHeight, 500);
   })();
   true;
 `;
 
-export function NativeMailHtmlBody({
-  bodyHtml,
-  plainText,
-  attachments,
-  compact,
-  flat = false,
-  readerTextMode,
-  tokens,
-}: {
+type MailHtmlBodyProps = {
   bodyHtml: string;
   plainText?: string | null;
   attachments?: MailAttachment[];
@@ -57,30 +64,43 @@ export function NativeMailHtmlBody({
   flat?: boolean;
   readerTextMode?: boolean;
   tokens: FluentTokens;
-}) {
-  const { height: windowHeight, fontScale } = useWindowDimensions();
+};
+
+export function NativeMailHtmlBody(props: MailHtmlBodyProps) {
+  const { height, fontScale } = useWindowDimensions();
+  return <MailHtmlContent {...props} windowHeight={height} fontScale={fontScale} />;
+}
+
+const MailHtmlContent = memo(function MailHtmlContent({
+  bodyHtml, plainText, attachments, compact, flat = false, readerTextMode, tokens, windowHeight, fontScale,
+}: MailHtmlBodyProps & { windowHeight: number; fontScale: number }) {
   const textZoom = Math.round((Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1) * 100);
   const [localTextMode, setTextOnly] = useState(false);
   const textOnly = readerTextMode ?? localTextMode;
   const [renderFailed, setRenderFailed] = useState(false);
   const [allowExternalImages, setAllowExternalImages] = useState(false);
-  const [contentHeight, setContentHeight] = useState(compact ? 260 : 420);
-  const [longContent, setLongContent] = useState(false);
-  const [measuredDocument, setMeasuredDocument] = useState<string | null>(null);
+  // Both the full reader's scroll view and each conversation card use panelSolid.
+  const surface = tokens.panelSolid;
   const prepared = useMemo(() => prepareNativeMailHtml(bodyHtml, attachments, {
     allowExternalImages,
     dark: tokens.scheme === 'dark',
-  }), [allowExternalImages, attachments, bodyHtml, tokens.scheme]);
-  const surface = flat ? tokens.pageBg : tokens.panelSolid;
+    readerSurface: surface,
+  }), [allowExternalImages, attachments, bodyHtml, surface, tokens.scheme]);
   const webFallback = useMemo(
     () => String(plainText || '').trim() || htmlToReadableText(bodyHtml) || 'В письме нет содержимого.',
     [bodyHtml, plainText],
   );
 
-  useEffect(() => {
-    setContentHeight(compact ? 260 : 420);
-    setLongContent(false);
-  }, [prepared.document, compact]);
+  // Recreate only the document that actually changed. A previous native view
+  // may still deliver its last measurement after a theme or content change.
+  const html = textOnly || renderFailed ? null : prepared.document;
+  const [document, setDocument] = useState({ html, revision: 0, height: 0 });
+  const { revision, height } = document;
+  if (document.html !== html) setDocument({ html, revision: revision + 1, height: 0 });
+  const currentRevision = useRef(revision);
+  useLayoutEffect(() => { currentRevision.current = revision; }, [revision]);
+  const longContent = height > 20_000;
+  const contentHeight = height ? Math.max(80, height) : compact ? 260 : 420;
 
   useEffect(() => {
     setRenderFailed(false);
@@ -97,19 +117,37 @@ export function NativeMailHtmlBody({
     }
   }, []);
 
-  const dataDocumentLoadedRef = useRef(false);
+  const dataDocumentLoadedRef = useRef(-1);
   const handleNavigation = useCallback((url: string) => {
+    if (revision !== currentRevision.current) return false;
     const isDataDocument = String(url || '').trim().toLowerCase().startsWith('data:text/html');
     // Первая data:-навигация — сам загружаемый документ (Android); остальные — нет.
-    if (shouldAllowMailDocumentNavigation(url, { allowDataDocument: isDataDocument && !dataDocumentLoadedRef.current })) {
-      if (isDataDocument) dataDocumentLoadedRef.current = true;
+    if (shouldAllowMailDocumentNavigation(url, { allowDataDocument: isDataDocument && dataDocumentLoadedRef.current !== revision })) {
+      if (isDataDocument) dataDocumentLoadedRef.current = revision;
       return true;
     }
     void openExternalLink(url);
     return false;
-  }, [openExternalLink]);
+  }, [openExternalLink, revision]);
 
   const longContentHeight = Math.max(160, Math.min(900, Math.round(windowHeight * 0.72)));
+  const ready = height > 0 && html !== null;
+  const motion = useMotionActive(flat && !textOnly && !renderFailed);
+  const [opacity] = useState(() => new Animated.Value(1));
+  const wasReady = useRef(false);
+  const short = !longContent && contentHeight <= windowHeight;
+  useLayoutEffect(() => {
+    const reveal = ready && !wasReady.current && motion && short;
+    wasReady.current = ready;
+    if (!reveal) {
+      opacity.setValue(1);
+      return;
+    }
+    opacity.setValue(0.65);
+    const fade = Animated.timing(opacity, { toValue: 1, duration: 130, useNativeDriver: true, isInteraction: false });
+    fade.start();
+    return () => fade.stop();
+  }, [ready, motion, short, opacity]);
 
   return (
     <View style={styles.container}>
@@ -142,36 +180,31 @@ export function NativeMailHtmlBody({
       ) : null}
       {Platform.OS === 'web' || textOnly || renderFailed ? (
         <Text testID="native-mail-html-web-fallback" selectable style={[styles.webFallback, { color: tokens.textPrimary }]}>{webFallback}</Text>
-      ) : <View style={[
+      ) : <Animated.View style={[
         styles.webFrame,
         flat ? styles.webFrameFlat : null,
-        { borderColor: tokens.borderSoft, backgroundColor: flat ? tokens.pageBg : tokens.panelSolid },
+        { borderColor: tokens.borderSoft, backgroundColor: surface, opacity },
       ]}>
         <WebView
-          key={tokens.scheme}
+          key={revision}
           testID="native-mail-html-body"
           containerStyle={{ backgroundColor: surface }}
-          onLoadStart={() => setMeasuredDocument(null)}
+          onLoadStart={() => setDocument(prev => prev.revision === revision && prev.height ? { ...prev, height: 0 } : prev)}
           source={{ html: prepared.document, baseUrl: 'about:blank' }}
           originWhitelist={['about:blank', 'data:text/html*', 'http://*', 'https://*', 'mailto:*', 'tel:*']}
           onShouldStartLoadWithRequest={(request) => handleNavigation(request.url)}
-          onError={() => setRenderFailed(true)}
-          onRenderProcessGone={() => setRenderFailed(true)}
+          onError={() => { if (revision === currentRevision.current) setRenderFailed(true); }}
+          onRenderProcessGone={() => { if (revision === currentRevision.current) setRenderFailed(true); }}
           javaScriptEnabled
           injectedJavaScript={MAIL_HEIGHT_BRIDGE}
           onMessage={(event) => {
+            if (revision !== currentRevision.current) return;
             try {
               const payload = JSON.parse(String(event.nativeEvent.data || '')) as { type?: string; height?: number; url?: string };
               const nextHeight = Number(payload.height || 0);
               if (payload.type === 'mail-height' && Number.isFinite(nextHeight) && nextHeight > 0) {
-                setMeasuredDocument(prepared.document);
-                if (nextHeight > 20_000) {
-                  setLongContent(true);
-                  setContentHeight(longContentHeight);
-                } else {
-                  setLongContent(false);
-                  setContentHeight(Math.max(80, Math.ceil(nextHeight)));
-                }
+                const measured = Math.ceil(nextHeight);
+                setDocument(prev => prev.revision === revision && prev.height !== measured ? { ...prev, height: measured } : prev);
               } else if (payload.type === 'mail-link') {
                 void openExternalLink(payload.url);
               }
@@ -193,17 +226,17 @@ export function NativeMailHtmlBody({
           accessibilityLabel={String(plainText || '').trim() || 'Содержимое HTML-письма'}
           style={{
             height: longContent ? longContentHeight : contentHeight,
-            opacity: measuredDocument === prepared.document ? 1 : 0,
+            opacity: ready ? 1 : 0,
             backgroundColor: surface,
           }}
         />
-      </View>}
+      </Animated.View>}
       {longContent && !textOnly && !renderFailed ? (
         <Text testID="native-mail-long-html-hint" style={[styles.longContentHint, { color: tokens.textTertiary }]}>Длинное письмо: прокручивайте содержимое внутри блока.</Text>
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: { marginTop: 15, gap: 8 },

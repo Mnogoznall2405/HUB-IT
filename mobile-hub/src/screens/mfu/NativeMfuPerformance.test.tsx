@@ -82,10 +82,11 @@ const devices = Array.from({ length: 30 }, (_, index): MfuDevice => ({
 }));
 
 const mockedApi = mfuApi as jest.Mocked<typeof mfuApi>;
+let payload: mfuApi.MfuDevicesPayload;
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockedApi.getMfuDevices.mockResolvedValue({
+  payload = {
     generated_at: '2026-09-02T10:00:00Z',
     database_id: 'main',
     totals: {
@@ -101,7 +102,38 @@ beforeEach(() => {
     branches: ['Главный офис'],
     list_truncated: false,
     source_maybe_truncated: false,
-  });
+  };
+  mockedApi.getMfuDevices.mockResolvedValue(payload);
+});
+
+it('searches each device description once across a typing burst and replaces stale matches on refresh', async () => {
+  let nameReads = 0;
+  const rows = Array.from({ length: 750 }, (_, i) => Object.defineProperty({
+    ...devices[i % devices.length],
+    key: 'main|' + i,
+    model_name: 'Canon ' + i,
+  }, 'employee_name', {
+    enumerable: true,
+    get() { nameReads++; return i === 715 ? 'Семёнов' : 'Иванов'; },
+  }));
+  mockedApi.getMfuDevices.mockResolvedValueOnce({ ...payload, devices: rows });
+  const view = await render(<NativeMfuScreen />);
+  try {
+    await view.findByText('Показано: 750');
+    for (const q of ['с', 'се', 'сем', 'семе', 'семен', 'семено', 'семенов']) {
+      await fireEvent.changeText(view.getByTestId('native-mfu-search'), q);
+    }
+    expect(view.getByText('Canon 715')).toBeTruthy();
+    expect(view.getByText('Показано: 1')).toBeTruthy();
+    const reads = nameReads;
+    mockedApi.getMfuDevices.mockResolvedValueOnce({
+      ...payload, devices: [{ ...rows[715], employee_name: 'Петров' }, { ...rows[11], employee_name: 'Семенов' }],
+    });
+    await act(async () => { view.getByTestId('native-mfu-list').props.onRefresh(); });
+    expect(await view.findByText('Canon 11')).toBeTruthy();
+    expect(view.queryByText('Canon 715')).toBeNull();
+    expect(reads).toBe(rows.length);
+  } finally { await view.unmount(); }
 });
 
 it('does not rerender mounted MFU cards for local search or refresh spinner', async () => {

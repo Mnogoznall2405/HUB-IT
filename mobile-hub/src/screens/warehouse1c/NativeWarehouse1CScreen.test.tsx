@@ -129,6 +129,47 @@ beforeEach(() => {
   });
 });
 
+it('formats supporting document dates only for the expanded balance', async () => {
+  const formatted = jest.spyOn(Date.prototype, 'toLocaleDateString');
+  const items = Array.from({ length: 30 }, (_, index) => ({
+    ...balance, nomenclatureRef: String(index), nomenclatureName: 'Монитор ' + index,
+    torg12Date: '2026-09-01', invoiceDate: '2026-09-01',
+    torg12Number: 'Т-65', invoiceNumber: 'С-98',
+  }));
+  (warehouseApi.getWarehouse1CBalances as jest.Mock).mockResolvedValueOnce({
+    items, meta: { ...movementMeta, total: items.length, returned: items.length },
+  });
+  const view = await render(<NativeWarehouse1CScreen />);
+  await fireEvent.press(view.getByTestId('native-warehouse-1c-balances-search'));
+  await view.findByText('Монитор 0');
+  const beforeExpansion = formatted.mock.calls.length;
+  expect(view.queryByText(/Т-65/)).toBeNull();
+  await fireEvent.press(view.getByText('Монитор 0'));
+  expect(view.getByLabelText('Движения по Монитор 0')).toBeTruthy();
+  expect(warehouseApi.getWarehouse1CBalances).toHaveBeenCalledTimes(1);
+  expect(view.getByText(/ТОРГ-12: Т-65.*СФ: С-98/)).toBeTruthy();
+  expect(formatted.mock.calls.length).toBeGreaterThan(beforeExpansion);
+  expect(beforeExpansion).toBe(0);
+});
+
+it('restores an interrupted movement detail without reloading the list or repeating completed work', async () => {
+  const listener = jest.spyOn(AppState, 'addEventListener');
+  const request = warehouseApi.getWarehouse1CMovementDetail as jest.Mock;
+  const finish = deferNext(request);
+  mockedParams.mockReturnValue({ tab: 'movements', nomenclatureRef: 'nom-1' });
+  const view = await render(<NativeWarehouse1CScreen />);
+  const change = listener.mock.calls.find(([event]) => event === 'change')![1] as (state: AppStateStatus) => void;
+  await fireEvent.press(await view.findByLabelText('Открыть документ № 77'));
+  await act(async () => { change('background'); change('active'); });
+  expect(request.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(request).toHaveBeenCalledTimes(2);
+  await view.findByText('акт.pdf');
+  await act(async () => { finish(null); change('background'); change('active'); });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledTimes(1);
+  expect(view.getByText('акт.pdf')).toBeTruthy();
+});
+
 it('loads balances after picking filters and pressing search', async () => {
   const view = await render(<NativeWarehouse1CScreen />);
   expect(view.getByTestId('native-warehouse-1c-balances-search')).toBeTruthy();
@@ -250,6 +291,9 @@ it('disables offline refresh and loads dismissed on the first reconnect', async 
   mockOfflineMode = true;
   await view.rerender(<NativeWarehouse1CScreen />);
   expect(view.getByTestId('native-warehouse-1c-movements-list').props.refreshControl).toBeFalsy();
+  expect(view.getByText(/№ 77/)).toBeTruthy();
+  expect(view.queryByLabelText('Открыть документ № 77')).toBeNull();
+  expect(warehouseApi.getWarehouse1CMovementDetail).not.toHaveBeenCalled();
   await fireEvent.press(view.getByTestId('native-warehouse-1c-tab-current'));
   await fireEvent.press(view.getByTestId('native-warehouse-1c-tab-dismissed'));
   expect(view.getByTestId('native-warehouse-1c-dismissed-list').props.refreshControl).toBeFalsy();

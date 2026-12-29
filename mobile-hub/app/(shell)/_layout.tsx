@@ -1,6 +1,6 @@
 import { NativeChatDeliveryHost } from '../../src/chat/NativeChatDeliveryHost';
 import { Redirect, Tabs, usePathname } from 'expo-router';
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth, useServerCheck } from '../../src/auth/AuthContext';
@@ -11,8 +11,8 @@ import { HubConnectionProvider } from '../../src/components/layout/HubConnection
 import { HubVpnOfflineBanner } from '../../src/components/layout/HubVpnOfflineBanner';
 import { isBottomNavHiddenPath } from '../../src/navigation/bottomNavVisibility';
 import { resolveShellTabPath } from '../../src/navigation/nativeAccountRoutes';
-import { usePreferences } from '../../src/preferences/PreferencesContext';
-import { useFluentTokens } from '../../src/theme/fluentTokens';
+import { TabScene } from '../../src/navigation/TabScene';
+import { useAppFluentTokens } from '../../src/theme/fluentTokens';
 
 function ShellNavigation() {
   const pathname = usePathname();
@@ -24,8 +24,7 @@ function ShellNavigation() {
 function ShellConnectionStatus() {
   const { offlineMode, connectivityOffline, sessionNetworkRestricted, vpnActive } = useAuth();
   const check = useServerCheck();
-  const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const tokens = useAppFluentTokens();
   const insets = useSafeAreaInsets();
   if (!offlineMode || vpnActive || (!connectivityOffline && !sessionNetworkRestricted && check?.ok !== false)) return null;
   const status = sessionNetworkRestricted
@@ -43,14 +42,17 @@ function ShellConnectionStatus() {
 }
 
 const ShellTabs = memo(function ShellTabs() {
-  const { preferences } = usePreferences();
-  const tokens = useFluentTokens(preferences.theme_mode);
+  const lastTab = useRef<string | null>(null);
+  const tokens = useAppFluentTokens();
 
   return (
     <View style={[styles.shell, { backgroundColor: tokens.navBg }]}>
       <View style={styles.content}>
         <Tabs
             tabBar={() => <ShellNavigation />}
+            screenLayout={({ route, children }) => (
+              <TabScene routeKey={route.key} last={lastTab}>{children}</TabScene>
+            )}
             screenOptions={{
               headerShown: false,
               animation: 'none',

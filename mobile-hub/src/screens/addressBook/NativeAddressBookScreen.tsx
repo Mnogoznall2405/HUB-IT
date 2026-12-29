@@ -346,7 +346,7 @@ function AddressBookContent() {
   const dismissedTab = tab === 'dismissed' && canViewDismissed;
   const [dismissedItems, setDismissedItems] = useState<AddressBookEntry[]>([]);
   const [dismissedTotal, setDismissedTotal] = useState(0);
-  const [dismissedHasMore, setDismissedHasMore] = useState(false);
+  const dismissedNext = useRef<{ query: string; offset: number } | null>(null);
   const [dismissedLoading, setDismissedLoading] = useState(false);
   const [dismissedLoadingMore, setDismissedLoadingMore] = useState(false);
   const [dismissedFailed, setDismissedFailed] = useState(false);
@@ -600,6 +600,11 @@ function AddressBookContent() {
     // Server search over ~51 000 dismissed rows is expensive for one letter —
     // the <2 rule must hold for retry/pull-to-refresh too, not just the effect.
     if (q.length === 1) return;
+    // A fast response can finish before FlatList commits the new length.
+    // Accept only the next offset confirmed for this query, including retries.
+    const next = dismissedNext.current;
+    if (append && (dismissedAbortRef.current || !next || next.query !== q || next.offset !== offset)) return;
+    if (!append) dismissedNext.current = null;
     const requestId = ++dismissedRequestRef.current;
     dismissedAbortRef.current?.abort();
     const controller = new AbortController();
@@ -617,7 +622,9 @@ function AddressBookContent() {
       if (requestId !== dismissedRequestRef.current || controller.signal.aborted) return;
       setDismissedItems((prev) => (append ? [...prev, ...result.items] : result.items));
       setDismissedTotal(result.total);
-      setDismissedHasMore(Boolean(result.has_more));
+      dismissedNext.current = result.has_more && result.items.length
+        ? { query: q, offset: offset + result.items.length }
+        : null;
       setDismissedAppendFailed(false);
     } catch (cause) {
       if (controller.signal.aborted || requestId !== dismissedRequestRef.current) return;
@@ -636,6 +643,7 @@ function AddressBookContent() {
       // flags; a plain abort (tab switch/offline/unmount) leaves this request
       // as the current one, so it still owns the flags.
       if (requestId === dismissedRequestRef.current) {
+        dismissedAbortRef.current = null;
         setDismissedLoading(false);
         setDismissedLoadingMore(false);
       }
@@ -648,12 +656,15 @@ function AddressBookContent() {
   const dismissedQueryShort = dismissedTab && dismissedQuery.length === 1;
   useEffect(() => {
     dismissedAbortRef.current?.abort();
-    if (!dismissedTab || offlineMode || dismissedQueryShort) return;
+    if (!dismissedTab || offlineMode || dismissedQueryShort) {
+      dismissedNext.current = null;
+      return;
+    }
     void loadDismissedPage(dismissedQuery, 0, false);
   }, [dismissedTab, dismissedQuery, dismissedQueryShort, offlineMode, loadDismissedPage]);
 
   const handleDismissedEndReached = useCallback(() => {
-    if (!dismissedTab || dismissedLoading || dismissedLoadingMore || dismissedFailed || dismissedAppendFailed || !dismissedHasMore) return;
+    if (!dismissedTab || dismissedLoading || dismissedLoadingMore || dismissedFailed || dismissedAppendFailed) return;
     void loadDismissedPage(remoteQuery.trim(), dismissedItems.length, true);
   }, [
     dismissedTab,
@@ -661,7 +672,6 @@ function AddressBookContent() {
     dismissedLoadingMore,
     dismissedFailed,
     dismissedAppendFailed,
-    dismissedHasMore,
     dismissedItems.length,
     remoteQuery,
     loadDismissedPage,

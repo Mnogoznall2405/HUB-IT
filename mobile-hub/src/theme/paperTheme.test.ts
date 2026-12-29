@@ -14,8 +14,8 @@ describe('createPaperTheme', () => {
     const theme = createPaperTheme('dark');
 
     expect(theme.dark).toBe(true);
-    expect(theme.colors.background).toBe('#0f1115');
-    expect(theme.colors.surface).toBe('#1f2329');
+    expect(theme.colors.background).toBe('#0b0e13');
+    expect(theme.colors.surface).toBe('#191e25');
     expect(theme.colors.onSurface).toBe('#f3f2f1');
   });
 });

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Appearance } from 'react-native';
+import { Appearance, Dimensions } from 'react-native';
 import { MONITORING_REFRESH_MS } from '../../monitoring/monitoringModel';
+import * as monitoringModel from '../../monitoring/monitoringModel';
 import * as monitoringApi from '../../api/monitoringApi';
 import { getFluentTokens, resolveFluentScheme } from '../../theme/fluentTokens';
 import { NativeMonitoringDetail } from './NativeMonitoringDetail';
@@ -64,6 +65,71 @@ beforeEach(() => {
 });
 
 describe('NativeMonitoringScreen', () => {
+  it('switches to the same live devices in compact view and preserves filters through details and resizing', async () => {
+    const screen = await render(<NativeMonitoringScreen />);
+    await screen.findByTestId('native-monitoring-target-ok');
+    await fireEvent.press(screen.getByLabelText('Показать схему устройств'));
+    expect(screen.getByTestId('monitoring-node-ok')).toHaveTextContent(/В сети/);
+    expect(screen.getByTestId('monitoring-node-down')).toHaveTextContent(/Нет связи/);
+    expect(screen.queryByTestId('native-monitoring-target-down')).toBeNull();
+    await fireEvent.changeText(screen.getByTestId('native-monitoring-search'), '10.0.0.3');
+    expect(screen.queryByTestId('monitoring-node-ok')).toBeNull();
+    const original = Dimensions.get('window');
+    try {
+      for (const width of [360, 960]) {
+        await act(async () => { Dimensions.set({ window: { ...original, width, fontScale: 1 } }); });
+        expect(screen.getByTestId('monitoring-node-down')).toHaveTextContent(/10\.0\.0\.3/);
+        expect(screen.queryByTestId('monitoring-node-ok')).toBeNull();
+      }
+    } finally {
+      await act(async () => { Dimensions.set({ window: original }); });
+    }
+    expect(api.fetchMonitoringOverview).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('monitoring-node-down'));
+    expect(api.fetchMonitoringTarget).toHaveBeenCalledWith('down', expect.anything());
+    await fireEvent.press(screen.getByTestId('account-header-back'));
+    expect(screen.getByTestId('monitoring-node-down')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Показать список устройств'));
+    expect(screen.getByTestId('native-monitoring-target-down')).toHaveTextContent(/Нет связи/);
+    expect(screen.queryByTestId('native-monitoring-target-ok')).toBeNull();
+  });
+
+  it.each([360, 960])('searches all 150 devices without mounting the entire fleet at width %i', async (width) => {
+    const original = Dimensions.get('window');
+    Dimensions.set({ window: { ...original, width, fontScale: 1 } });
+    const sample = targets()[0];
+    const devices = Array.from({ length: 150 }, (_, index) => ({
+      ...sample, id: `device-${index}`, name: `Узел ${String(index).padStart(3, '0')}`, address: `10.1.1.${index + 1}`,
+    }));
+    api.fetchMonitoringOverview.mockResolvedValue({ targets: devices });
+    const format = jest.spyOn(monitoringModel, 'formatBps');
+    const screen = await render(<NativeMonitoringScreen />);
+    try {
+      await screen.findByTestId('native-monitoring-target-device-0');
+      const mounted = screen.getAllByTestId(/^native-monitoring-target-device-/).length;
+      const field = screen.getByTestId('native-monitoring-search');
+      format.mockClear();
+      await fireEvent.changeText(field, 'Узел');
+      const formatted = format.mock.calls.length;
+      const maxCards = width === 360 ? 12 : 24;
+      expect(mounted).toBeLessThanOrEqual(maxCards);
+      expect(formatted).toBeLessThanOrEqual(maxCards * 2);
+      expect(screen.getByText('150 из 150')).toBeTruthy();
+      await fireEvent.changeText(field, '10.1.1.150');
+      const last = screen.getByTestId('native-monitoring-target-device-149');
+      expect(last).toHaveTextContent(/2,5 Мбит\/с/);
+      expect(screen.queryByTestId('native-monitoring-target-device-0')).toBeNull();
+      await fireEvent.press(last);
+      expect(api.fetchMonitoringTarget).toHaveBeenCalledWith('device-149', expect.objectContaining({ signal: expect.anything() }));
+      await fireEvent.press(screen.getByTestId('account-header-back'));
+      expect(screen.getByTestId('native-monitoring-search').props.value).toBe('10.1.1.150');
+    } finally {
+      format.mockRestore();
+      await screen.unmount();
+      Dimensions.set({ window: original });
+    }
+  });
+
   it('lets a slow overview response finish instead of cancelling it on every poll tick', async () => {
     jest.useFakeTimers();
     try {

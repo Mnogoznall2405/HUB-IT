@@ -17,6 +17,7 @@ export function NativeChatComposerDock({
   value,
   onChangeText,
   onSend,
+  onSendOptions,
   placeholder,
   mode = null,
   contextLabel,
@@ -38,6 +39,7 @@ export function NativeChatComposerDock({
   value: string;
   onChangeText: (value: string) => void;
   onSend: () => void | Promise<void>;
+  onSendOptions?: () => void;
   placeholder?: string;
   mode?: 'reply' | 'edit' | null;
   contextLabel?: string;
@@ -193,6 +195,7 @@ export function NativeChatComposerDock({
       value={value}
       onChangeText={onChangeText}
       onSend={onSend}
+      onSendOptions={onSendOptions}
       placeholder={placeholder}
       mode={mode}
       onOpenContext={onOpenContext}

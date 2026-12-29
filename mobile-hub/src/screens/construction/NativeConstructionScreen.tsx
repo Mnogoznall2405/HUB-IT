@@ -53,9 +53,11 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
   const cacheKey = JSON.stringify([objectId, groupRef, requestRef, query, view, kind]);
 
   useEffect(() => {
-    const timer = setTimeout(() => { setQuery(draft.trim()); setCursor(''); }, 300);
+    const term = draft.trim();
+    if (term === query) return;
+    const timer = setTimeout(() => { setQuery(term); setCursor(''); }, 300);
     return () => clearTimeout(timer);
-  }, [draft]);
+  }, [draft, query]);
 
   useEffect(() => {
     const lease = ++generation.current;
@@ -69,7 +71,10 @@ function ConstructionContent({ objectId, groupRef, requestRef, tab }: Constructi
     setError('');
     if (!cursor) setContent(null);
     void (async () => {
-      const cached = await readNativeEntitySnapshot<Content>('construction-details', userId, cacheKey);
+      // Appending uses the current list, so it needn't wait for the offline copy.
+      const cached = cursor && !offlineMode
+        ? null
+        : await readNativeEntitySnapshot<Content>('construction-details', userId, cacheKey);
       if (!current()) return;
       if (cached && !cursor) { setContent(cached.data); setCachedAt(cached.savedAt); }
       if (offlineMode) {

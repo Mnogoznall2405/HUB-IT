@@ -8,7 +8,8 @@ import type { FluentTokens } from '../../theme/fluentTokens';
 import { AccountPrimaryButton } from '../account/AccountChrome';
 import { NativeChatThreadScreen } from '../chat/NativeChatThreadScreen';
 
-export function TaskDiscussion({ taskId, userId, offline, tokens }: {
+export function TaskDiscussion({ taskId, userId, offline, tokens, onBack }: {
+  onBack: () => void;
   taskId: string; userId: number; offline: boolean; tokens: FluentTokens;
 }) {
   const [conversation, setConversation] = useState('');
@@ -34,7 +35,7 @@ export function TaskDiscussion({ taskId, userId, offline, tokens }: {
   }, [attempt, conversation, offline, taskId]));
 
   if (conversation) {
-    return <NativeChatThreadScreen key={`${userId}:${conversation}`} conversationId={conversation} />;
+    return <NativeChatThreadScreen onEmbeddedBack={onBack} key={`${userId}:${conversation}`} conversationId={conversation} />;
   }
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 18, gap: 12 }}>

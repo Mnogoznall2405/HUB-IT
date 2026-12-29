@@ -19,12 +19,17 @@ it('keeps external image permission for the current message only', async () => {
     attachments: [],
   };
   const tokens = getFluentTokens('light');
-  const view = await render(<NativeMailMessageCard message={message} tokens={tokens} />);
+  const view = await render(<NativeMailMessageCard reader message={message} tokens={tokens} />);
   await fireEvent.press(view.getByTestId('native-mail-toggle-external-images'));
+  const web = view.getByTestId('native-mail-html-body');
+  const toggle = view.getByTestId('native-mail-recipient-details');
+  await fireEvent.press(toggle);
+  await fireEvent.press(toggle);
+  expect(view.getByTestId('native-mail-html-body')).toBe(web);
   expect(view.getByText('Внешние изображения разрешены для этого письма.')).toBeTruthy();
-  await view.rerender(<NativeMailMessageCard message={{ ...message, subject: 'Обновлённая тема' }} tokens={tokens} />);
+  await view.rerender(<NativeMailMessageCard reader message={{ ...message, subject: 'Обновлённая тема' }} tokens={tokens} />);
   expect(view.getByText('Внешние изображения разрешены для этого письма.')).toBeTruthy();
-  await view.rerender(<NativeMailMessageCard message={{ ...message, mailbox_id: 'box-b' }} tokens={tokens} />);
+  await view.rerender(<NativeMailMessageCard reader message={{ ...message, mailbox_id: 'box-b' }} tokens={tokens} />);
   expect(view.getByText('Внешние изображения скрыты для защиты приватности.')).toBeTruthy();
 });
 

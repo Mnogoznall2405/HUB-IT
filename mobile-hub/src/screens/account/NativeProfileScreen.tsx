@@ -1,6 +1,6 @@
 import { NativeModal as Modal } from '../../components/ui/NativeModal';
-import { Cover } from '../../components/ui/WorkspaceVisuals';
-import { useCallback, useEffect, useState } from 'react';
+import { ProfilePass } from './ProfilePass';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -66,6 +66,9 @@ export function NativeProfileScreen() {
   const [mailboxMode, setMailboxMode] = useState<'create' | 'edit'>('create');
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [mailboxBusy, setMailboxBusy] = useState(false);
+  const [passVisible, setPassVisible] = useState(true);
+  const passBottom = useRef(Number.POSITIVE_INFINITY);
+  const scrollY = useRef(0);
 
   const loadMailboxes = useCallback(async () => {
     if (!canAccessMail) {
@@ -259,12 +262,22 @@ export function NativeProfileScreen() {
     <AccountScreenScaffold
       title="Профиль"
       tokens={tokens}
+      onScroll={event => {
+        scrollY.current = event.nativeEvent.contentOffset.y;
+        const visible = scrollY.current < passBottom.current;
+        if (visible !== passVisible) setPassVisible(visible);
+      }}
       onBack={() => goBackOrReplace('/(shell)/menu')}
     >
       {!passwordOpen ? <AccountStatusText tokens={tokens} error={status.error} message={status.message} /> : null}
-      <View style={[styles.hero, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
-        <Cover height={66} />
-        <View style={{ padding: 4, borderRadius: 52, backgroundColor: tokens.panelSolid }}>
+      <ProfilePass
+        enabled={passVisible && !passwordOpen && !mailboxOpen}
+        onLayout={({ nativeEvent: { layout } }) => {
+          passBottom.current = layout.y + layout.height;
+          setPassVisible(scrollY.current < passBottom.current);
+        }}
+      >
+        <View style={{ padding: 3, borderRadius: 52, backgroundColor: '#a2e8ff' }}>
           {avatarUrl ? (
             <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
           ) : (
@@ -277,15 +290,15 @@ export function NativeProfileScreen() {
           ) : null}
         </View>
         <View style={styles.heroText}>
-          <Text style={[styles.heroName, { color: tokens.textPrimary }]}>{getAccountDisplayName(user)}</Text>
-          <Text style={[styles.heroSub, { color: tokens.textSecondary }]}>{getAccountSubtitle(user)}</Text>
-          <View style={styles.heroActions}>
-            <AccountSecondaryButton tokens={tokens} label="Изменить фото" onPress={handlePickAvatar} disabled={Boolean(avatarBusy)} loading={avatarBusy === 'upload'} />
-            {user?.avatar_url ? (
-              <AccountSecondaryButton tokens={tokens} label="Удалить" danger onPress={handleDeleteAvatar} disabled={Boolean(avatarBusy)} loading={avatarBusy === 'delete'} />
-            ) : null}
-          </View>
+          <Text style={styles.heroName}>{getAccountDisplayName(user)}</Text>
+          <Text style={styles.heroSub}>{getAccountSubtitle(user)}</Text>
         </View>
+      </ProfilePass>
+      <View style={styles.heroActions}>
+        <AccountSecondaryButton tokens={tokens} label="Изменить фото" onPress={handlePickAvatar} disabled={Boolean(avatarBusy)} loading={avatarBusy === 'upload'} />
+        {user?.avatar_url ? (
+          <AccountSecondaryButton tokens={tokens} label="Удалить" danger onPress={handleDeleteAvatar} disabled={Boolean(avatarBusy)} loading={avatarBusy === 'delete'} />
+        ) : null}
       </View>
 
       <AccountSectionCard tokens={tokens} title="Служебные данные" description="Поля только для чтения.">
@@ -459,14 +472,6 @@ export function NativeProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  hero: {
-    borderRadius: 21,
-    overflow: 'hidden',
-    alignItems: 'center',
-    padding: 14,
-    paddingTop: 24,
-    gap: 8,
-  },
   avatar: {
     width: 80,
     height: 80,
@@ -485,9 +490,9 @@ const styles = StyleSheet.create({
   },
   avatarBusyText: { color: '#fff', fontWeight: '800' },
   heroText: { alignSelf: 'stretch', minWidth: 0 },
-  heroName: { fontFamily: 'Manrope', fontWeight: '800', fontSize: 22, textAlign: 'center' },
-  heroSub: { marginTop: 4, fontSize: 14, textAlign: 'center' },
-  heroActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginTop: 10, gap: 8 },
+  heroName: { fontFamily: 'Manrope', fontWeight: '800', fontSize: 22, textAlign: 'center', color: '#fff' },
+  heroSub: { marginTop: 4, fontSize: 14, textAlign: 'center', color: '#cde5ff' },
+  heroActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
   fieldGap: { height: 10 },
   mailboxRow: { borderTopWidth: 1, paddingVertical: 10 },
   mailboxTitle: { fontWeight: '800', fontSize: 15 },

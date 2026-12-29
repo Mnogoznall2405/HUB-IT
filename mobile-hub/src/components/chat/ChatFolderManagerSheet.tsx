@@ -51,6 +51,8 @@ export function ChatFolderManagerSheet({
     }
   }, [visible]);
 
+  if (!visible) return null;
+
   const closePrompt = () => {
     setPrompt(null);
     setName('');

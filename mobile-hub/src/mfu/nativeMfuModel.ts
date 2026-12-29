@@ -22,7 +22,7 @@ export function filterMfuDevices(devices: MfuDevice[], options: {
   branch?: string;
   ping?: MfuPingFilter;
   snmp?: MfuSnmpFilter;
-} = {}): MfuDevice[] {
+} = {}, searchCache?: WeakMap<MfuDevice, string>): MfuDevice[] {
   const query = folded(options.query);
   const branch = String(options.branch || 'all');
   const ping = options.ping || 'all';
@@ -35,7 +35,9 @@ export function filterMfuDevices(devices: MfuDevice[], options: {
       if (minimum === null || minimum >= 20) return false;
     } else if (snmp !== 'all' && device.snmp.status !== snmp) return false;
     if (!query) return true;
-    return folded([
+    const cached = searchCache?.get(device);
+    if (cached !== undefined) return cached.includes(query);
+    const description = folded([
       device.inv_no,
       device.serial_no,
       device.hw_serial_no,
@@ -49,7 +51,9 @@ export function filterMfuDevices(devices: MfuDevice[], options: {
       device.employee_dept,
       device.branch_name,
       device.location_name,
-    ].join(' ')).includes(query);
+    ].join(' '));
+    searchCache?.set(device, description);
+    return description.includes(query);
   });
 }
 

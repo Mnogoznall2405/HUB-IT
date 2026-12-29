@@ -1,5 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { Dimensions, StyleSheet } from 'react-native';
+import { Dimensions, Platform, StyleSheet } from 'react-native';
+import { NativeFilterSheet } from './NativeFilterSheet';
+import { NativeTabPicker } from './NativeTabPicker';
 import { getFluentTokens } from '../../theme/fluentTokens';
 import { NativeSearchRow } from './NativeSearchRow';
 import { NativeSegmentedControl } from './NativeFilterControls';
@@ -8,6 +10,35 @@ const tokens = getFluentTokens('light');
 const originalWindow = Dimensions.get('window');
 beforeEach(() => { Dimensions.set({ window: { ...originalWindow, width: 320, height: 640, fontScale: 1 } }); });
 afterEach(() => { Dimensions.set({ window: originalWindow }); });
+
+it('defers Android filter and picker rows until opened, then selects the current options', async () => {
+  const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+  Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+  try {
+    const select = jest.fn();
+    let reads = 0;
+    const options = Array.from({ length: 30 }, (_, i) => ({
+      value: String(i),
+      get label() { if (i !== 0) reads++; return `Пункт ${i}`; },
+    }));
+    const content = (visible: boolean) => <>
+      <NativeTabPicker options={options} selected="0" onSelect={select} tokens={tokens} testIDPrefix="picker" />
+      <NativeFilterSheet visible={visible} title="Отбор" tokens={tokens} onClose={jest.fn()}
+        sections={[{ kind: 'options', key: 'office', title: 'Офис', selected: '0', options, onSelect: select }]} />
+    </>;
+    const view = await render(content(false));
+    const hiddenReads = reads;
+    await fireEvent.press(view.getByTestId('picker-current'));
+    await fireEvent.press(view.getByTestId('picker-21'));
+    expect(select).toHaveBeenLastCalledWith('21');
+    await view.rerender(content(true));
+    await fireEvent.press(view.getByText('Пункт 24'));
+    expect(select).toHaveBeenLastCalledWith('24');
+    expect(hiddenReads).toBe(0);
+  } finally {
+    Object.defineProperty(Platform, 'OS', os);
+  }
+});
 
 it('keeps task scopes readable and selectable after the container becomes narrower', async () => {
   const select = jest.fn();

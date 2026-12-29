@@ -34,6 +34,7 @@ import {
   readNativeCollectionSnapshot,
   writeNativeCollectionSnapshot,
 } from '../../cache/nativeSnapshotCache';
+import { reuseListRows } from '../../utils/reuseListRows';
 import { usePreferences } from '../../preferences/PreferencesContext';
 import {
   AccountLoading,
@@ -55,6 +56,7 @@ import {
   pluralizeFeedUnread,
 } from '../../feed/feedFormat';
 
+const postKey = (post: FeedPost) => post.id;
 const SEARCH_DEBOUNCE_MS = 300;
 const MANAGED_FILTERS: Array<{ id: FeedManagedStatus; label: string }> = [
   { id: 'draft', label: 'Черновики' },
@@ -135,20 +137,28 @@ export function NativeFeedInboxScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const requestRef = useRef(0);
-  const itemsLengthRef = useRef(0);
+  const pagePending = useRef(false);
   const serverOffsetRef = useRef(0);
   const itemsRef = useRef<FeedPost[]>([]);
   const unreadTotalRef = useRef(0);
   const debouncedQuery = useDebouncedValue(query);
-  itemsLengthRef.current = items.length;
-  itemsRef.current = items;
   unreadTotalRef.current = unreadTotal;
 
+  // An immediate next page must see the rows that belong to serverOffsetRef,
+  // even when React has not committed the previous page yet.
+  const commitItems = useCallback((next: FeedPost[], reuse = false) => {
+    itemsRef.current = reuse ? reuseListRows(itemsRef.current, next, postKey) : next;
+    setItems(itemsRef.current);
+  }, []);
+
   const loadPage = useCallback(async ({ reset = false }: { reset?: boolean } = {}) => {
+    // Repeated end events can arrive before loadingMore or refreshing is committed.
+    if (!reset && (offlineMode || pagePending.current)) return;
+    pagePending.current = true;
     const requestId = ++requestRef.current;
     const offset = reset ? 0 : serverOffsetRef.current;
     if (reset) {
-      if (itemsLengthRef.current > 0) setRefreshing(true);
+      if (itemsRef.current.length > 0) setRefreshing(true);
       else setLoading(true);
     } else {
       setLoadingMore(true);
@@ -187,7 +197,7 @@ export function NativeFeedInboxScreen() {
             tag,
           });
         cached = true;
-        setItems(nextItems);
+        commitItems(nextItems, true);
         serverOffsetRef.current = nextItems.length;
         setTotal(snapshot.data.signature === signature ? snapshot.data.total : nextItems.length);
         setUnreadTotal(snapshot.data.unreadTotal);
@@ -196,7 +206,8 @@ export function NativeFeedInboxScreen() {
     }
     if (offlineMode) {
       if (requestId === requestRef.current) {
-        if (!cached && reset) { setItems([]); setTotal(0); setError('Нет подключения и сохранённой ленты.'); }
+        pagePending.current = false;
+        if (!cached && reset) { commitItems([]); setTotal(0); setError('Нет подключения и сохранённой ленты.'); }
         setLoading(false);
         setRefreshing(false);
         setLoadingMore(false);
@@ -215,7 +226,7 @@ export function NativeFeedInboxScreen() {
         ));
         const nextItems = [...new Map((reset ? filtered : [...itemsRef.current, ...filtered]).map((post) => [post.id, post])).values()];
         serverOffsetRef.current = offset + payload.items.length;
-        setItems(nextItems);
+        commitItems(nextItems, reset);
         setTotal(payload.total);
         if (userId) {
           void writeNativeCollectionSnapshot('feed-inbox', userId, signature, {
@@ -241,7 +252,7 @@ export function NativeFeedInboxScreen() {
       if (requestId !== requestRef.current) return;
       const nextItems = [...new Map((reset ? payload.items : [...itemsRef.current, ...payload.items]).map((post) => [post.id, post])).values()];
       serverOffsetRef.current = offset + payload.items.length;
-      setItems(nextItems);
+      commitItems(nextItems, reset);
       setTotal(payload.total);
       const nextUnreadTotal = filter === 'all' && !debouncedQuery.trim()
         ? Number(payload.unread_total || 0)
@@ -263,7 +274,7 @@ export function NativeFeedInboxScreen() {
         // A failed filter/search switch must not keep the old list: the
         // stale serverOffset would otherwise page the NEW filter from the
         // middle and append its posts to a foreign list.
-        setItems([]);
+        commitItems([]);
         setTotal(0);
         serverOffsetRef.current = 0;
       }
@@ -272,12 +283,13 @@ export function NativeFeedInboxScreen() {
         : 'Не удалось загрузить ленту.'));
     } finally {
       if (requestId === requestRef.current) {
+        pagePending.current = false;
         setLoading(false);
         setRefreshing(false);
         setLoadingMore(false);
       }
     }
-  }, [categoryId, debouncedQuery, filter, offlineMode, tag, user?.id]);
+  }, [categoryId, commitItems, debouncedQuery, filter, offlineMode, tag, user?.id]);
 
   // Focus-scoped: initial mount, filter changes and returning to this screen
   // (stacked under a pushed post) all reload through the same callback.
@@ -304,10 +316,10 @@ export function NativeFeedInboxScreen() {
   }, []);
 
   const patchPost = useCallback((postId: string, patch: Partial<FeedPost>) => {
-    setItems((current) => current.map((item) => (
+    commitItems(itemsRef.current.map((item) => (
       item.id === postId ? { ...item, ...patch } : item
     )));
-  }, []);
+  }, [commitItems]);
 
   const handleReaction = useCallback(async (post: FeedPost, reactionType: FeedReactionId) => {
     if (offlineMode) return;
@@ -654,7 +666,7 @@ export function NativeFeedInboxScreen() {
           style={styles.list}
           testID="feed-post-list"
           data={items}
-          keyExtractor={(item) => item.id}
+          keyExtractor={postKey}
           keyboardShouldPersistTaps="handled"
           onScrollBeginDrag={() => setReactionPickerPostId('')}
           refreshing={refreshing}

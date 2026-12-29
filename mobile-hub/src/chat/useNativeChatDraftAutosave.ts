@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { createNativeChatDraftWriter, type NativeChatDraftContext } from './chatDrafts';
+import { createNativeChatDraftWriter, type NativeChatDraftContext, type UnconfirmedDelivery } from './chatDrafts';
 import { pinNativeChatDraftFiles, deleteUnreferencedChatFiles } from './nativeChatDraftFiles';
 import { enqueueNativeChatStorage } from './nativeChatStorageQueue';
 
@@ -74,6 +74,15 @@ export function useNativeChatDraftAutosave(
     return operation;
   }, [editor, enabled, text, userId, stableContext, fingerprint]);
 
+  // Persist the attempt before contacting the server. An app restart during
+  // the normal typing debounce must not lose the request id.
+  const persistDelivery = useCallback(async (unconfirmed: UnconfirmedDelivery) => {
+    if (!enabled || !userId || !editor.active) throw new Error('Черновик недоступен');
+    const pending = { text, context: { ...stableContext, unconfirmed } };
+    editor.pending = pending;
+    await editor.write(pending.text, pending.context);
+  }, [editor, enabled, userId, text, stableContext]);
+
   const lifecycle = useMemo(() => ({ flush: () => {} }), [editor]);
   useLayoutEffect(() => {
     lifecycle.flush = () => { if (editor.pending !== null) void saveNow(); };
@@ -117,5 +126,5 @@ export function useNativeChatDraftAutosave(
     }, 350);
     return () => { clearTimeout(timer); editor.revision += 1; };
   }, [editor, enabled, text, userId, saveNow, stableContext]);
-  return { saveNow, holdForSend, saved: saved?.editor === editor && saved.fingerprint === fingerprint && saved.revision === editor.revision };
+  return { saveNow, holdForSend, persistDelivery, saved: saved?.editor === editor && saved.fingerprint === fingerprint && saved.revision === editor.revision };
 }

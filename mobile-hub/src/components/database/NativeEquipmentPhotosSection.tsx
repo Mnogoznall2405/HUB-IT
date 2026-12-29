@@ -8,9 +8,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
+import { useWindowLayout } from '../layout/useWindowLayout';
 import {
   deleteEquipmentPhoto,
   listEquipmentPhotos,
@@ -339,7 +339,7 @@ export const NativeEquipmentPhotosSection = memo(function NativeEquipmentPhotosS
   const [captured, setCaptured] = useState<NativePickedFile | null>(null);
   const [capturedBusy, setCapturedBusy] = useState(false);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const narrowHeader = width / (fontScale || 1) < 340;
   const columns = width >= 560 ? 4 : width >= 388 ? 3 : 2;
   // Поворачивать могут и те, кто загружает, и проверяющие (право database.photo_verify).

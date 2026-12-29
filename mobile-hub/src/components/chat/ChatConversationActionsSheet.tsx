@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ChatConversationSummary } from '../../api/types';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
 import { ChatBottomSheet } from './ChatBottomSheet';
@@ -37,6 +37,7 @@ export function ChatConversationActionsSheet({
   onToggleMute,
   onToggleArchive,
   onMarkRead,
+  onSelect,
   onFolders,
 }: {
   conversation: ChatConversationSummary | null;
@@ -45,6 +46,7 @@ export function ChatConversationActionsSheet({
   onToggleMute: (conversation: ChatConversationSummary, mutedUntil?: string | null) => void;
   onToggleArchive: (conversation: ChatConversationSummary) => void;
   onMarkRead?: (conversation: ChatConversationSummary) => void;
+  onSelect?: (conversation: ChatConversationSummary) => void;
   onFolders: (conversation: ChatConversationSummary) => void;
 }) {
   const { styles, chatTokens } = useChatStyles(createStyles);
@@ -118,6 +120,11 @@ export function ChatConversationActionsSheet({
     },
   ];
 
+  if (onSelect) actions.unshift({
+    icon: 'checkbox-multiple-marked-outline',
+    label: 'Выбрать несколько',
+    onPress: () => onSelect(conversation),
+  });
   const hasReadTarget = conversation.last_message_id?.trim() || Number(conversation.last_message_seq) > 0;
   if (onMarkRead && Number(conversation.unread_count) > 0 && hasReadTarget) {
     actions.unshift({
@@ -133,11 +140,12 @@ export function ChatConversationActionsSheet({
       onClose={onClose}
       dismissAccessibilityLabel="Закрыть действия с диалогом"
       sheetStyle={styles.sheet}
+      contentStyle={styles.content}
     >
       <Text style={styles.title} numberOfLines={2} accessibilityRole="header">
         {conversation.title || 'Диалог'}
       </Text>
-      <View style={styles.actions}>
+      <ScrollView contentContainerStyle={styles.actions}>
         {actions.map((action) => (
           <Pressable
             key={action.label}
@@ -156,7 +164,7 @@ export function ChatConversationActionsSheet({
             <Text style={styles.actionText}>{action.label}</Text>
           </Pressable>
         ))}
-      </View>
+      </ScrollView>
       <Pressable
         onPress={onClose}
         style={({ pressed }) => [styles.cancel, pressed && styles.pressed]}
@@ -171,8 +179,10 @@ export function ChatConversationActionsSheet({
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   sheet: {
+    maxHeight: '90%',
     paddingBottom: 12,
   },
+  content: { flexShrink: 1 },
   title: {
     paddingHorizontal: 20,
     paddingTop: 8,

@@ -35,11 +35,15 @@ describe('native Chat theme', () => {
     expect(light.textPrimary).toBe('#111b21');
     expect(light.threadBg).toBe('#c5d7c9');
     expect(light.datePillBg).toBe('rgba(53,76,66,0.60)');
-    expect(dark.panelBg).toBe('#17212b');
+    expect(dark.panelBg).toBe('#121a24');
     expect(dark.textPrimary).toBe('#f2f5f7');
-    expect(dark.threadBg).toBe('#0e1621');
-    expect(dark.datePillBg).toBe('rgba(23,33,43,0.85)');
+    expect(dark.threadBg).toBe('#0a111a');
+    expect(dark.datePillBg).toBe('rgba(18,26,36,0.85)');
     expect(dark.warningBg).not.toBe(light.warningBg);
+    expect(luminance(dark.threadBg)).toBeLessThan(luminance(dark.bubbleOtherBg));
+    expect(contrast(dark.textSecondary, dark.sidebarBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(dark.bubbleOwnMetaText, dark.bubbleOwnBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(dark.bubbleOtherMetaText, dark.bubbleOtherBg)).toBeGreaterThanOrEqual(4.5);
   });
 
   for (const scheme of ['light', 'dark'] as const) {
@@ -71,7 +75,7 @@ describe('native Chat theme', () => {
 
     expect(StyleSheet.flatten(view.getByTestId('chat-theme-probe').props.style)).toMatchObject({
       color: '#f2f5f7',
-      backgroundColor: '#17212b',
+      backgroundColor: '#121a24',
     });
   });
 });

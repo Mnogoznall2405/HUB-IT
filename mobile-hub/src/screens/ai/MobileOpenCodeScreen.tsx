@@ -1,9 +1,8 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { Cover } from '../../components/ui/WorkspaceVisuals';
+import { AssistantSphere } from './AssistantSphere';
 import { useIsFocused } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Keyboard,
   Platform,
   type KeyboardEvent,
@@ -68,7 +67,7 @@ function CenteredState({
   icon,
   title,
   detail,
-  busy = false,
+  loadingPhase,
   retryLabel,
   onRetry,
 }: {
@@ -76,19 +75,15 @@ function CenteredState({
   icon: string;
   title: string;
   detail: string;
-  busy?: boolean;
+  loadingPhase?: Phase;
   retryLabel?: string;
   onRetry?: () => void;
 }) {
   return (
     <ScrollView contentContainerStyle={styles.statePane}>
-      {busy ? <View style={styles.wave}>
-        <Cover art="frequency" height={92} />
-        <Text style={{ color: '#fff', fontFamily: 'Manrope', fontSize: 23, fontWeight: '800' }}>OpenCode</Text>
-      </View> : <View style={[styles.stateIcon, { backgroundColor: tokens.accentSoft }]}>
+      {loadingPhase ? <AssistantSphere phase={loadingPhase} /> : <View style={[styles.stateIcon, { backgroundColor: tokens.accentSoft }]}>
         <MaterialCommunityIcons name={icon as never} size={34} color={tokens.accentText} accessible={false} />
       </View>}
-      {busy ? <ActivityIndicator color={tokens.accentText} /> : null}
       <Text accessibilityLiveRegion="polite" style={[styles.stateTitle, { color: tokens.textPrimary }]}>{title}</Text>
       <Text style={[styles.stateDetail, { color: tokens.textSecondary }]}>{detail}</Text>
       {retryLabel && onRetry ? (
@@ -295,7 +290,7 @@ function MobileOpenCodeSession({
             icon="code-tags"
             title="Открываем OpenCode…"
             detail={phase === 'bootstrap' ? 'Подключаем общий диалог.' : 'Загружаем интерфейс ассистента.'}
-            busy
+            loadingPhase={phase}
           />
         </View>
       ) : null}
@@ -429,7 +424,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  wave: { width: '100%', maxWidth: 430, borderRadius: 24, overflow: 'hidden', padding: 17, paddingTop: 96, backgroundColor: '#123562' },
   stateTitle: { fontSize: 20, fontWeight: '800', fontFamily: 'Manrope', textAlign: 'center' },
   stateDetail: { fontSize: 14, lineHeight: 20, textAlign: 'center' },
   retryButton: {

@@ -1,13 +1,14 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Pressable, Text } from 'react-native';
+import { Platform, Pressable, Text } from 'react-native';
 import { PreferencesProvider, usePreferences } from './PreferencesContext';
 import { DEFAULT_PREFERENCES, normalizePreferencePayload } from './preferenceNormalizers';
 import * as api from '../api/settingsApi';
 import * as cache from './preferenceCache';
 
 let mockOffline = true;
+let mockRestoring = false;
 let mockUser = 1;
-jest.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: mockUser }, offlineMode: mockOffline }) }));
+jest.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: { id: mockUser }, offlineMode: mockOffline, loading: mockRestoring }) }));
 jest.mock('../api/settingsApi', () => ({ getMySettings: jest.fn(), updateMySettings: jest.fn() }));
 jest.mock('./preferenceCache', () => ({ cachePreferences: jest.fn(), readCachedPreferences: jest.fn(), readPendingPreferences: jest.fn(), writePendingPreferences: jest.fn(), readHomePins: jest.fn(async () => []), writeHomePins: jest.fn(async () => undefined) }));
 function Controls() {
@@ -79,4 +80,41 @@ it('masks the previous account preferences while the next account cache is still
   await act(async () => finish({ ...DEFAULT_PREFERENCES }));
   await waitFor(() => expect(cache.readCachedPreferences).toHaveBeenCalledWith(2));
   expect(view.getByTestId('theme').props.children).toBe('light');
+});
+
+it.each([
+  ['dark', false], ['light', false], ['system', false], ['dark', true],
+] as const)('keeps the Android startup theme until the %s user cache resolves (restoring %s)', async (mode, restoring) => {
+  const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+  mockUser = 0;
+  mockRestoring = restoring;
+  let shared!: (value: typeof DEFAULT_PREFERENCES) => void;
+  let scoped!: (value: typeof DEFAULT_PREFERENCES) => void;
+  jest.mocked(cache.readCachedPreferences)
+    .mockImplementationOnce(() => new Promise(resolve => { shared = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { scoped = resolve; }));
+  const frames: string[] = [];
+  function ReadTheme() {
+    frames.push(usePreferences().preferences.theme_mode);
+    return null;
+  }
+  const screen = () => <PreferencesProvider><ReadTheme /></PreferencesProvider>;
+  try {
+    const view = await render(screen());
+    expect(frames).toEqual(expect.arrayContaining(['dark']));
+    expect(frames).not.toContain('light');
+    await act(async () => shared({ ...DEFAULT_PREFERENCES, theme_mode: restoring ? 'light' : mode }));
+    if (restoring) expect(frames).not.toContain('light');
+    expect(frames.at(-1)).toBe(mode);
+    frames.length = 0;
+    mockUser = 1;
+    mockRestoring = false;
+    await view.rerender(screen());
+    await waitFor(() => expect(cache.readCachedPreferences).toHaveBeenCalledWith(1));
+    expect([...new Set(frames)]).toEqual([mode]);
+    await act(async () => scoped({ ...DEFAULT_PREFERENCES, theme_mode: mode }));
+    expect([...new Set(frames)]).toEqual([mode]);
+    await view.unmount();
+  } finally { mockRestoring = false; Object.defineProperty(Platform, 'OS', platform); }
 });

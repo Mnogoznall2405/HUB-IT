@@ -9,7 +9,7 @@ jest.mock('../../chat/nativeChatDraftFiles', () => ({
 }));
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { router } from 'expo-router';
-import { Alert, AppState, FlatList, Image, Platform, StyleSheet } from 'react-native';
+import { Alert, AppState, BackHandler, FlatList, Image, Platform, StyleSheet } from 'react-native';
 import * as chatApi from '../../api/chatApi';
 import { setActiveNativeChatConversationId } from '../../chat/chatActiveConversation';
 import { queueIncomingShare } from '../../share/incomingShare';
@@ -192,6 +192,11 @@ const restoreFocusEffects = (records: typeof mockFocusEffects) => {
   });
 };
 
+import * as deliveryOptions from '../../api/chatDeliveryOptions';
+jest.mock('../../api/chatDeliveryOptions', () => ({
+  deliveryCapabilities: jest.fn(), scheduleText: jest.fn(), sendQuietText: jest.fn(),
+  scheduledTexts: jest.fn(), cancelScheduledText: jest.fn(),
+}));
 const mockedChatApi = chatApi as jest.Mocked<typeof chatApi>;
 
 describe('native Chat screens', () => {
@@ -377,13 +382,13 @@ describe('native Chat screens', () => {
     mockedChatApi.toggleReaction.mockResolvedValue([
       { emoji: '👍', count: 1, user_ids: [1], reacted_by_me: true },
     ]);
-    mockedChatApi.searchMessages.mockResolvedValue([{
+    mockedChatApi.searchMessages.mockResolvedValue({ items: [{
       id: 'message-search',
       conversation_id: 'conversation-1',
       sender_user_id: 2,
       sender: { id: 2, username: 'maria', full_name: 'Мария Иванова' },
       body_text: 'Найденное сообщение',
-    }]);
+    }], has_more: false });
     mockedChatApi.forwardMessage.mockResolvedValue({
       id: 'message-forwarded',
       conversation_id: 'conversation-1',
@@ -493,7 +498,7 @@ describe('native Chat screens', () => {
       ],
       has_more: false,
       next_cursor: null,
-    });
+    }, expect.objectContaining({ removedConversationIds: [], isCurrent: expect.any(Function) }));
   });
 
   it('finishes the initial state offline when no conversation snapshot exists', async () => {
@@ -570,6 +575,47 @@ describe('native Chat screens', () => {
     });
   });
 
+  it('keeps inbox rows attached after Android back from scrolled history without a refetch', async () => {
+    const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const back = jest.spyOn(BackHandler, 'addEventListener');
+    try {
+      const stack = (open: boolean) => (
+        <>
+          <NativeChatInboxScreen />
+          {open && <NativeChatThreadScreen conversationId="conversation-1" />}
+        </>
+      );
+      const view = await render(stack(false));
+      await fireEvent.press(await view.findByLabelText(/^Мария Иванова/));
+      expect(router.push).toHaveBeenCalledTimes(1);
+      const inboxEffects = [...mockFocusEffects];
+      await act(async () => { blurFocusEffects(inboxEffects); });
+      back.mockClear();
+      await view.rerender(stack(true));
+      await view.findByText('Первое сообщение');
+      await fireEvent.scroll(view.getByTestId('native-chat-message-list'), {
+        nativeEvent: { contentOffset: { y: 180 } },
+      });
+      mockedChatApi.markConversationRead.mockClear();
+      const handleBack = back.mock.calls.findLast(([event]) => event === 'hardwareBackPress')![1];
+      await act(async () => {
+        expect(handleBack({ type: 'hardwareBackPress', timeStamp: Date.now() })).toBe(true);
+      });
+      expect(router.back).toHaveBeenCalledTimes(1);
+      expect(mockedChatApi.markConversationRead).not.toHaveBeenCalled();
+      await act(async () => { restoreFocusEffects(inboxEffects); });
+      await view.rerender(stack(false));
+      expect(view.getByText('Мария Иванова')).toBeTruthy();
+      expect(mockedChatApi.getConversationPage).toHaveBeenCalledTimes(1);
+      // Jest cannot detach an Android fragment. Check the effective native list policy.
+      expect(view.getByTestId('native-chat-inbox-list').props.removeClippedSubviews).toBe(false);
+    } finally {
+      back.mockRestore();
+      Object.defineProperty(Platform, 'OS', os);
+    }
+  });
+
   it('creates a direct chat without loading the AI bot catalog', async () => {
     mockedChatApi.getChatUsers.mockResolvedValueOnce([
       { id: 7, username: 'petrov', full_name: 'Иван Петров' },
@@ -606,6 +652,10 @@ describe('native Chat screens', () => {
     await waitFor(() => {
       expect(mockedChatApi.getChatUsers).toHaveBeenCalledWith({ query: 'Сидоров', limit: 50 });
     });
+    await view.findByLabelText('Открыть диалог с Алексей Сидоров');
+    await fireEvent.press(view.getByLabelText('Очистить поиск пользователей'));
+    expect(view.getByLabelText('Открыть диалог с Иван Петров')).toBeTruthy();
+    await fireEvent.changeText(view.getByLabelText('Поиск пользователей'), 'Сидоров');
     await fireEvent.press(view.getByLabelText('Открыть диалог с Алексей Сидоров'));
 
     await waitFor(() => expect(mockedChatApi.createDirectConversation).toHaveBeenCalledWith(88));
@@ -819,6 +869,27 @@ describe('native Chat screens', () => {
     await view.unmount();
     load.mockRestore();
     writer.mockRestore();
+  });
+
+  it('isolates an unsent draft when switching accounts and reading the new draft fails', async () => {
+    const drafts = require('../../chat/chatDrafts') as typeof import('../../chat/chatDrafts');
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Первое сообщение');
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Только первому пользователю');
+    const read = jest.spyOn(drafts, 'getNativeChatDraftState').mockRejectedValueOnce(new Error('Read failed'));
+    try {
+      mockChatUserId = 2;
+      await view.rerender(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await view.findByText(/Не удалось прочитать черновик/);
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('');
+      await view.unmount();
+      expect(await drafts.getNativeChatDraft(1, 'conversation-1')).toBe('Только первому пользователю');
+      expect(await drafts.getNativeChatDraft(2, 'conversation-1')).toBeFalsy();
+    } finally {
+      read.mockRestore();
+      mockChatUserId = 1;
+      await drafts.clearNativeChatDraft(1, 'conversation-1');
+    }
   });
 
   it('does not autosave an empty editor after a transient chat draft read failure', async () => {
@@ -1708,6 +1779,22 @@ describe('native Chat screens', () => {
     ));
   });
 
+  it('opens actions by the tap and dismisses from the full backdrop without starting a reply', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const text = 'Первое сообщение';
+    await fireEvent.press(await view.findByText(text), { nativeEvent: { pageX: 45, pageY: 100 } });
+    const viewport = view.getByTestId('chat-message-actions-viewport');
+    await fireEvent(viewport, 'layout', { nativeEvent: { layout: { width: 360, height: 740 } } });
+    const card = view.getByTestId('chat-message-actions-card');
+    expect(StyleSheet.flatten(card.props.style).top).toBeGreaterThan(100);
+    const backdrop = view.getByLabelText('Закрыть действия с сообщением');
+    expect(backdrop.parent).toBe(viewport);
+    await fireEvent.press(backdrop);
+    expect(view.queryByTestId('chat-message-actions-viewport')).toBeNull();
+    expect(view.getByText(text)).toBeTruthy();
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+  });
+
   it('replies to a message through the visible actions menu', async () => {
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
@@ -2027,6 +2114,22 @@ describe('native Chat screens', () => {
     expect(view.getByText('Своё сообщение')).toBeTruthy();
   });
 
+  it('uses the current reaction when holding another tile of the same album', async () => {
+    const base = await mockedChatApi.getMessagesPage('conversation-1');
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce({ ...base, items: [{
+      ...base.items[0], kind: 'file', attachments: [1, 2].map(n => ({
+        id: 'photo-' + n, kind: 'image' as const, file_name: n + '.jpg', mime_type: 'image/jpeg',
+        original_url: '/api/v1/chat/photo-' + n + '.jpg',
+      })),
+    }] });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent(await view.findByLabelText('Открыть фото 1.jpg'), 'longPress');
+    await fireEvent.press(view.getByLabelText('Добавить реакцию 👍'));
+    expect(await view.findByText('👍 1')).toBeTruthy();
+    await fireEvent(view.getByLabelText('Открыть фото 2.jpg'), 'longPress');
+    expect(view.getByLabelText('Убрать реакцию 👍')).toBeTruthy();
+  });
+
   it('filters the reaction authors without changing reactions', async () => {
     const base = await mockedChatApi.getMessagesPage('conversation-1');
     mockedChatApi.getMessagesPage.mockResolvedValueOnce({ ...base, items: [{
@@ -2175,22 +2278,90 @@ describe('native Chat screens', () => {
     expect(view.queryByLabelText('Перейти к сообщению: Найденное сообщение')).toBeNull();
   });
 
-  it('searches a day without text, steps through hits and returns to the list without refetching', async () => {
+  it.each(['Ответить', 'Цитировать фрагмент', 'Изменить'])('reveals the editor after %s on a search hit', async action => {
+    const editing = action === 'Изменить';
+    const hit = {
+      id: 'hit-1', conversation_id: 'conversation-1', sender_user_id: editing ? 1 : 2,
+      is_own: editing, kind: 'text' as const, body_text: 'Искомый текст', created_at: new Date().toISOString(),
+    };
+    const page = { items: [hit], has_more: false, has_older: false, has_newer: false, cursor_invalid: false,
+      older_cursor_message_id: null, newer_cursor_message_id: null, viewer_last_read_message_id: null, viewer_last_read_at: null };
+    mockedChatApi.getMessagesPage.mockResolvedValue(page);
+    mockedChatApi.getThreadBootstrap.mockImplementation(async (_id, options) => ({
+      ...page, initial_anchor_mode: options?.focusMessageId ? 'message' : 'bottom',
+      initial_anchor_message_id: options?.focusMessageId ?? null,
+    }));
+    mockedChatApi.searchMessages.mockResolvedValueOnce({ items: [hit], has_more: false });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Искомый текст');
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Черновик');
+    await fireEvent.press(view.getByLabelText('Поиск в диалоге'));
+    await fireEvent.changeText(view.getByLabelText('Поиск сообщений в диалоге'), 'Искомый');
+    await fireEvent.press(view.getByLabelText('Найти сообщения'));
+    await fireEvent.press(await view.findByLabelText('Перейти к сообщению: Искомый текст'));
+    await view.findByLabelText('Все результаты');
+    await fireEvent.press(view.getByText('Искомый текст'));
+    await fireEvent.press(await view.findByLabelText(action));
+    const quoting = action === 'Цитировать фрагмент';
+    if (quoting) {
+      await fireEvent(view.getByLabelText('Текст для цитирования'), 'selectionChange', {
+        nativeEvent: { selection: { start: 0, end: 7 } },
+      });
+      await fireEvent.press(view.getByLabelText('Ответить с цитатой'));
+    }
+    expect(view.queryAllByLabelText('Все результаты')).toHaveLength(0);
+    expect(view.getByLabelText('Текст сообщения').props.value).toBe(
+      editing ? hit.body_text : quoting ? '> Искомый\n\nЧерновик' : 'Черновик',
+    );
+    if (editing) {
+      await fireEvent.press(view.getByLabelText('Отменить редактирование'));
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('Черновик');
+    }
+  });
+
+  it('keeps the original history and search list when a hit is no longer available', async () => {
+    mockedChatApi.searchMessages.mockResolvedValueOnce({
+      items: [{ id: 'gone', conversation_id: 'conversation-1', sender_user_id: 2, body_text: 'Старый текст' }],
+      has_more: false,
+    });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Первое сообщение');
+    await fireEvent.press(view.getByLabelText('Поиск в диалоге'));
+    await fireEvent.changeText(view.getByLabelText('Поиск сообщений в диалоге'), 'Старый');
+    await fireEvent.press(view.getByLabelText('Найти сообщения'));
+    const hit = 'Перейти к сообщению: Старый текст';
+    await fireEvent.press(await view.findByLabelText(hit));
+    expect(view.queryByLabelText('Все результаты')).toBeNull();
+    expect(view.getByLabelText(hit)).toBeTruthy();
+    expect(view.getByText('Первое сообщение')).toBeTruthy();
+  });
+
+  it.each([false, true])('searches a day and steps through hits across pages (paginated=%s)', async paginated => {
     const hits = ['first', 'second'].map(id => ({
       id, conversation_id: 'conversation-1', sender_user_id: 2, body_text: id, created_at: new Date().toISOString(),
     }));
-    mockedChatApi.searchMessages.mockResolvedValueOnce(hits);
+    mockedChatApi.searchMessages.mockResolvedValueOnce({
+      items: paginated ? [hits[0]] : hits, has_more: paginated, total_count: 2,
+    });
+    if (paginated) mockedChatApi.searchMessages.mockResolvedValueOnce({ items: [hits[1]], has_more: false, total_count: 2 });
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
     await view.findByText('Первое сообщение');
+    mockedChatApi.getThreadBootstrap.mockImplementation(async (id, options) => ({
+      ...await mockedChatApi.getMessagesPage(id, { limit: 80 }),
+      items: hits.filter(item => item.id === options?.focusMessageId),
+      initial_anchor_mode: 'message' as const,
+      initial_anchor_message_id: options?.focusMessageId ?? null,
+    }));
     await fireEvent.press(view.getByLabelText('Поиск в диалоге'));
     await fireEvent.press(view.getByLabelText('Поиск по дате'));
     await fireEvent.press(view.getByText(/^Показать за /));
     await fireEvent.press(await view.findByLabelText('Перейти к сообщению: first'));
     await fireEvent.press(await view.findByLabelText('Раньше'));
     expect(await view.findByText('2 из 2')).toBeTruthy();
+    expect(await view.findByLabelText(/Результат поиска.*second/)).toBeTruthy();
     await fireEvent.press(view.getByLabelText('Все результаты'));
     expect(view.getByLabelText('Перейти к сообщению: second')).toBeTruthy();
-    expect(mockedChatApi.searchMessages).toHaveBeenCalledTimes(1);
+    expect(mockedChatApi.searchMessages).toHaveBeenCalledTimes(paginated ? 2 : 1);
     expect(mockedChatApi.searchMessages).toHaveBeenCalledWith('conversation-1', '', expect.any(Date));
   });
 
@@ -2258,7 +2429,7 @@ describe('native Chat screens', () => {
   });
 
   it('shows an explicit empty state after a completed message search', async () => {
-    mockedChatApi.searchMessages.mockResolvedValueOnce([]);
+    mockedChatApi.searchMessages.mockResolvedValueOnce({ items: [], has_more: false });
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
     await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
@@ -2759,18 +2930,20 @@ describe('native Chat screens', () => {
     expect(view.getByText('отчёт')).toBeTruthy();
   });
 
-  it('selects a message on long press and adds the next tap', async () => {
+  it('opens actions on hold and only selects after the explicit command', async () => {
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
     await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
-    await fireEvent(view.getByText('Первое сообщение'), 'longPress');
+    await fireEvent(view.getByText('Первое сообщение'), 'longPress', { nativeEvent: { pageX: 90, pageY: 235 } });
+    expect(view.queryByLabelText('Готово')).toBeNull();
+    await fireEvent.press(await view.findByLabelText('Выбрать'));
     await waitFor(() => expect(view.getByLabelText('Готово')).toBeTruthy());
     await fireEvent.press(view.getByText('Второе сообщение'));
     expect(view.getByText('2')).toBeTruthy();
     expect(view.getByLabelText('Переслать')).toBeTruthy();
   });
 
-  it('opens an in-app photo viewer instead of the system alert', async () => {
+  it.each(['tap', 'hold'])('opens a photo on tap or its message actions on hold (%s)', async (gesture) => {
     mockedChatApi.getMessagesPage.mockResolvedValueOnce({
       items: [{
         id: 'message-photo',
@@ -2799,6 +2972,15 @@ describe('native Chat screens', () => {
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
 
     await waitFor(() => expect(view.getByLabelText('Открыть фото photo.jpg')).toBeTruthy());
+    if (gesture === 'hold') {
+      await fireEvent(view.getByLabelText('Открыть фото photo.jpg'), 'longPress', {
+        stopPropagation: jest.fn(), nativeEvent: { pageX: 120, pageY: 210 },
+      });
+      expect(view.getByLabelText('Выбрать')).toBeTruthy();
+      expect(view.queryByLabelText('Готово')).toBeNull();
+      expect(view.queryByLabelText('Закрыть просмотр')).toBeNull();
+      return;
+    }
     await fireEvent.press(view.getByLabelText('Открыть фото photo.jpg'));
     expect(view.getByLabelText('Закрыть просмотр')).toBeTruthy();
     expect(view.getByLabelText('Открыть')).toBeTruthy();
@@ -3259,12 +3441,39 @@ describe('native Chat screens', () => {
     await fireEvent.press(view.getByLabelText('Галерея Файлы'));
     await view.findByLabelText('Открыть файл Заявка.docx');
     const loads = mockedChatApi.getConversationAttachments.mock.calls.length;
-    await fireEvent.changeText(view.getByLabelText('Поиск в загруженных файлах'), 'СМЕТА');
+    await fireEvent.changeText(view.getByLabelText('Поиск файлов по всей истории'), 'СМЕТА');
     expect(view.queryByLabelText('Открыть файл Заявка.docx')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Очистить поиск файлов'));
+    expect(view.getByLabelText('Открыть файл Заявка.docx')).toBeTruthy();
     expect(mockedChatApi.getConversationAttachments).toHaveBeenCalledTimes(loads);
     await fireEvent.press(view.getByLabelText('Открыть файл Смета.pdf'));
     expect(await view.findByText('Смета.pdf')).toBeTruthy();
     expect(view.queryByLabelText('Закрыть просмотр')).toBeNull();
+  });
+
+  it('keeps file search and loaded rows when an older page fails and is retried', async () => {
+    let attempts = 0;
+    mockedChatApi.getConversationAttachments.mockImplementation(async (_id, options = {}) => {
+      if (options.kind !== 'file') return { items: [], has_more: false, next_before_attachment_id: null };
+      const older = Boolean(options.beforeAttachmentId);
+      if (older && attempts++ === 0) throw new Error('offline');
+      return {
+        items: [{ id: older ? 'older' : 'latest', message_id: 'm', kind: 'file',
+          file_name: older ? 'Смета.xlsx' : 'Акт.pdf' }],
+        has_more: !older, next_before_attachment_id: older ? null : 'latest',
+      };
+    });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.press(await view.findByLabelText('Информация о чате Мария Иванова'));
+    await fireEvent.press(view.getByLabelText('Галерея Файлы'));
+    await view.findByLabelText('Открыть файл Акт.pdf');
+    await fireEvent.changeText(view.getByLabelText('Поиск файлов по всей истории'), 'смета');
+    await fireEvent.press(view.getByLabelText('Загрузить ещё файлы'));
+    await fireEvent.press(await view.findByText('Повторить загрузку'));
+    expect(await view.findByLabelText('Открыть файл Смета.xlsx')).toBeTruthy();
+    expect(view.queryByLabelText('Открыть файл Акт.pdf')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Очистить поиск файлов'));
+    expect(view.getByLabelText('Открыть файл Акт.pdf')).toBeTruthy();
   });
 
   it('switches conversation gallery tabs in the info sheet', async () => {
@@ -3362,11 +3571,421 @@ describe('native Chat screens', () => {
     expect(view.getAllByTestId('chat-voice-bar', { includeHiddenElements: true }).length).toBe(32);
   });
 
+  it('only edits appearance after loading the saved preferences', async () => {
+    const store = require('expo-secure-store') as typeof import('expo-secure-store');
+    let finish!: (value: string) => void;
+    const read = store.getItemAsync;
+    const original = jest.mocked(read).getMockImplementation()!;
+    jest.mocked(read).mockImplementation((key, options) => key === 'chat.look.v1.1'
+      ? new Promise<string>(resolve => { finish = resolve; }) : original(key, options));
+    try {
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await fireEvent.press(await view.findByLabelText('Настройки диалога'));
+      expect(view.queryByLabelText('Применить оформление')).toBeNull();
+      await act(async () => finish(JSON.stringify({ quickReaction: '🔥', fontSize: 20 })));
+      expect((await view.findByLabelText('Размер текста 20')).props.accessibilityState.selected).toBe(true);
+      expect(view.getByLabelText('Быстрая реакция 🔥').props.accessibilityState.selected).toBe(true);
+    } finally { jest.mocked(read).mockImplementation(original); }
+  });
+
+  it('changes the double-tap reaction and type size from the chat header', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Первое сообщение');
+    await fireEvent.press(view.getByLabelText('Настройки диалога'));
+    await fireEvent.press(view.getByLabelText('Быстрая реакция 🔥'));
+    await fireEvent.press(view.getByLabelText('Размер текста 18'));
+    await fireEvent.press(view.getByLabelText('Фон Море'));
+    await fireEvent.press(view.getByLabelText('Применить оформление'));
+    await waitFor(() => expect(view.queryAllByLabelText('Применить оформление').length).toBe(0));
+    expect(StyleSheet.flatten(view.getByLabelText('Текст сообщения').props.style).fontSize).toBe(18);
+    const tap = { nativeEvent: { pageX: 75, pageY: 115 } };
+    await fireEvent.press(view.getByText('Первое сообщение'), tap);
+    await fireEvent.press(view.getByLabelText('Закрыть действия с сообщением'), tap);
+    expect(mockedChatApi.toggleReaction).toHaveBeenCalledWith('conversation-1', 'message-1', '🔥');
+  });
+
+  it('shows the HTTP acknowledgement of a quiet message even without a socket event', async () => {
+    const real = jest.requireActual<typeof deliveryOptions>('../../api/chatDeliveryOptions');
+    const api = require('../../api/client').default as typeof import('../../api/client').default;
+    const post = jest.spyOn(api, 'post').mockResolvedValueOnce({ data: {
+      id: 'quiet-id', conversation_id: 'conversation-1', conversation_seq: 12, kind: 'text',
+      body: 'Текст без сокета', sender: { id: 1, username: 'mobile-user' },
+      created_at: new Date().toISOString(), is_own: true, attachments: [], reactions: [],
+    } });
+    try {
+      jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: false, safeSchedule: false, quiet: true });
+      jest.mocked(deliveryOptions.sendQuietText).mockImplementationOnce(real.sendQuietText);
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await view.findByText('Первое сообщение');
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Текст без сокета');
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Отправить без push-уведомления'));
+      await waitFor(() => expect(view.getByLabelText('Текст сообщения').props.value).toBe(''));
+      expect(post.mock.calls[0][0]).toBe('/chat/conversations/conversation-1/messages/silent');
+      expect(view.queryAllByText('Текст без сокета')).toHaveLength(1);
+    } finally { post.mockRestore(); }
+  });
+
+  it('allows queue inspection but does not offer unsafe scheduling on older servers', async () => {
+    const real = jest.requireActual<typeof deliveryOptions>('../../api/chatDeliveryOptions');
+    const api = require('../../api/client').default as typeof import('../../api/client').default;
+    const get = jest.spyOn(api, 'get').mockResolvedValue({ data: { scheduled_messages_enabled: true } });
+    try {
+      jest.mocked(deliveryOptions.deliveryCapabilities).mockImplementation(real.deliveryCapabilities);
+      jest.mocked(deliveryOptions.scheduledTexts).mockResolvedValueOnce([]);
+      const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Отчёт позже');
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await view.findByLabelText('Отложенные сообщения');
+      expect(view.queryAllByLabelText('Запланировать отправку')).toHaveLength(0);
+      await fireEvent.press(view.getByLabelText('Отложенные сообщения'));
+      await view.findByText('Нет отложенных сообщений');
+      expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+    } finally { get.mockRestore(); }
+  });
+
+  it('retries the same schedule key and timestamp after losing the response and reopening the chat', async () => {
+    const real = jest.requireActual<typeof deliveryOptions>('../../api/chatDeliveryOptions');
+    const api = require('../../api/client').default as typeof import('../../api/client').default;
+    const put = jest.spyOn(api, 'put').mockRejectedValueOnce(new Error('timeout'))
+      .mockImplementationOnce(async (_url, data) => ({ data: {
+        ...data as object, id: 'later', conversation_id: 'conversation-1', status: 'scheduled',
+      } }) as never);
+    const post = jest.spyOn(api, 'post').mockRejectedValue(new Error('unsafe POST'));
+    try {
+      jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: false });
+      jest.mocked(deliveryOptions.scheduleText).mockImplementation(real.scheduleText);
+      jest.mocked(deliveryOptions.scheduledTexts).mockResolvedValue([]);
+      let view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Напомнить завтра');
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Через 15 мин'));
+      await fireEvent.press(view.getByLabelText('Запланировать отправку'));
+      await view.findByText(/Нет подтверждения/);
+      await view.unmount();
+      view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+      await view.findByDisplayValue('Напомнить завтра');
+      await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+      await fireEvent.press(await view.findByText('Отмена'));
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Повторить запрос'));
+      await waitFor(() => expect(view.getByLabelText('Текст сообщения').props.value).toBe(''));
+      expect(put).toHaveBeenCalledTimes(2);
+      expect(put.mock.calls[0][0]).toMatch(/^\/chat\/conversations\/conversation-1\/scheduled\/mobile-.+/);
+      expect(put.mock.calls[1]).toEqual(put.mock.calls[0]);
+      expect(post).not.toHaveBeenCalled();
+      expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+    } finally { post.mockRestore(); put.mockRestore(); }
+  });
+
+  it('waits for durable delivery id storage even if the autosave timer fires behind another write', async () => {
+    const storage = require('../../chat/nativeChatStorageQueue') as typeof import('../../chat/nativeChatStorageQueue');
+    const secure = require('expo-secure-store') as typeof import('expo-secure-store');
+    const write = jest.mocked(secure.setItemAsync);
+    const original = write.getMockImplementation()!;
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: false });
+    const request = jest.mocked(deliveryOptions.scheduleText).mockResolvedValue({ status: 'scheduled', when: new Date() });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Первое сообщение');
+    let unblock!: () => void;
+    const blocked = storage.enqueueNativeChatStorage(() => new Promise<void>(resolve => { unblock = resolve; }));
+    try {
+      write.mockImplementation(async (key, value, options) => {
+        if (key === storage.CHAT_DRAFT_STORAGE_KEY && value.includes('"unconfirmed"')) throw new Error('disk full');
+        return original(key, value, options);
+      });
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Не терять ключ');
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Запланировать отправку'));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 430)); });
+      expect(request).not.toHaveBeenCalled();
+      await act(async () => { unblock(); await blocked; await storage.waitForNativeChatStorage(); });
+      await view.findByText(/Не удалось сохранить черновик/);
+      expect(request).not.toHaveBeenCalled();
+      await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+      expect(view.getByLabelText('Текст сообщения').props.value).toBe('Не терять ключ');
+    } finally { unblock(); await blocked; write.mockImplementation(original); }
+  });
+
+  it('allows a new time after the server rejects an expired unconfirmed schedule', async () => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: false });
+    const request = jest.mocked(deliveryOptions.scheduleText)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockRejectedValueOnce({ response: { status: 422, data: { detail: 'Время отправки должно быть в будущем' } } })
+      .mockResolvedValueOnce({ status: 'scheduled', when: new Date() });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Отправить позже');
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText('Запланировать отправку'));
+    await fireEvent.press(await view.findByLabelText('Повторить запрос'));
+    await fireEvent.press(await view.findByLabelText('Через 15 мин'));
+    await fireEvent.press(view.getByLabelText('Запланировать отправку'));
+    expect(request.mock.calls[2][1]).toBe('Отправить позже');
+    expect(request.mock.calls[2][3]).not.toBe(request.mock.calls[0][3]);
+  });
+
+  it('does not silently recreate or clear a schedule changed on another device', async () => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: true });
+    const request = jest.mocked(deliveryOptions.scheduleText)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockRejectedValueOnce({ response: { status: 409 } });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Перенесено в вебе');
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText('Запланировать отправку'));
+    await view.findByText(/Нет подтверждения/);
+    await fireEvent.press(view.getByLabelText('Повторить запрос'));
+    await view.findByText(/изменилось на сервере/);
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+    expect(view.queryByLabelText('Запланировать отправку')).toBeNull();
+    expect(view.queryByLabelText('Отправить без push-уведомления')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+    expect(view.getByLabelText('Текст сообщения').props.value).toBe('Перенесено в вебе');
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps quiet delivery and its request key across a restart without switching to scheduled delivery', async () => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: true });
+    const request = jest.mocked(deliveryOptions.sendQuietText)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ id: 'm2', conversation_id: 'conversation-1', sender_user_id: 1, body_text: 'Мой ответ', is_own: true });
+    let view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Мой ответ');
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText('Отправить без push-уведомления'));
+    await view.findByText('timeout');
+    await view.unmount();
+    view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByDisplayValue('Мой ответ');
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await view.findByLabelText('Отправить без push-уведомления');
+    expect(view.queryByLabelText('Запланировать отправку')).toBeNull();
+    await fireEvent.press(view.getByLabelText('Отправить без push-уведомления'));
+    await waitFor(() => expect(view.getByLabelText('Текст сообщения').props.value).toBe(''));
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['quiet', 'schedule'])('keeps the %s attempt through whitespace edits, a restart and an ordinary tap', async kind => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: true });
+    const quiet = jest.mocked(deliveryOptions.sendQuietText).mockRejectedValue(new Error('timeout'));
+    const schedule = jest.mocked(deliveryOptions.scheduleText).mockRejectedValue(new Error('timeout'));
+    const action = kind === 'quiet' ? 'Отправить без push-уведомления' : 'Запланировать отправку';
+    let view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const body = 'Не отправлять дважды';
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), body);
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText(action));
+    await view.findByText(kind === 'quiet' ? 'timeout' : /Нет подтверждения/);
+    await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+    const edited = '  ' + body + ' \n';
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), edited);
+    await view.unmount();
+    view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByDisplayValue(edited);
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), body + ' ');
+    await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+    expect(view.queryAllByText('Отправить ещё раз?')).toHaveLength(1);
+    await fireEvent.press(view.getByText('Отмена'));
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText(kind === 'quiet' ? action : 'Повторить запрос'));
+    const calls = kind === 'quiet' ? quiet.mock.calls : schedule.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+  });
+
+  it.each(['cancel', 'save reply'])('restores a timed-out attempt after reopening an edit (%s)', async action => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: true });
+    const request = jest.mocked(deliveryOptions.sendQuietText).mockRejectedValue(new Error('timeout'));
+    const own = { id: 'my-post', conversation_id: 'conversation-1', sender_user_id: 1, body_text: 'Моя запись', is_own: true };
+    mockedChatApi.getMessagesPage.mockResolvedValue({
+      items: [{ id: 'source', conversation_id: 'conversation-1', sender_user_id: 2, body_text: 'Вопрос' }, own],
+      has_more: false, has_older: false, has_newer: false, cursor_invalid: false,
+      older_cursor_message_id: null, newer_cursor_message_id: null, viewer_last_read_message_id: null, viewer_last_read_at: null,
+    });
+    mockedChatApi.editMessage.mockResolvedValue({ ...own, body_text: 'Обновлённая запись' });
+    let view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByText('Вопрос');
+    if (action === 'save reply') {
+      await fireEvent.press(view.getByText('Вопрос'));
+      await fireEvent.press(await view.findByLabelText('Ответить'));
+    }
+    const quiet = async () => {
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Отправить без push-уведомления'));
+      await view.findByText('timeout');
+      await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+    };
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Тихий ответ');
+    await quiet();
+    await openMessageActions(view, 'Моя запись', 'Изменить');
+    await fireEvent.press(view.getByLabelText('Изменить'));
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Обновлённая запись');
+    await view.unmount();
+    view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await view.findByDisplayValue('Обновлённая запись');
+    await fireEvent.press(view.getByLabelText(action === 'cancel' ? 'Отменить редактирование' : 'Сохранить изменения'));
+    await view.findByDisplayValue('Тихий ответ');
+    await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+    expect(view.queryAllByText('Отправить ещё раз?')).toHaveLength(1);
+    await fireEvent.press(view.getByText('Отмена'));
+    await quiet();
+    expect(request.mock.calls[0][3]).toBe(action === 'cancel' ? undefined : 'source');
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['body', 'reply'])('assigns a new quiet request id after changing the %s', async change => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: true, safeSchedule: true, quiet: true });
+    const request = jest.mocked(deliveryOptions.sendQuietText).mockRejectedValue(new Error('timeout'));
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const send = async () => {
+      await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+      await fireEvent.press(await view.findByLabelText('Отправить без push-уведомления'));
+      await view.findByText('timeout');
+      await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+    };
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Один два');
+    await send();
+    if (change === 'body') {
+      await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Один  два');
+    } else {
+      await fireEvent.press(view.getByText('Первое сообщение'));
+      await fireEvent.press(await view.findByLabelText('Ответить'));
+    }
+    await send();
+    expect(request.mock.calls[1][2]).not.toBe(request.mock.calls[0][2]);
+    if (change === 'reply') expect(request.mock.calls[1][3]).toBe('message-1');
+  });
+
+  it('keeps the text if silent delivery fails and never falls back to a normal notification', async () => {
+    jest.mocked(deliveryOptions.deliveryCapabilities).mockResolvedValue({ scheduled: false, safeSchedule: false, quiet: true });
+    jest.mocked(deliveryOptions.sendQuietText).mockRejectedValue(new Error('offline'));
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.changeText(await view.findByLabelText('Текст сообщения'), 'Без уведомления');
+    await fireEvent(view.getByLabelText('Отправить сообщение'), 'longPress');
+    await fireEvent.press(await view.findByLabelText('Отправить без push-уведомления'));
+    expect(deliveryOptions.sendQuietText).toHaveBeenCalledTimes(1);
+    expect(mockedChatApi.sendTextMessage).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByLabelText('Закрыть параметры'));
+    expect(view.getByLabelText('Текст сообщения').props.value).toBe('Без уведомления');
+  });
+
   it('opens message actions on the first tap without waiting for a double-tap window', async () => {
     const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
     await waitFor(() => expect(view.getByText('Первое сообщение')).toBeTruthy());
     await fireEvent.press(view.getByText('Первое сообщение'));
     expect(view.getByLabelText('Ответить')).toBeTruthy();
+  });
+
+  it('returns through quoted replies in order without loading history again', async () => {
+    const base = await mockedChatApi.getMessagesPage('conversation-1');
+    const rows = ['Начало', 'Середина', 'Последний ответ'].map((body_text, i, texts) => ({
+      ...base.items[0], id: 'm' + i, body_text, created_at: '2026-08-23T08:0' + i + ':00Z',
+      reply_preview: i ? { id: 'm' + (i - 1), sender_name: 'Мария', body: texts[i - 1] } : undefined,
+    }));
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce({ ...base, items: rows.reverse() });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const back = 'Вернуться к исходному сообщению';
+    const pressQuote = async (label: string) => {
+      await fireEvent.press(await view.findByLabelText('Перейти к исходному сообщению: ' + label), { stopPropagation: jest.fn() });
+    };
+    await pressQuote('Середина');
+    expect(await view.findByLabelText(/Результат поиска.*Середина/)).toBeTruthy();
+    await pressQuote('Начало');
+    expect(await view.findByLabelText(/Результат поиска.*Начало/)).toBeTruthy();
+    await fireEvent.press(view.getByLabelText(back));
+    expect(await view.findByLabelText(/Результат поиска.*Середина/)).toBeTruthy();
+    await fireEvent.press(view.getByLabelText(back));
+    expect(await view.findByLabelText(/Результат поиска.*Последний ответ/)).toBeTruthy();
+    expect(view.queryByLabelText(back)).toBeNull();
+    expect(mockedChatApi.getThreadBootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a second tap on the same spot through the already open overlay', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const tap = { nativeEvent: { pageX: 75, pageY: 115 } };
+    await fireEvent.press(await view.findByText('Первое сообщение'), tap);
+    expect(view.getByLabelText('Ответить')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Закрыть действия с сообщением'), tap);
+    expect(mockedChatApi.toggleReaction).toHaveBeenCalledWith('conversation-1', 'message-1', '👍');
+    expect(mockedChatApi.toggleReaction).toHaveBeenCalledTimes(1);
+    expect(view.queryByLabelText('Ответить')).toBeNull();
+  });
+
+  it('only closes the menu when the next tap is on free space', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.press(await view.findByText('Первое сообщение'), { nativeEvent: { pageX: 75, pageY: 115 } });
+    await fireEvent.press(view.getByLabelText('Закрыть действия с сообщением'), { nativeEvent: { pageX: 330, pageY: 115 } });
+    expect(view.queryByLabelText('Ответить')).toBeNull();
+    expect(mockedChatApi.toggleReaction).not.toHaveBeenCalled();
+  });
+
+  it('removes the spotlight when a layout change shifts a different row under the tap', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const first = await view.findByText('Первое сообщение');
+    const frames = require('../../chat/chatPhotoOrigin') as typeof import('../../chat/chatPhotoOrigin');
+    const frame = jest.spyOn(frames, 'readChatFrame').mockReturnValue({ x: 16, y: 120, width: 220, height: 56 });
+    try {
+      await fireEvent.press(first, { nativeEvent: { pageX: 75, pageY: 145 } });
+      expect(view.getByTestId('chat-message-spotlight')).toBeTruthy();
+      frame.mockReturnValue({ x: 16, y: 218, width: 220, height: 56 });
+      // The list remains mounted but is hidden from TalkBack behind the menu.
+      await fireEvent(view.getByTestId('native-chat-message-list', { includeHiddenElements: true }), 'layout', {
+        nativeEvent: { layout: { width: 360, height: 500 } },
+      });
+      expect(view.queryByTestId('chat-message-spotlight')).toBeNull();
+      expect(view.getByLabelText('Ответить')).toBeTruthy();
+      expect(view.getByText('Первое сообщение')).toBeTruthy();
+      expect(view.queryByText('Второе сообщение')).toBeNull();
+    } finally { frame.mockRestore(); }
+  });
+
+  it.each([true, false])('opens the menu again after an outside dismissal, with tap coordinates = %s', async withPoint => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const first = await view.findByText('Первое сообщение');
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const tap = { nativeEvent: withPoint ? { pageX: 75, pageY: 115 } : {} };
+      await fireEvent.press(first, tap);
+      await fireEvent.press(view.getByLabelText('Закрыть действия с сообщением'), { nativeEvent: { pageX: 290, pageY: 350 } });
+      await fireEvent.press(first, tap);
+      expect(mockedChatApi.toggleReaction).not.toHaveBeenCalled();
+      expect(view.getByLabelText('Ответить')).toBeTruthy();
+    } finally { now.mockRestore(); }
+  });
+
+  it('starts a new gesture when the last selection is cleared by tapping the message', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    const first = await view.findByText('Первое сообщение');
+    const tap = { nativeEvent: { pageX: 75, pageY: 115 } };
+    await fireEvent.press(first, tap);
+    await fireEvent.press(view.getByLabelText('Выбрать'));
+    expect(view.getByLabelText('Готово')).toBeTruthy();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      await fireEvent.press(first, tap);
+      expect(view.queryByLabelText('Готово')).toBeNull();
+      await fireEvent.press(first, tap);
+      expect(mockedChatApi.toggleReaction).not.toHaveBeenCalled();
+      expect(view.getByLabelText('Ответить')).toBeTruthy();
+    } finally { now.mockRestore(); }
+  });
+
+  it('keeps the tapped message when sync supplies an explicit false deletion flag', async () => {
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+    await fireEvent.press(await view.findByText('Второе сообщение'), { nativeEvent: { pageX: 85, pageY: 235 } });
+    await act(async () => { emitSocket('chat.message.updated', { payload: { message: {
+      id: 'message-peer-2', conversation_id: 'conversation-1', sender_user_id: 2,
+      is_deleted: false, body_text: 'Второе сообщение', created_at: '2026-08-23T07:50:00Z',
+    } } }); });
+    await fireEvent.press(view.getByLabelText('Ответить'));
+    await fireEvent.changeText(view.getByLabelText('Текст сообщения'), 'Ответ на второе');
+    await fireEvent.press(view.getByLabelText('Отправить сообщение'));
+    await waitFor(() => expect(mockedChatApi.sendTextMessage).toHaveBeenCalledWith(
+      'conversation-1', 'Ответ на второе', expect.objectContaining({ replyToMessageId: 'message-peer-2' }),
+    ));
   });
 
   it('adds a quick reaction on double tap', async () => {

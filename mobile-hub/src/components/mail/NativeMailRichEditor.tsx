@@ -18,8 +18,8 @@ const commands: Array<[MailRichCommand, ComponentProps<typeof MaterialCommunityI
   ['redo', 'redo', 'Повторить изменение'],
 ];
 
-function createEditorSource(html: string, dark: boolean) {
-  try { return { html: richMailEditorDocument(html, dark), baseUrl: 'about:blank' }; }
+function createEditorSource(html: string, tokens: FluentTokens) {
+  try { return { html: richMailEditorDocument(html, tokens.scheme === 'dark', tokens.panelSolid), baseUrl: 'about:blank' }; }
   catch { return null; }
 }
 
@@ -36,7 +36,7 @@ export const NativeMailRichEditor = forwardRef<NativeMailRichEditorHandle, {
   const generation = useRef(0);
   const alive = useRef(true);
   const [documentGeneration, setDocumentGeneration] = useState(0);
-  const [source, setSource] = useState(() => createEditorSource(initial.current, tokens.pageBg === '#0f1115'));
+  const [source, setSource] = useState(() => createEditorSource(initial.current, tokens));
   const requests = useRef(createMailRichSnapshotRequest()).current;
   const captureActive = useRef(false);
   const [capturing, setCapturing] = useState(false);
@@ -62,7 +62,7 @@ export const NativeMailRichEditor = forwardRef<NativeMailRichEditorHandle, {
     requests.cancel(); generation.current += 1;
     captureActive.current = false; setCapturing(false); setReady(false); onReady(false);
     setFailed(false); setLinkOpen(false);
-    setSource(createEditorSource(latestHtml.current, tokens.pageBg === '#0f1115'));
+    setSource(createEditorSource(latestHtml.current, tokens));
     setDocumentGeneration(generation.current);
   };
   useImperativeHandle(ref, () => ({

@@ -162,6 +162,66 @@ beforeEach(() => {
   api.listChatFolders.mockResolvedValue({ items: [], conversation_ids_by_folder: {}, folder_unread_counts: {} });
 });
 
+it('finds personal chats when the first two pages only contain groups', async () => {
+  const groups = Array.from({ length: 100 }, (_, i) => ({
+    ...page.items[0], id: 'g' + i, title: 'Group ' + i, kind: 'group' as const,
+  }));
+  api.getConversationPage.mockImplementation(async options => {
+    if (options?.cursor === 'tail') return page;
+    if (options?.cursor === 'mid') return { items: groups.slice(50), has_more: true, next_cursor: 'tail' };
+    return { items: groups.slice(0, 50), has_more: true, next_cursor: 'mid' };
+  });
+  const view = await render(<NativeChatInboxScreen />);
+  expect(await view.findByText('Chat two')).toBeTruthy();
+  expect(view.queryByText('Диалогов пока нет')).toBeNull();
+  expect(api.getConversationPage.mock.calls.map(([arg]) => arg?.cursor)).toEqual([undefined, 'mid', 'tail']);
+});
+
+it.each(['new', 'old'])('continues cursor %s after reconnect without waiting for the old page', async cursor => {
+  let release!: (value: typeof page) => void;
+  const slow = new Promise<typeof page>(resolve => { release = resolve; });
+  let reconnected = false;
+  api.getConversationPage.mockImplementation(async options => {
+    if (options?.cursor) return reconnected ? { ...page, items: [page.items[1]] } : slow;
+    return { items: [page.items[0]], has_more: true, next_cursor: reconnected ? cursor : 'old' };
+  });
+  const view = await render(<NativeChatInboxScreen />);
+  await waitFor(() => expect(api.getConversationPage).toHaveBeenCalledTimes(2));
+  reconnected = true;
+  await act(async () => { emit('status', 'disconnected'); emit('status', 'connected'); });
+  expect(await view.findByText('Chat two')).toBeTruthy();
+  await act(async () => release({ ...page, items: [{ ...page.items[1], title: 'Stale second' }] }));
+  expect(view.queryByText('Stale second')).toBeNull();
+  expect(view.getByText('Chat two')).toBeTruthy();
+});
+
+it('keeps realtime changes when an older page arrives after a rename', async () => {
+  let release!: (value: typeof page) => void;
+  readSnapshot.mockResolvedValueOnce({ savedAt: Date.now(), data: page });
+  api.getConversationPage.mockReturnValueOnce(new Promise<typeof page>(resolve => { release = resolve; }));
+  const view = await render(<NativeChatInboxScreen />);
+  await view.findByText('Chat one');
+  await act(async () => emit('chat.conversation.updated', {
+    payload: { conversation: { ...page.items[0], title: 'Renamed' } },
+  }));
+  expect(view.getByText('Renamed')).toBeTruthy();
+  await act(async () => release(page));
+  expect(view.queryByText('Chat one')).toBeNull();
+  expect(view.getByText('Renamed')).toBeTruthy();
+});
+
+it('retries the first page after restoring an incomplete offline snapshot', async () => {
+  readSnapshot.mockResolvedValue({ savedAt: Date.now(), data: {
+    items: [page.items[0]], has_more: true, next_cursor: 'old',
+  } });
+  api.getConversationPage.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(page);
+  const view = await render(<NativeChatInboxScreen />);
+  await view.findByText('Нет подключения. Показаны сохранённые диалоги.');
+  await fireEvent.press(view.getByText('Повторить загрузку'));
+  expect(await view.findByText('Chat two')).toBeTruthy();
+  expect(api.getConversationPage.mock.calls.map(([arg]) => arg?.cursor)).toEqual([undefined, undefined]);
+});
+
 it('shows cached conversations with a non-blocking notice when the first page fails', async () => {
   readSnapshot.mockResolvedValue({ savedAt: Date.now(), data: page });
   api.getConversationPage.mockRejectedValue(new Error('network down'));

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { Dimensions, StyleSheet } from 'react-native';
+import * as Reanimated from 'react-native-reanimated';
 import { router } from 'expo-router';
 import * as chatApi from '../api/chatApi';
 import * as docflowApi from '../api/docflowApi';
@@ -15,6 +16,7 @@ import {
 import { openPortalPath } from '../navigation/moduleRegistry';
 import * as nativeUnreadSnapshot from '../notifications/nativeUnreadSnapshot';
 import { DashboardScreen } from './DashboardScreen';
+import * as DashboardMetrics from './DashboardMetrics';
 
 let mockOfflineMode = false;
 let mockThemeMode = 'system';
@@ -136,10 +138,52 @@ describe('DashboardScreen cache', () => {
     expect(view.queryByText('Загрузить подписанный акт')).toBeNull();
     await fireEvent.press(group);
     expect(view.getAllByText('Загрузить подписанный акт')).toHaveLength(2);
+    await fireEvent(view.getByTestId('dashboard-acts-content'), 'layout', {
+      nativeEvent: { layout: { height: 140, width: 320 } },
+    });
     await fireEvent.press(view.getAllByTestId('dashboard-task-row')[2]);
     expect(openPortalPath).toHaveBeenCalledWith('/tasks?task=act%2F23');
     await fireEvent.press(group);
     expect(view.queryByText('Загрузить подписанный акт')).toBeNull();
+    await fireEvent.press(group);
+    await fireEvent.press(group);
+    await fireEvent.press(group);
+    expect(view.getByRole('button', { name: 'Акты перемещения, задач: 2', expanded: true })).toBeTruthy();
+    expect(view.getAllByText('Загрузить подписанный акт')).toHaveLength(2);
+    await fireEvent.press(view.getAllByText('Загрузить подписанный акт')[0]);
+    expect(openPortalPath).toHaveBeenLastCalledWith('/tasks?task=act%2F22');
+  });
+
+  it('keeps reopened acts available when the previous close finishes late', async () => {
+    const motion = jest.spyOn(DashboardMetrics, 'useDashboardMotion').mockReturnValue(true);
+    const completions: Array<() => void> = [];
+    const timing = jest.spyOn(Reanimated, 'withTiming').mockImplementation((target, _config, callback) => {
+      if (target === 0 && callback) completions.push(() => callback(true));
+      return target;
+    });
+    try {
+      const items = ['31', '32'].map(id => ({
+        id, title: 'Акт ' + id, integration_kind: 'transfer_act_upload',
+        integration_payload: { pending_groups_total: 1 },
+      }));
+      jest.mocked(hubApi.getHubDashboard).mockResolvedValue({ ...emptyDashboard(), my_tasks: { items } });
+      const view = await render(<DashboardScreen />);
+      const group = await view.findByRole('button', { name: 'Акты перемещения, задач: 2' });
+      await fireEvent.press(group);
+      await fireEvent(view.getByTestId('dashboard-acts-content'), 'layout', {
+        nativeEvent: { layout: { height: 140, width: 320 } },
+      });
+      await fireEvent.press(group);
+      expect(view.queryByText('Акт 32')).toBeNull();
+      await fireEvent.press(group);
+      expect(completions).toHaveLength(1);
+      await act(async () => completions[0]());
+      await fireEvent.press(view.getByText('Акт 32'));
+      expect(openPortalPath).toHaveBeenLastCalledWith('/tasks?task=32');
+    } finally {
+      timing.mockRestore();
+      motion.mockRestore();
+    }
   });
 
   it('loads the full day only when opened and searches beyond the dashboard preview', async () => {
@@ -384,6 +428,30 @@ it('QR button navigates to the full inventory scanner route', async () => {
       expect(await reopened.findByText('Сводка до обрыва')).toBeTruthy();
       expect(hubApi.getHubDashboard).toHaveBeenCalledTimes(1);
     } finally { read.mockRestore(); }
+  });
+
+  it('opens tasks directly without duplicate statistics and keeps inbox shortcuts working', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({
+      ...emptyDashboard(), summary: { tasks_open_total: 15, tasks_overdue: 1, tasks_review_required: 0 },
+      my_tasks: { items: [{ id: 'm-15', title: 'Проверить сеть', status: 'open' }], total: 15 },
+    });
+    const view = await render(<DashboardScreen />);
+    const section = within(await view.findByTestId('dashboard-section-tasks'));
+    const task = await section.findByText('Проверить сеть');
+    expect(section.queryByText(/из 15/)).toBeNull();
+    expect(section.queryByLabelText(/^(Просрочено|Требуют проверки):/)).toBeNull();
+    await fireEvent.press(task);
+    expect(openPortalPath).toHaveBeenLastCalledWith('/tasks?task=m-15');
+    await fireEvent.press(section.getByText('Все'));
+    expect(openPortalPath).toHaveBeenLastCalledWith('/tasks');
+    await fireEvent.press(view.getByLabelText('Почта: 2 непрочитанных'));
+    expect(openPortalPath).toHaveBeenCalledWith('/mail');
+    await fireEvent.press(view.getByLabelText('Чат: 3 непрочитанных'));
+    expect(openPortalPath).toHaveBeenCalledWith('/chat');
+    mockDeniedPermissions = ['tasks.read', 'mail.access'];
+    await view.rerender(<DashboardScreen />);
+    expect(view.queryByText('Проверить сеть')).toBeNull();
+    expect(view.queryByLabelText('Почта: 2 непрочитанных')).toBeNull();
   });
 
   it('keeps saved mail through a partial counter refresh and accepts a real zero from chat', async () => {

@@ -136,6 +136,28 @@ export function NewChatSheet({
     }
   };
 
+  const search = (
+    <View style={styles.searchBar}>
+      <MaterialCommunityIcons name="magnify" size={21} color={chatTokens.textSecondary} />
+      <TextInput
+        placeholder="Имя, логин или почта"
+        value={query}
+        onChangeText={setQuery}
+        editable={!busy}
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={styles.searchField}
+        placeholderTextColor={chatTokens.textSecondary}
+        accessibilityLabel="Поиск пользователей"
+      />
+      {query ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Очистить поиск пользователей"
+          disabled={busy} onPress={() => setQuery('')} style={styles.iconButton}>
+          <MaterialCommunityIcons name="close-circle" size={19} color={chatTokens.textSecondary} />
+        </Pressable>
+      ) : null}
+    </View>
+  );
   return (
     <ScreenSheet
       visible={visible}
@@ -146,9 +168,16 @@ export function NewChatSheet({
       contentStyle={{ flexShrink: 1 }}
     >
         <View accessibilityViewIsModal style={{ flexShrink: 1 }}>
-          <Text style={styles.title}>{mode === 'direct' ? 'Новый диалог' : offline ? 'Черновик группы' : 'Новая группа'}</Text>
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>{mode === 'direct' ? 'Новый диалог' : offline ? 'Черновик группы' : 'Новая группа'}</Text>
+            <Pressable accessibilityLabel="Закрыть" accessibilityRole="button" style={styles.iconButton}
+              disabled={busy} onPress={() => closeBy('button')}>
+              <MaterialCommunityIcons name="close" size={23} color={chatTokens.textSecondary} />
+            </Pressable>
+          </View>
+          {mode === 'direct' ? search : null}
           {offline ? <Text accessibilityLiveRegion="polite" style={styles.busy}>Без сети можно сохранить черновик группы. Для создания диалога нужна сеть.</Text> : null}
-          <ScrollView style={styles.list} keyboardShouldPersistTaps="handled">
+          <ScrollView style={styles.list} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           {mode === 'group' ? <>
             {!offline ? <Pressable accessibilityRole="button" accessibilityLabel="Личный диалог" disabled={busy}
               onPress={() => setMode('direct')} style={styles.modeBtn}>
@@ -171,15 +200,7 @@ export function NewChatSheet({
               })}
             </ScrollView> : null}
           </> : null}
-          <TextInput
-            placeholder="Поиск по имени, логину или почте"
-            value={query}
-            onChangeText={setQuery}
-            editable={!busy}
-            style={styles.search}
-            placeholderTextColor={chatTokens.textSecondary}
-            accessibilityLabel="Поиск пользователей"
-          />
+          {mode === 'group' ? search : null}
           {searchingUsers ? (
             <Text accessibilityLiveRegion="polite" style={styles.busy}>Ищем в каталоге…</Text>
           ) : null}
@@ -248,8 +269,6 @@ export function NewChatSheet({
           {busy && mode === 'direct' ? (
             <Text accessibilityLiveRegion="polite" style={styles.busy}>Создаём диалог…</Text>
           ) : null}
-          <Button disabled={busy} onPress={() => closeBy('button')}>Закрыть</Button>
-
         </View>
     </ScreenSheet>
   );
@@ -257,10 +276,15 @@ export function NewChatSheet({
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
   card: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
     maxHeight: '88%',
   },
-  title: { fontSize: 20, fontWeight: '700', color: chatTokens.textPrimary, marginBottom: 12 },
+  header: { flexDirection: 'row', alignItems: 'center', marginBottom: 8 },
+  title: { flex: 1, fontSize: 19, fontWeight: '700', color: chatTokens.textPrimary },
+  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  searchBar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, marginBottom: 6, borderRadius: 14, backgroundColor: chatTokens.sidebarSearchBg },
+  searchField: { flex: 1, minWidth: 0, minHeight: 44, paddingVertical: 8, fontSize: 15, color: chatTokens.textPrimary },
   chips: { gap: 8, paddingVertical: 6 },
   chip: { minHeight: 44, flexDirection: 'row', gap: 6, alignItems: 'center', paddingHorizontal: 8, borderRadius: 22, backgroundColor: chatTokens.sidebarRowSoftActive },
   modeBtn: {

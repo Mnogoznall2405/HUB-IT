@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo, useCallback, useMemo, useRef } from 'react';
 import { StyleSheet } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, State } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
   runOnJS,
@@ -23,24 +23,11 @@ const OVERDRAG_FACTOR = 0.25;
 const OVERDRAG_MAX = 14;
 
 export function shouldStartReplySwipe(dx: number, dy: number): boolean {
-  return dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.4;
-}
-
-export function shouldStartMessageSwipe(
-  dx: number,
-  dy: number,
-  options: { canReply: boolean; canForward: boolean },
-): boolean {
-  if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy) * 1.4) return false;
-  return dx > 0 ? options.canReply : options.canForward;
+  'worklet';
+  return dx < -8 && -dx > Math.abs(dy) * 1.4;
 }
 
 export function shouldTriggerReply(dx: number): boolean {
-  'worklet';
-  return dx >= REPLY_THRESHOLD;
-}
-
-export function shouldTriggerForward(dx: number): boolean {
   'worklet';
   return dx <= -REPLY_THRESHOLD;
 }
@@ -52,17 +39,6 @@ export function applySwipeResistance(dx: number, minimum: number, maximum: numbe
   return dx;
 }
 
-// Which action a release with this dx resolves to: 'reply' | 'forward' | null.
-export function resolveSwipeRelease(
-  dx: number,
-  options: { canReply: boolean; canForward: boolean },
-): 'reply' | 'forward' | null {
-  'worklet';
-  if (options.canReply && shouldTriggerReply(dx)) return 'reply';
-  if (options.canForward && shouldTriggerForward(dx)) return 'forward';
-  return null;
-}
-
 const SPRING_CONFIG = { damping: 24, stiffness: 400, mass: 0.6 };
 
 function fireHaptic() {
@@ -71,80 +47,64 @@ function fireHaptic() {
 
 // JS-side release: the voice-surface lock lives in JS state, so the trigger
 // guard runs here (the worklet cannot read it mid-gesture).
-export function fireSwipe(
-  side: 'reply' | 'forward',
-  onSwipeReply?: () => void,
-  onSwipeForward?: () => void,
-) {
-  if (isChatVoiceSurfaceLocked()) return;
-  if (side === 'reply') onSwipeReply?.();
-  else onSwipeForward?.();
+export function fireSwipe(onSwipeReply?: () => void) {
+  if (!isChatVoiceSurfaceLocked()) onSwipeReply?.();
 }
 
 export const SwipeableChatBubble = memo(function SwipeableChatBubble({
   onSwipeReply,
-  onSwipeForward,
   swipeEnabled = true,
   ...bubbleProps
 }: React.ComponentProps<typeof ChatBubble> & {
   onSwipeReply?: () => void;
-  onSwipeForward?: () => void;
   swipeEnabled?: boolean;
 }) {
   const { styles } = useChatStyles(createStyles);
   const reduceMotion = useReducedMotion();
   const offset = useSharedValue(0);
-  const thresholdSide = useSharedValue(0); // -1 forward, 0 none, 1 reply
-  const canReply = Boolean(onSwipeReply);
-  const canForward = Boolean(onSwipeForward);
-  const enabled = swipeEnabled;
-  // Callbacks live in JS and may change between renders; the worklet must not
-  // capture them. A stable runOnJS target reads the latest props via ref.
-  const callbacksRef = useRef({ onSwipeReply, onSwipeForward });
-  callbacksRef.current = { onSwipeReply, onSwipeForward };
-  const handleRelease = useCallback((side: 'reply' | 'forward') => {
-    fireSwipe(side, callbacksRef.current.onSwipeReply, callbacksRef.current.onSwipeForward);
-  }, []);
+  const start = useSharedValue({ x: 0, y: 0 });
+  const pastThreshold = useSharedValue(false);
+  const enabled = swipeEnabled && Boolean(onSwipeReply);
+  const callbackRef = useRef(onSwipeReply);
+  callbackRef.current = onSwipeReply;
+  const handleRelease = useCallback(() => fireSwipe(callbackRef.current), []);
   const gesture = useMemo(() => Gesture.Pan()
     .enabled(enabled)
-    // Deliberate horizontal start only; vertical scroll must always win.
-    .activeOffsetX([-8, 8])
-    .failOffsetY([-14, 14])
-    .onUpdate((event) => {
-      const minimum = canForward ? -MAX_OFFSET : 0;
-      const maximum = canReply ? MAX_OFFSET : 0;
-      offset.value = applySwipeResistance(event.translationX, minimum, maximum);
-      const side = event.translationX >= REPLY_THRESHOLD && canReply
-        ? 1
-        : event.translationX <= -REPLY_THRESHOLD && canForward
-          ? -1
-          : 0;
-      if (side !== 0 && side !== thresholdSide.value) {
-        thresholdSide.value = side;
-        runOnJS(fireHaptic)();
-      } else if (side === 0) {
-        thresholdSide.value = 0;
-      }
+    .maxPointers(1)
+    .manualActivation(true)
+    .onTouchesDown((event, manager) => {
+      if (event.allTouches.length !== 1) { manager.fail(); return; }
+      const touch = event.allTouches[0];
+      start.value = { x: touch.absoluteX, y: touch.absoluteY };
     })
-    .onEnd((event) => {
-      const side = resolveSwipeRelease(event.translationX, { canReply, canForward });
-      offset.value = reduceMotion ? 0 : withSpring(0, SPRING_CONFIG);
-      thresholdSide.value = 0;
-      if (side) runOnJS(handleRelease)(side);
+    .onTouchesMove((event, manager) => {
+      if (event.state === State.ACTIVE) return;
+      const touch = event.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.absoluteX - start.value.x;
+      const dy = touch.absoluteY - start.value.y;
+      if (shouldStartReplySwipe(dx, dy)) manager.activate();
+      else if (Math.abs(dy) > 8 || Math.abs(dx) > 8) manager.fail();
+    })
+    .onUpdate((event) => {
+      offset.value = applySwipeResistance(Math.min(event.translationX, 0), -MAX_OFFSET, 0);
+      const ready = shouldTriggerReply(event.translationX);
+      if (ready && !pastThreshold.value) runOnJS(fireHaptic)();
+      pastThreshold.value = ready;
+    })
+    .onEnd((event, success) => {
+      if (success && shouldTriggerReply(event.translationX)) runOnJS(handleRelease)();
     })
     .onFinalize(() => {
+      // Finalize runs after both release and cancellation. Start one spring.
       if (offset.value !== 0) offset.value = reduceMotion ? 0 : withSpring(0, SPRING_CONFIG);
-      thresholdSide.value = 0;
-    }), [canForward, canReply, enabled, handleRelease, offset, reduceMotion, thresholdSide]);
+      pastThreshold.value = false;
+    }), [enabled, handleRelease, offset, pastThreshold, reduceMotion, start]);
 
   const bubbleStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: offset.value }],
   }));
   const replyStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(offset.value, [0, REPLY_THRESHOLD], [0, 1], 'clamp'),
-    transform: [{ scale: interpolate(offset.value, [0, REPLY_THRESHOLD], [0.5, 1], 'clamp') }],
-  }));
-  const forwardStyle = useAnimatedStyle(() => ({
     opacity: interpolate(offset.value, [-REPLY_THRESHOLD, 0], [1, 0], 'clamp'),
     transform: [{ scale: interpolate(offset.value, [-REPLY_THRESHOLD, 0], [1, 0.5], 'clamp') }],
   }));
@@ -152,14 +112,9 @@ export const SwipeableChatBubble = memo(function SwipeableChatBubble({
   return (
     <GestureDetector gesture={gesture}>
       <Animated.View style={styles.container}>
-        {canReply ? (
+        {enabled ? (
           <Animated.View style={[styles.indicator, styles.replyIndicator, replyStyle]} pointerEvents="none">
             <MaterialCommunityIcons name="reply" size={22} color="#fff" />
-          </Animated.View>
-        ) : null}
-        {canForward ? (
-          <Animated.View style={[styles.indicator, styles.forwardIndicator, forwardStyle]} pointerEvents="none">
-            <MaterialCommunityIcons name="share" size={22} color="#fff" />
           </Animated.View>
         ) : null}
         <Animated.View style={bubbleStyle}>
@@ -183,6 +138,5 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     borderRadius: 17,
     backgroundColor: chatTokens.composerActionBg,
   },
-  replyIndicator: { left: 6 },
-  forwardIndicator: { right: 6 },
+  replyIndicator: { right: 6 },
 });

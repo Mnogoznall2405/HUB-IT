@@ -1,6 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useWindowLayout } from '../components/layout/useWindowLayout';
 import { useAuth } from '../auth/AuthContext';
 import { getVisibleNavigationItems, type MobileNavItem } from '../navigation/mobileNavItems';
 import { openPortalPath } from '../navigation/moduleRegistry';
@@ -54,7 +55,7 @@ export function HomePinsStatus({ tokens }: { tokens: FluentTokens }) {
 export function HomePins({ tokens }: { tokens: FluentTokens }) {
   const { homePins: pins } = usePreferences();
   const items = usePinnedItems(pins);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const [editing, setEditing] = useState(false);
   const singleColumn = (width - 50) / fontScale < 280;
 

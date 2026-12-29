@@ -1,6 +1,7 @@
 import { AccessibilityInfo, Animated, StyleSheet } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { ChatBubble } from './ChatBubble';
+import { ChatAppearanceContext } from '../../chat/chatAppearance';
 import { chatSenderNameColor } from '../../chat/chatSenderNameColor';
 import { getChatTokens } from '../../theme/chatTokens';
 
@@ -103,6 +104,36 @@ describe('ChatDeliveryStatus glyph transitions', () => {
   const message = { id: 'm1', conversation_id: 'c1', sender_user_id: 1, body_text: 'same text', created_at: '2026-09-05T10:00:00Z' };
 
   afterEach(() => jest.restoreAllMocks());
+
+  it('applies the selected font and quick reaction to an existing bubble', async () => {
+    const react = jest.fn();
+    const view = await render(
+      <ChatAppearanceContext.Provider value={{ quickReaction: '🔥', fontSize: 20, wallpaper: 'plain' }}>
+        <ChatBubble isOwn message={message} onQuickReaction={react} onPress={jest.fn()} />
+      </ChatAppearanceContext.Provider>,
+    );
+    const body = view.getByText('same text');
+    expect(StyleSheet.flatten(body.props.style)).toMatchObject({ fontSize: 20, lineHeight: 28 });
+    await fireEvent.press(body);
+    await fireEvent.press(body);
+    expect(react).toHaveBeenCalledWith('🔥');
+  });
+
+  it.each([true, false])('only animates newly added reactions, reduced motion %s', async reduced => {
+    jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(reduced);
+    const bubble = (count: number) => <ChatBubble isOwn message={{
+      ...message, reactions: [{ emoji: '🔥', count, user_ids: [1], reacted_by_me: false }],
+    }} />;
+    const view = await render(bubble(1));
+    expect(view.queryByTestId('chat-reaction-burst')).toBeNull();
+    await view.rerender(bubble(2));
+    expect(Boolean(view.queryByTestId('chat-reaction-burst'))).toBe(!reduced);
+    // The HTTP acknowledgement may arrive before the first animation frame.
+    await view.rerender(bubble(2));
+    expect(Boolean(view.queryByTestId('chat-reaction-burst'))).toBe(!reduced);
+    await view.rerender(bubble(1));
+    expect(view.queryByTestId('chat-reaction-burst')).toBeNull();
+  });
 
   it('swaps the single check for a double check exactly once when read arrives', async () => {
     const view = await render(<ChatBubble isOwn message={{ ...message, delivery_status: 'sent' }} />);

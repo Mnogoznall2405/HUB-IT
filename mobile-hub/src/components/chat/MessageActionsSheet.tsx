@@ -1,12 +1,18 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { initialWindowMetrics, SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import type { ChatMessage } from '../../api/types';
+import health from '../../../modules/hubit-device-health';
+import { useChatAppearance } from '../../chat/chatAppearance';
+import { shouldTreatAsDoubleTap } from '../../chat/chatVoice';
+import { readChatFrame } from '../../chat/chatPhotoOrigin';
 import {
   isUsableChatMenuAnchor,
+  placeMessageActionMenu,
+  resolveMenuAnchor,
   type ChatMenuAnchor,
 } from '../../chat/chatMessageMenuLayout';
 import { type ChatTokens, useChatStyles } from '../../theme/chatTokens';
@@ -26,7 +32,7 @@ type Props = {
   message: ChatMessage | null;
   isOwn: boolean;
   onClose: () => void;
-  onReply: (message: ChatMessage) => void;
+  onReply: (message: ChatMessage, quoteText?: string) => void;
   onEdit: (message: ChatMessage) => void;
   onDelete: (message: ChatMessage) => void;
   onForward: (message: ChatMessage) => void;
@@ -42,10 +48,14 @@ type Props = {
   onDiscardPending?: (message: ChatMessage) => void;
   pinnedMessageId?: string | null;
   anchor?: ChatMenuAnchor | null;
-  renderBubble?: (message: ChatMessage) => ReactNode;
 };
 
-export function MessageActionsSheet({
+export function MessageActionsSheet(props: Props) {
+  useUiOpenTiming('message-actions', Boolean(props.message));
+  return props.message ? <OpenMessageActions key={props.message.id} {...props} message={props.message} /> : null;
+}
+
+function OpenMessageActions({
   message,
   isOwn,
   onClose,
@@ -64,35 +74,35 @@ export function MessageActionsSheet({
   onRetry,
   onDiscardPending,
   pinnedMessageId,
-  anchor = null,
-  renderBubble,
-}: Props) {
+  anchor: measuredAnchor = null,
+}: Props & { message: ChatMessage }) {
+  const anchor = resolveMenuAnchor(measuredAnchor);
+  // Only consecutive taps belong together. Dismissal, Back and choosing
+  // an action all end the gesture, even inside the double-tap window.
+  useLayoutEffect(() => measuredAnchor?.endTap, [measuredAnchor?.endTap]);
   const { styles, chatTokens } = useChatStyles(createStyles);
-  useUiOpenTiming('message-actions', Boolean(message));
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
-  const reduceMotion = useReducedMotion();
-  const opacity = useRef(new Animated.Value(1)).current;
+  const reduceMotion = useReducedMotion() || Boolean(health?.lowRamDevice);
+  const { quickReaction } = useChatAppearance();
+  const [quoting, setQuoting] = useState(false);
+  const opacity = useRef(new Animated.Value(reduceMotion ? 1 : 0)).current;
   const keyboard = useKeyboardState();
-  const [viewportHeight, setViewportHeight] = useState(windowHeight);
+  const root = useRef<View>(null);
+  const [viewport, setViewport] = useState({ x: 0, y: 0, width: windowWidth, height: windowHeight });
   useEffect(() => {
-    if (!message || reduceMotion) { opacity.setValue(1); return; }
+    if (reduceMotion) { opacity.setValue(1); return; }
     opacity.setValue(0);
-    const animation = Animated.timing(opacity, { toValue: 1, duration: 160, useNativeDriver: true });
+    const animation = Animated.timing(opacity, { toValue: 1, duration: 170, easing: Easing.out(Easing.cubic), isInteraction: false, useNativeDriver: true });
     animation.start();
     return () => animation.stop();
-  }, [message?.id, opacity, reduceMotion]);
+  }, [opacity, reduceMotion]);
   const [more, setMore] = useState(false);
   const scroll = useRef<ScrollView>(null);
   const [reactionsExpanded, setReactionsExpanded] = useState(false);
   const visibleReactions = reactionsExpanded
     ? ALL_MESSAGE_MENU_REACTIONS
     : MESSAGE_MENU_REACTIONS.slice(0, COLLAPSED_REACTION_COUNT);
-
-  useEffect(() => {
-    setReactionsExpanded(false);
-    setMore(false);
-  }, [message?.id]);
 
   const isAvailable = Boolean(message && !message.is_deleted && !message.local_status);
   const canEdit = Boolean(
@@ -104,52 +114,124 @@ export function MessageActionsSheet({
   const canDelete = Boolean(isAvailable && isOwn && message?.kind !== 'system');
   const canReply = Boolean(isAvailable && message?.kind !== 'system');
   const padding = 12;
-  const keyboardInset = keyboard.isVisible ? keyboard.height : 0;
-  const bottom = Math.max(padding, insets?.bottom || 0, keyboardInset || 0);
-  const availableHeight = Math.max(48, viewportHeight - padding - bottom);
+  // Both refs report window coordinates. Embedded task chats and safe areas
+  // shift the overlay, and resized windows may already exclude the keyboard.
+  const keyboardTop = windowHeight - (keyboard.isVisible ? keyboard.height : 0);
+  const height = Math.max(1, Math.min(viewport.height, keyboardTop - viewport.y,
+    windowHeight - (insets?.bottom || 0) - viewport.y));
+  const width = Math.max(1, Math.min(298, viewport.width - 2 * padding));
+  const gap = 8;
+  const bubble = isUsableChatMenuAnchor(anchor)
+    ? { x: anchor.x - viewport.x, y: anchor.y - viewport.y, width: anchor.width, height: anchor.height }
+    : null;
+  const visible = bubble && bubble.y < height && bubble.y + bubble.height > 0 ? bubble : null;
+  const spotlight = visible && !anchor?.pointOnly && visible.x < viewport.width
+    && visible.x + visible.width > 0 ? visible : null;
+  let target = visible;
+  if (visible && visible.height > height * 0.5) {
+    const line = anchor?.tapY != null && Number.isFinite(anchor.tapY)
+      ? anchor.tapY - viewport.y : height / 2;
+    target = { ...visible, y: Math.min(height, Math.max(0, line)) - 8, height: 16 };
+  }
+  // Even a small landscape viewport must keep the original touch outside
+  // any action hit area. Scroll the commands instead of forcing a minimum.
+  const available = Math.max(1, height - 2 * padding);
+  const maxHeight = target
+    ? Math.min(available, Math.max(1, Math.max(target.y, height - target.y - target.height) - gap - padding))
+    : available;
+  const position = placeMessageActionMenu({
+    anchor: target, viewport: { width: viewport.width, height }, menu: { width, height: maxHeight },
+    align: isOwn ? 'end' : 'start', padding, gap,
+  });
+  // Pin the nearest edge, so opening more reactions never moves the menu
+  // across the message or requires a second content measurement.
+  const edge = position.placement === 'above'
+    ? { bottom: viewport.height - position.top - maxHeight }
+    : { top: position.top };
   const hasMore = isAvailable && Boolean(onCopyLink || onPin || (isOwn ? onReads : onReport));
   const toggleMore = () => {
     setMore((value) => !value);
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
 
-  const close = () => {
-    setReactionsExpanded(false);
-    setMore(false);
-    onClose();
+  const close = onClose;
+  const source = canReply && (message.kind || 'text') === 'text' ? message.body_text : null;
+  const tapX = anchor?.tapX ?? 0;
+  const pivot = Number.isFinite(tapX) && tapX
+    ? Math.max(0, Math.min(width, tapX - viewport.x - position.left)) : width / 2;
+  const opening = reduceMotion ? undefined : {
+    transformOrigin: [pivot, position.placement === 'above' ? '100%' : '0%', 0],
+    transform: [
+      { translateY: opacity.interpolate({ inputRange: [0, 1], outputRange: [position.placement === 'above' ? 8 : -8, 0] }) },
+      { scale: opacity.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }) },
+    ],
   };
 
   const run = (action: (target: ChatMessage) => void) => {
-    if (!message) return;
     action(message);
     close();
   };
 
-  if (!message) return null;
-
   return (
     <View
+      ref={root}
       testID="chat-message-actions-viewport"
       style={styles.overlay}
       accessibilityViewIsModal
       onAccessibilityEscape={close}
-      onLayout={({ nativeEvent }) => setViewportHeight(nativeEvent.layout.height)}
+      onLayout={({ nativeEvent: { layout } }) => {
+        const rect = readChatFrame(root.current);
+        setViewport({ x: rect?.x ?? 0, y: rect?.y ?? 0, width: layout.width, height: layout.height });
+      }}
     >
+      {/* Keep the original bubble visible. Non-overlapping panes avoid double
+          alpha at Android border corners and never re-mount media players. */}
+      <Animated.View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, { opacity, overflow: 'hidden' }]}
+      >
+        {spotlight ? <>
+          <View style={[styles.dim, { height: Math.max(0, spotlight.y) }]} />
+          <View style={{ flexDirection: 'row' }}>
+            <View style={[styles.dim, { width: Math.max(0, spotlight.x) }]} />
+            <View testID="chat-message-spotlight" style={{
+              width: Math.min(viewport.width, spotlight.x + spotlight.width) - Math.max(0, spotlight.x),
+              height: Math.min(height, spotlight.y + spotlight.height) - Math.max(0, spotlight.y),
+            }} />
+            <View style={[styles.dim, { flex: 1 }]} />
+          </View>
+        </> : null}
+        <View style={[styles.dim, { flex: 1 }]} />
+      </Animated.View>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={(event) => {
+          // The first tap has already opened the menu. Only a second tap
+          // inside the original bubble and near that point is a reaction.
+          const tap = event?.nativeEvent;
+          if (isAvailable && !more && !reactionsExpanded && tap && visible && anchor
+            && anchor.tapX != null && anchor.tapY != null && anchor.tappedAt
+            && shouldTreatAsDoubleTap(anchor.tappedAt, Date.now())
+            && tap.pageX >= anchor.x && tap.pageX <= anchor.x + anchor.width
+            && tap.pageY >= anchor.y && tap.pageY <= anchor.y + anchor.height
+            && Math.hypot(tap.pageX - anchor.tapX, tap.pageY - anchor.tapY) <= 24) {
+            run(target => onReaction(target, quickReaction));
+            return;
+          }
+          close();
+        }}
+        accessibilityRole="button"
+        accessibilityLabel="Закрыть действия с сообщением"
+      />
       <Animated.View
         testID="chat-message-actions-card"
-        style={[styles.stack, { top: padding, maxHeight: availableHeight, opacity }]}
+        style={[styles.stack, edge, opening, { left: position.left, width, maxHeight, opacity }]}
       >
         <ScrollView
           ref={scroll}
           keyboardShouldPersistTaps="always"
-          contentContainerStyle={[styles.content, { alignItems: isOwn ? 'flex-end' : 'flex-start' }]}
+          contentContainerStyle={styles.content}
         >
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={close}
-            accessibilityRole="button"
-            accessibilityLabel="Закрыть действия с сообщением"
-          />
           {isAvailable ? (
             <View
               style={styles.reactionRow}
@@ -195,21 +277,11 @@ export function MessageActionsSheet({
               </Pressable>
             </View>
           ) : null}
-          <View
-            testID="chat-message-actions-lifted-bubble"
-            style={styles.preview}
-            pointerEvents="none"
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          >
-            {renderBubble && anchor && isUsableChatMenuAnchor(anchor) && anchor.height <= availableHeight * 0.4 ? (
-              renderBubble(message)
-            ) : (
-              <View style={[styles.excerpt, isOwn && styles.excerptOwn]}>
-                <ChatMessageExcerpt message={message} own={isOwn} />
-              </View>
-            )}
-          </View>
+          {!spotlight ? (
+            <View style={[styles.excerpt, isOwn && styles.excerptOwn]}>
+              <ChatMessageExcerpt message={message} own={isOwn} />
+            </View>
+          ) : null}
           <View style={styles.card}>
             {more && hasMore ? (
               <>
@@ -241,6 +313,9 @@ export function MessageActionsSheet({
                 ) : null}
                 {canReply ? (
                   <ActionButton label="Ответить" icon="reply-outline" onPress={() => run(onReply)} />
+                ) : null}
+                {source?.trim() ? (
+                  <ActionButton label="Цитировать фрагмент" icon="format-quote-close" onPress={() => setQuoting(true)} />
                 ) : null}
                 {canEdit ? (
                   <ActionButton label="Изменить" icon="pencil-outline" onPress={() => run(onEdit)} />
@@ -276,7 +351,62 @@ export function MessageActionsSheet({
           </View>
         </ScrollView>
       </Animated.View>
+      {quoting && source ? (
+        <QuotePicker
+          text={source}
+          cancel={() => setQuoting(false)}
+          accept={quote => run(target => onReply(target, quote))}
+        />
+      ) : null}
     </View>
+  );
+}
+
+function QuotePicker({ text, cancel, accept }: { text: string; cancel: () => void; accept: (quote: string) => void }) {
+  const { styles, chatTokens } = useChatStyles(createStyles);
+  const { fontSize } = useChatAppearance();
+  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const selected = text.slice(selection.start, selection.end);
+  const length = Array.from(selected).length;
+  const valid = Boolean(selected.trim()) && length <= 500;
+  return (
+    <Modal transparent animationType="none" onRequestClose={cancel}>
+      <View style={styles.quoteOverlay}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={cancel} accessibilityLabel="Закрыть выбор цитаты" />
+        <View style={styles.quotePanel}>
+          <Text style={[styles.actionText, { fontWeight: '700' }]}>Выберите фрагмент</Text>
+          <Text accessibilityLiveRegion="polite" style={[styles.quoteHint, length > 500 && styles.danger]}>
+            {length > 500 ? 'Выберите не более 500 символов' : valid
+              ? `Выбрано ${length} из 500` : 'Удерживайте слово и перемещайте границы выделения'}
+          </Text>
+          {/* Android disables text selection on disabled inputs. Keep the
+              source controlled and always slice the original message. */}
+          <TextInput
+            accessibilityLabel="Текст для цитирования"
+            value={text}
+            multiline
+            autoCorrect={false}
+            showSoftInputOnFocus={false}
+            selectionColor={chatTokens.accentText}
+            style={[styles.quoteText, { fontSize, lineHeight: Math.round(fontSize * 1.375) }]}
+            onSelectionChange={event => setSelection(event.nativeEvent.selection)}
+          />
+          <View style={styles.quoteButtons}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Отмена" onPress={cancel} style={styles.quoteButton}>
+              <Text style={styles.actionText}>Отмена</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button" accessibilityLabel="Ответить с цитатой"
+              disabled={!valid} accessibilityState={{ disabled: !valid }}
+              onPress={() => { if (valid) accept(selected); }}
+              style={[styles.quoteButton, !valid && { opacity: 0.5 }]}
+            >
+              <Text style={[styles.actionText, { color: chatTokens.accentText }]}>Ответить с цитатой</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -312,6 +442,7 @@ function ActionButton({
 }
 
 const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
+  dim: { backgroundColor: 'rgba(5, 9, 17, 0.58)' },
   overlay: {
     position: 'absolute',
     top: 0,
@@ -320,16 +451,20 @@ const createStyles = (chatTokens: ChatTokens) => StyleSheet.create({
     left: 0,
     zIndex: 40,
     elevation: 40,
-    backgroundColor: 'rgba(0,0,0,0.42)',
   },
-  stack: { position: 'absolute', left: 0, right: 0, bottom: 0 },
-  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 6 },
-  preview: { width: '100%' },
+  stack: { position: 'absolute' },
+  quoteOverlay: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16, backgroundColor: chatTokens.overlayBg },
+  quotePanel: { width: '100%', maxWidth: 520, maxHeight: '94%', borderRadius: 20, backgroundColor: chatTokens.panelBg, padding: 16, gap: 10 },
+  quoteHint: { fontSize: 14, color: chatTokens.textSecondary },
+  quoteText: { flexShrink: 1, minHeight: 52, maxHeight: 360, borderRadius: 12, padding: 12, textAlignVertical: 'top',
+    color: chatTokens.textPrimary, backgroundColor: chatTokens.sidebarSearchBg },
+  quoteButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  quoteButton: { flexShrink: 1, minHeight: 44, justifyContent: 'center' },
+  content: { gap: 6 },
   excerpt: { alignSelf: 'flex-start', maxWidth: '92%', borderRadius: 16, backgroundColor: chatTokens.bubbleOtherBg },
   excerptOwn: { alignSelf: 'flex-end', backgroundColor: chatTokens.bubbleOwnBg },
   card: {
-    width: 248,
-    maxWidth: '100%',
+    width: '100%',
     borderRadius: 18,
     paddingVertical: 5,
     backgroundColor: chatTokens.panelBg,

@@ -1,5 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { memo } from 'react';
+import { TaskStatusMotion } from './TaskStatusMotion';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { HubTask } from '../../api/taskApi';
 import { taskStatusLabel } from '../../tasks/taskActions';
@@ -41,7 +42,9 @@ export const NativeTaskRow = memo(function NativeTaskRow({ task, tokens, personR
     >
       <View style={styles.body}>
         <View style={styles.metaRow}>
-          <Text style={[styles.statusText, { color: accent, backgroundColor: `${accent}14` }]}>{status}</Text>
+          <TaskStatusMotion taskId={task.id} status={task.status} color={accent}>
+            <Text style={[styles.statusText, { color: accent, backgroundColor: `${accent}14` }]}>{status}</Text>
+          </TaskStatusMotion>
           <View style={[styles.signalItem, { marginLeft: 'auto' }]}>
             <MaterialCommunityIcons name={overdue ? 'clock-alert-outline' : 'calendar-blank-outline'} size={16} color={overdue ? tokens.error : tokens.iconMuted} />
             <Text style={[styles.metaText, { color: overdue ? tokens.error : tokens.textSecondary }]}>

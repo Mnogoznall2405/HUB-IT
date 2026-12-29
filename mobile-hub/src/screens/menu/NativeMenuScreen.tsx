@@ -1,7 +1,8 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
 import { memo, useMemo, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useWindowLayout } from '../../components/layout/useWindowLayout';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { HUB_WEB_ORIGIN } from '../../api/config';
 import { useAuth } from '../../auth/AuthContext';
@@ -75,7 +76,6 @@ export function NativeMenuScreen() {
   const { preferences, homePins } = usePreferences();
   const tokens = useWorkspaceTokens(preferences.theme_mode);
   const bottomInset = useNativeBottomNavInset();
-  const updater = useMobileUpdater();
   const sections = useMemo(() => {
     const visible = getVisibleNavigationItems({ user, hasPermission });
     const main = visible.filter(item => item.group === 'main');
@@ -91,7 +91,7 @@ export function NativeMenuScreen() {
   const showLogout = !query || 'выйти из аккаунта'.includes(query);
   const workItems = query ? sections.main.filter(matches) : sections.main;
   const toolItems = query ? sections.tools.filter(matches) : sections.tools;
-  const { width: menuWidth, fontScale: menuFontScale } = useWindowDimensions();
+  const { width: menuWidth, fontScale: menuFontScale } = useWindowLayout();
   const offlineCompact = menuWidth / Math.max(menuFontScale, 1) < 260;
   const canPin = Boolean(homePins) && hasPermission('dashboard.read');
   const showAdminArea = canAccessAdminArea({ user, hasPermission });
@@ -249,7 +249,7 @@ export function NativeMenuScreen() {
         </MenuSection> : null}
 
         {showLogout ? <MenuSection title="Система" tokens={tokens}>
-          {!query ? <MobileUpdateMenuRow updater={updater} tokens={tokens} /> : null}
+          {!query ? <MenuUpdateStatus tokens={tokens} /> : null}
           <MenuRow
             testID="mobile-menu-action-logout"
             label="Выйти из аккаунта"
@@ -269,6 +269,11 @@ export function NativeMenuScreen() {
   );
 }
 
+function MenuUpdateStatus({ tokens }: { tokens: FluentTokens }) {
+  const updater = useMobileUpdater();
+  return <MobileUpdateMenuRow updater={updater} tokens={tokens} />;
+}
+
 export function MobileUpdateMenuRow({
   updater,
   tokens,
@@ -277,7 +282,7 @@ export function MobileUpdateMenuRow({
   tokens: FluentTokens;
 }) {
   const { state } = updater;
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowLayout();
   const narrow = width / Math.max(1, fontScale) < 340;
   const visible = hasPendingMobileUpdate(state) && [
     'available',
@@ -297,7 +302,7 @@ export function MobileUpdateMenuRow({
       ? 'Продолжить'
       : state.status === 'ready' ? 'Установить' : state.status === 'error' ? 'Повторить' : 'Обновить';
   const subtitle = updateMenuSubtitle(state);
-  const showProgress = state.status === 'downloading' || state.status === 'paused';
+  const showProgress = state.status === 'downloading' || state.status === 'paused' || state.status === 'verifying';
 
   return (
     <Pressable
@@ -329,12 +334,13 @@ export function MobileUpdateMenuRow({
           {showProgress ? (
             <View
               testID="mobile-menu-update-progress"
+              accessibilityLabel={state.status === 'verifying' ? 'Проверка APK' : 'Загрузка обновления'}
               accessible
               accessibilityRole="progressbar"
-              accessibilityValue={{ min: 0, max: 100, now: Math.round(state.progress * 100) }}
+              accessibilityValue={{ min: 0, max: 100, now: Math.floor(state.progress * 100) }}
               style={[styles.updateTrack, { backgroundColor: tokens.actionBg }]}
             >
-              <View style={[styles.updateValue, { backgroundColor: tokens.primary, width: `${Math.round(state.progress * 100)}%` }]} />
+              <View style={[styles.updateValue, { backgroundColor: tokens.primary, width: `${Math.floor(state.progress * 100)}%` }]} />
             </View>
           ) : null}
         </View>
@@ -354,15 +360,15 @@ export function MobileUpdateMenuRow({
 
 function updateMenuSubtitle(state: MobileUpdaterState): string {
   if (!state.feed) return state.message;
-  if (state.status === 'downloading' || state.status === 'paused') {
+  if (state.status === 'downloading' || state.status === 'paused' || state.status === 'verifying') {
     const written = formatMobileUpdateSize(state.bytesWritten) || '0 МБ';
     const total = formatMobileUpdateSize(state.totalBytes || state.feed.sizeBytes);
-    const base = `${Math.round(state.progress * 100)}% · ${written} из ${total}`;
+    const base = `${Math.floor(state.progress * 100)}% · ${written} из ${total}`;
+    if (state.status === 'verifying') return `Проверка APK · ${base}`;
     if (state.backgroundState === 'queued') return `В очереди Android · ${base}`;
     if (state.backgroundState === 'running') return `Фоновая загрузка · ${base}`;
     return base;
   }
-  if (state.status === 'verifying') return 'Проверяем APK перед установкой';
   if (state.status === 'installing') return 'Открываем системный установщик Android';
   if (state.status === 'ready') return `Версия ${state.feed.version} уже скачана`;
   if (state.status === 'error') return state.message;

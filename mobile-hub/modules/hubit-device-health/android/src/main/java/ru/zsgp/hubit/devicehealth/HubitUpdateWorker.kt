@@ -23,9 +23,8 @@ import java.util.concurrent.TimeUnit
  *
  * The worker only ever fetches the exact pinned preview URL without
  * credentials or redirects, writes inside the app-private cache directory and
- * stops at the exact byte count from the update manifest. Digest validation
- * stays in the JS layer before the file is published; this worker only
- * guarantees the byte count.
+ * stops at the exact byte count from the update manifest. The updater requests a separate digest
+ * before publishing the file and again before installation.
  */
 class HubitUpdateWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
 
@@ -165,6 +164,21 @@ class HubitUpdateWorker(context: Context, params: WorkerParameters) : Worker(con
       val directory = File(context.cacheDir, "hubit-update-work")
       directory.mkdirs()
       return File(directory, "$sha256.part")
+    }
+
+    // Never accept a path or URI from JS. Only the two private APK locations are readable.
+    fun hashUpdate(
+      context: Context,
+      version: String,
+      sha256: String,
+      bytes: Long,
+      staged: Boolean,
+      report: (Long) -> Unit,
+    ): String {
+      require(isValidInput(version, sha256, bytes))
+      val file = if (staged) stagingFile(context, sha256)
+        else File(context.cacheDir, "hubit-updates/HUB-IT-Mobile-$version.apk")
+      return hashApk(file, bytes, report)
     }
 
     private fun openConnection(url: String, offset: Long): HttpURLConnection {

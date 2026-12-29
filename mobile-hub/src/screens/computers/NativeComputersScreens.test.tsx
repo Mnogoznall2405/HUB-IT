@@ -218,6 +218,29 @@ it('shows and paginates results while summary is pending and ignores late statis
   expect(view.getByText('PC-02')).toBeTruthy();
 });
 
+it('defers a pending computer search in the background and starts a fresh interval on resume', async () => {
+  jest.useFakeTimers();
+  const initialState = AppState.currentState;
+  const listener = jest.mocked(AppState.addEventListener);
+  AppState.currentState = 'active';
+  try {
+    const view = await render(<NativeComputersScreen />);
+    const change = listener.mock.calls.find(([event]) => event === 'change')![1] as (state: string) => void;
+    await fireEvent.changeText(view.getByTestId('native-computers-search'), 'orchid');
+    await act(async () => { AppState.currentState = 'background'; change('background'); });
+    await act(async () => { jest.advanceTimersByTime(119_900); });
+    expect(computersApi.searchComputers).toHaveBeenCalledTimes(1);
+    expect(computersApi.getComputersSummary).toHaveBeenCalledTimes(1);
+    await act(async () => { AppState.currentState = 'active'; change('active'); });
+    await act(async () => { jest.advanceTimersByTime(100); });
+    expect(computersApi.searchComputers).toHaveBeenCalledTimes(2);
+    expect(computersApi.searchComputers).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'orchid' }));
+    await act(async () => { jest.advanceTimersByTime(59_900); });
+    expect(computersApi.searchComputers).toHaveBeenCalledTimes(3);
+    await view.unmount();
+  } finally { AppState.currentState = initialState; jest.useRealTimers(); }
+});
+
 it('refreshes the full loaded window without dropping the second page', async () => {
   jest.useFakeTimers();
   const initialState = AppState.currentState;
