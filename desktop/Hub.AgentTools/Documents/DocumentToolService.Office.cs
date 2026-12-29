@@ -96,12 +96,14 @@ public sealed partial class DocumentToolService
         if (fill is not null)
             return await fill.ApplyAsync(this, payload.ReadAllBytes(), requiredExtension, outputPath, preview, cancellationToken);
 
+        if (payload.Extension == ".xlsx")
+        {
+            using var input = payload.OpenBytes();
+            CheckFormulaRangeTargets(input, planJson, cancellationToken);
+        }
         var response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
             Convert.ToBase64String(payload.ReadAllBytes()), planJson, preview, cancellationToken);
-        return await MaterializeOfficeEditAsync(response, outputPath, preview, cancellationToken,
-            requiredExtension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
-                ? bytes => NormalizeWorkbookFonts(bytes, cancellationToken)
-                : null);
+        return await MaterializeOfficeEditAsync(response, outputPath, preview, cancellationToken);
     }
 
     public Task<OfficeEditResult> CreateOfficeDocumentAsync(
@@ -167,6 +169,11 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException("Template format must match the requested output format.");
             }
 
+            if (template.Extension == ".xlsx")
+            {
+                using var input = template.OpenBytes();
+                CheckFormulaRangeTargets(input, planJson, cancellationToken);
+            }
             response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
                 Convert.ToBase64String(template.ReadAllBytes()), planJson, preview: false, cancellationToken);
         }
@@ -174,8 +181,6 @@ public sealed partial class DocumentToolService
         Func<byte[], byte[]>? transformOutput = null;
         if (string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".pptx", StringComparison.OrdinalIgnoreCase))
             transformOutput = bytes => RemoveUnusedInitialPowerPointSlide(bytes, planJson);
-        else if (!string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
-            transformOutput = bytes => NormalizeWorkbookFonts(bytes, cancellationToken);
         return await MaterializeOfficeEditAsync(response, outputPath, preview: false, cancellationToken, transformOutput);
     }
 
@@ -450,11 +455,17 @@ public sealed partial class DocumentToolService
         {
             bytes = transformOutput(bytes);
         }
+        List<string> warnings = [];
+        XlsxCalculationSummary? calculation = null;
+        if (outputPath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
+            bytes = PrepareEditedWorkbook(bytes, warnings, cancellationToken, out calculation);
 
         EnsureOfficeOutputWithinTransferEnvelope(bytes);
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
         var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        if (calculation is not null && valid && validation.Valid && validation.ReopenedOk)
+            validation = validation with { Calculation = calculation, Warnings = [.. validation.Warnings, .. warnings] };
         if (!valid) validation = validation with { Valid = false, Download = null };
         return new OfficeEditResult(validation.Valid, committed, validation, sanitizedReport);
     }

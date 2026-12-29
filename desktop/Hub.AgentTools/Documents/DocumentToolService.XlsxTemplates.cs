@@ -126,7 +126,7 @@ public sealed partial class DocumentToolService
 
         using var output = new MemoryStream();
         workbook.SaveAs(output);
-        checks.CacheFormulas(workbook, output, diagnostics, cancellationToken);
+        var calculation = checks.CacheFormulas(workbook, output, diagnostics, cancellationToken);
         var bytes = NormalizeWorkbookFonts(output.ToArray(), cancellationToken);
         EnsureOfficeOutputWithinTransferEnvelope(bytes);
         var verified = checks.Verify(workbook, bytes, cancellationToken);
@@ -137,6 +137,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("XLSX template changed during validation. No download is available.");
         validation = validation with
         {
+            Calculation = validation.Valid && validation.ReopenedOk ? calculation : null,
             ContentVerified = !validation.Valid || !validation.ReopenedOk ? false
                 : verified && rejectUnknownValues && missingBehavior != MissingTemplateValueBehavior.Ignore ? true : null,
         };

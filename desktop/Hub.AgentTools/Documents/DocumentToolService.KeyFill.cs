@@ -182,7 +182,9 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException("No matching empty cells. No file was written.");
 
             var bytes = memory.ToArray();
-            if (_sheet is not null) bytes = NormalizeWorkbookFonts(bytes, token);
+            List<string> warnings = [];
+            XlsxCalculationSummary? calculation = null;
+            if (_sheet is not null) bytes = PrepareEditedWorkbook(bytes, warnings, token, out calculation);
             EnsureOfficeOutputWithinTransferEnvelope(bytes);
             using var check = new MemoryStream(bytes, writable: false);
             ValidateOpenXmlBudget(check);
@@ -196,7 +198,10 @@ public sealed partial class DocumentToolService
                 duplicateKeys = _keys.Where(_duplicates.Contains).Take(20),
                 unmatchedKeys = _keys.Where(k => !_values.ContainsKey(k)).Take(20),
             });
-            return await service.WriteTemplateOutputAsync(bytes, outputPath, report, token);
+            var result = await service.WriteTemplateOutputAsync(bytes, outputPath, report, token);
+            return calculation is not null && result.Artifact is { Valid: true, ReopenedOk: true } artifact
+                ? result with { Artifact = artifact with { Calculation = calculation, Warnings = [.. artifact.Warnings, .. warnings] } }
+                : result;
         }
 
         private void Process(Stream stream, bool verify, CancellationToken token)

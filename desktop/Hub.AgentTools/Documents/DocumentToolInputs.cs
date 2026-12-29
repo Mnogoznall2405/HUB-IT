@@ -61,6 +61,8 @@ public sealed record ArtifactStructureEcho(
     int? Slides = null,
     int? Pages = null);
 
+public sealed record XlsxCalculationSummary(int Total, int Calculated, int Uncached);
+
 public sealed record CreateArtifactResult(
     string Path,
     string Format,
@@ -78,6 +80,9 @@ public sealed record CreateArtifactResult(
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public XlsxAnalysisSummary? Analysis { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public XlsxCalculationSummary? Calculation { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? ContentVerified { get; init; }

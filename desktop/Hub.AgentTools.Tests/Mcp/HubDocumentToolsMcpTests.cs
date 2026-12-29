@@ -345,6 +345,10 @@ public sealed partial class HubDocumentToolsMcpTests
             edits["preview"] = false;
             var edit = await client.CallToolAsync("edit_xlsx", edits, cancellationToken: token);
             Assert.Equal("artifact_ready_validated", edit.StructuredContent!.Value.GetProperty("completion").GetString());
+            var calculation = edit.StructuredContent.Value.GetProperty("artifact").GetProperty("calculation");
+            Assert.Equal(1, calculation.GetProperty("calculated").GetInt32());
+            Assert.Equal(0, calculation.GetProperty("uncached").GetInt32());
+            Assert.DoesNotContain("recalculat", edit.StructuredContent.Value.GetRawText(), StringComparison.OrdinalIgnoreCase);
             using (var output = new XLWorkbook(Path.Combine(fixture.RootPath, "output/cost.xlsx")))
             {
                 Assert.Equal("B2*2", output.Worksheet("Data").Cell("C2").FormulaA1);
