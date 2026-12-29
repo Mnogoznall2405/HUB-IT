@@ -1,4 +1,5 @@
 from __future__ import annotations
+import os
 import conftest
 
 import pytest
@@ -170,14 +171,47 @@ class _FakePresenceService:
         return True
 
 
-def _presence_client(monkeypatch, *, session_id: str | None = "session-api"):
+def _presence_client(monkeypatch, *, session_id: str | None = "session-api", service=None):
     app = FastAPI()
     app.include_router(desktop_presence_api.router, prefix="/desktop-presence")
     app.dependency_overrides[deps.get_current_active_user] = lambda: _user()
     app.dependency_overrides[deps.get_current_session_id] = lambda: session_id
-    fake = _FakePresenceService()
-    monkeypatch.setattr(desktop_presence_api, "desktop_presence_service", fake)
-    return TestClient(app), fake
+    service = service if service is not None else _FakePresenceService()
+    monkeypatch.setattr(desktop_presence_api, "desktop_presence_service", service)
+    return TestClient(app), service
+
+
+def test_postgres_heartbeat_accepts_owner_and_rejects_other_user(monkeypatch):
+    """Exercise psycopg's unknown INSERT rowcount using a connection-local table."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    url = os.getenv("DESKTOP_PRESENCE_TEST_DATABASE_URL", "")
+    if not url.startswith("postgresql+psycopg://"):
+        pytest.skip("set DESKTOP_PRESENCE_TEST_DATABASE_URL to a test PostgreSQL with psycopg")
+
+    engine = create_engine(url, execution_options={"schema_translate_map": {"app": "pg_temp"}})
+    try:
+        with engine.connect() as connection:
+            AppDesktopPresence.__table__.create(connection)
+            connection.commit()
+            factory = sessionmaker(bind=connection, expire_on_commit=False)
+            monkeypatch.setattr(
+                "backend.services.desktop_presence_service.app_session", lambda database_url: factory.begin()
+            )
+            client, _ = _presence_client(monkeypatch, service=DesktopPresenceService())
+            with client:
+                for _ in range(2):
+                    response = client.post("/desktop-presence/heartbeat", json={})
+                    assert response.status_code == 200
+                    assert response.json()["active"] is True
+                client.app.dependency_overrides[deps.get_current_active_user] = lambda: _user(8)
+                assert client.post("/desktop-presence/heartbeat", json={}).status_code == 409
+                assert client.get("/desktop-presence/status").json()["active"] is False
+                client.app.dependency_overrides[deps.get_current_active_user] = lambda: _user()
+                assert client.get("/desktop-presence/status").json()["active"] is True
+    finally:
+        engine.dispose()
 
 
 def test_presence_api_binds_identity_to_dependencies_and_returns_no_identifier(monkeypatch):

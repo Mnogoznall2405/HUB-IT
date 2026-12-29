@@ -128,6 +128,10 @@ class DesktopPresenceService:
             # heartbeat can never hijack another user's presence row.
             where=table.c.user_id == statement.excluded.user_id,
         )
+        if dialect_name == "postgresql":
+            # psycopg can report rowcount=-1 for a successful INSERT. A guarded
+            # conflict with a different owner returns no row.
+            return session.scalar(statement.returning(table.c.user_id)) == user_id
         return int(session.execute(statement).rowcount or 0) > 0
 
     def get_current(self, *, user_id: int, session_id: str) -> dict[str, int | bool]:
