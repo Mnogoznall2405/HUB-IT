@@ -25,7 +25,7 @@ import {
   createOpencodeFrameBridgeController,
   generateOpencodeFrameToken,
 } from '../../lib/opencodeFrameBridge';
-import { documentCandidates } from '../../lib/opencodeDocumentCandidates';
+import { historyDocuments } from '../../lib/opencodeHistoryDocuments';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 
 // Matches the backend AI_FILE_CONTEXT_TEXT_LIMIT default: the formatted selection is
@@ -238,7 +238,7 @@ function DesktopHistoryBody({
       setPreview({
         sessionId,
         rows: previewRows(bounded),
-        documents: documentCandidates(bounded, sessionId),
+        documents: historyDocuments(bounded, sessionId),
       });
     });
   }, [previewLoading, accountCurrent]);

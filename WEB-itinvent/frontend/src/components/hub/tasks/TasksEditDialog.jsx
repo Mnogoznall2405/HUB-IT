@@ -270,6 +270,12 @@ export default function TasksEditDialog({
               <Typography sx={{ mb: 0.8, fontWeight: 700, color: ui.subtleText, fontSize: '0.86rem' }}>
                 Крайний срок: {editDueLabel}
               </Typography>
+              {editData.original_due_at && editData.due_at !== editData.original_due_at && (
+                <TextField fullWidth size="small" sx={{ mb: 1 }} label="Причина изменения срока"
+                  placeholder="Необязательно" value={editData.deadline_reason || ''}
+                  inputProps={{ maxLength: 500 }}
+                  onChange={(e) => setEditData(prev => ({ ...prev, deadline_reason: e.target.value }))} />
+              )}
               <CreateDuePickerPanel
                 presets={createDuePresets}
                 dueAt={editData.due_at}

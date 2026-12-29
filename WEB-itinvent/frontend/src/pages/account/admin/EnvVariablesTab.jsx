@@ -213,7 +213,7 @@ export default function EnvVariablesTab({ envState, loading, saving, onRefresh, 
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.1, minHeight: 0, height: '100%' }}>
       <SectionCard sx={{ flexShrink: 0 }} contentSx={{ p: 1.1 }}>
         <Stack spacing={1}>
-          <Stack direction={{ xs: 'column', xl: 'row' }} spacing={1} alignItems={{ xs: 'stretch', xl: 'center' }}>
+          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
             <TextField
               fullWidth
               size="small"
@@ -225,7 +225,7 @@ export default function EnvVariablesTab({ envState, loading, saving, onRefresh, 
               name="env-search-field"
               inputProps={{ autoComplete: 'off', spellCheck: 'false' }}
               InputProps={{ startAdornment: <SearchOutlinedIcon fontSize="small" sx={{ mr: 1, color: 'text.secondary' }} /> }}
-              sx={{ flex: 1, minWidth: 0 }}
+              sx={{ flex: '1 1 232px', minWidth: 0 }}
             />
             <FormControlLabel
               control={<Switch checked={showSecrets} onChange={(event) => setShowSecrets(event.target.checked)} />}

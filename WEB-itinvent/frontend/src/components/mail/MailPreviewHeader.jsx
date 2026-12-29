@@ -235,6 +235,8 @@ export default function MailPreviewHeader({
 
           <Box sx={{ minWidth: 0, flex: 1 }}>
             <Typography
+              key={selectedMessage?.id}
+              className="hub-content-title"
               data-testid="mail-preview-title"
               noWrap
               sx={{

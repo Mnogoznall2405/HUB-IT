@@ -438,7 +438,7 @@ const ConversationRow = memo(function ConversationRow({
         data-chat-active={active ? 'true' : 'false'}
         data-chat-unread={unread ? 'true' : 'false'}
         className={joinClasses(
-          'relative w-full overflow-hidden text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--chat-focus-ring)] transition duration-100 active:scale-[0.995] active:opacity-90',
+          'hub-choice relative w-full overflow-hidden text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--chat-focus-ring)]',
           compactMobile
             ? 'border-b px-3 py-2.5'
             : 'mx-1.5 my-0.5 rounded-[12px] border px-3 py-2.5',
@@ -505,7 +505,7 @@ const ConversationRow = memo(function ConversationRow({
 
             {taskConversation ? (
               <>
-                <div className="mt-0.5 flex items-center gap-1.5">
+                <div className="mt-0.5 flex items-center gap-1.5" style={{ minHeight: badgeSize }}>
                   <p
                     data-testid={`task-chat-meta-${item.id}`}
                     className={joinClasses(
@@ -541,7 +541,7 @@ const ConversationRow = memo(function ConversationRow({
                 ) : null}
               </>
             ) : (
-              <div className="mt-0.5 flex items-center gap-1.5">
+              <div className="mt-0.5 flex items-center gap-1.5" style={{ minHeight: badgeSize }}>
                 <p className={joinClasses(
                   'min-w-0 flex-1 truncate',
                   compactMobile ? 'text-[13px] leading-[1.3]' : 'text-[12.5px] leading-[1.3]',
@@ -563,7 +563,7 @@ const ConversationRow = memo(function ConversationRow({
           </div>
           {compact ? (
             <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <div className="flex min-h-5 min-w-0 items-center justify-between gap-1.5">
                 <p className={joinClasses('min-w-0 truncate text-[14px] leading-[1.2]', highlightUnread && !active ? 'font-bold text-[color:var(--chat-text-strong)]' : 'font-semibold')}>{taskConversation ? taskTitle : item.title}</p>
                 {unreadCount > 0 ? (
                   <span aria-hidden="true" className="shrink-0 min-w-5 rounded-full px-1 text-center text-[11px] font-bold leading-5" style={{ backgroundColor: active ? 'var(--chat-unread-active-bg)' : (item?.is_muted ? 'var(--chat-unread-muted-bg)' : 'var(--chat-unread-bg)'), color: active ? 'var(--chat-unread-active-text)' : (item?.is_muted ? 'var(--chat-unread-muted-text)' : 'var(--chat-unread-text)') }}>{unreadCount > 99 ? '99+' : unreadCount}</span>
@@ -578,8 +578,8 @@ const ConversationRow = memo(function ConversationRow({
   );
   return (
     <motion.div
-      initial={reducedMotion || skipEnterAnimation ? false : { opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={reducedMotion || skipEnterAnimation ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
       transition={reducedMotion || skipEnterAnimation ? { duration: 0 } : { duration: 0.18, delay: Math.min(index, 7) * 0.02 }}
     >
       {collapsed ? (
@@ -819,7 +819,7 @@ const AiConversationRow = memo(function AiConversationRow({
         data-chat-active={active ? 'true' : 'false'}
         data-chat-unread={unread ? 'true' : 'false'}
         className={joinClasses(
-          'relative w-full overflow-hidden text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--chat-focus-ring)] transition duration-100 active:scale-[0.995] active:opacity-90 disabled:opacity-60',
+          'hub-choice relative w-full overflow-hidden text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--chat-focus-ring)] disabled:opacity-60',
           compactMobile
             ? 'border-b px-3 py-2.5'
             : 'mx-1.5 my-0.5 rounded-[12px] border px-3 py-2.5',
@@ -868,7 +868,7 @@ const AiConversationRow = memo(function AiConversationRow({
               </span>
             </div>
 
-            <div className="mt-0.5 flex items-center gap-1.5">
+            <div className="mt-0.5 flex items-center gap-1.5" style={{ minHeight: badgeSize }}>
               <span
                 data-testid={`ai-assistant-title-${conversationId}`}
                 aria-label={`Помощник: ${assistantTitle}`}
@@ -925,7 +925,7 @@ const AiConversationRow = memo(function AiConversationRow({
           </div>
           {compact ? (
             <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center justify-between gap-1.5">
+              <div className="flex min-h-5 min-w-0 items-center justify-between gap-1.5">
                 <p className={joinClasses('min-w-0 truncate text-[14px] leading-[1.2]', highlightUnread && !active ? 'font-bold text-[color:var(--chat-text-strong)]' : 'font-semibold')}>{bot?.title || 'ИИ'}</p>
                 {unreadCount > 0 ? (
                   <span aria-hidden="true" className="shrink-0 min-w-5 rounded-full px-1 text-center text-[11px] font-bold leading-5" style={{ backgroundColor: active ? 'var(--chat-unread-active-bg)' : (bot?.is_muted ? 'var(--chat-unread-muted-bg)' : 'var(--chat-unread-bg)'), color: active ? 'var(--chat-unread-active-text)' : (bot?.is_muted ? 'var(--chat-unread-muted-text)' : 'var(--chat-unread-text)') }}>{unreadCount > 99 ? '99+' : unreadCount}</span>
@@ -940,8 +940,8 @@ const AiConversationRow = memo(function AiConversationRow({
   );
   return (
     <motion.div
-      initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={reducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.18, delay: Math.min(index, 7) * 0.02 }}
     >
       {collapsed ? (

@@ -9,6 +9,7 @@ const LATEST_ACTS_LIMIT = 50;
 export function useDatabaseActSearch({
   searchQuery,
   searchScope,
+  databaseId = '',
   enabled = true,
   debounceMs = DEFAULT_DEBOUNCE_MS,
 }) {
@@ -42,6 +43,11 @@ export function useDatabaseActSearch({
     setActSearchTruncated(false);
     setActFeedMode('latest');
   }, []);
+
+  useEffect(() => {
+    warmLatestRef.current = [];
+    resetActSearch();
+  }, [databaseId, resetActSearch]);
 
   const loadLatestActs = useCallback(async ({ force = false } = {}) => {
     if (!enabled || searchScope !== 'acts') {
@@ -146,7 +152,7 @@ export function useDatabaseActSearch({
         debounceTimerRef.current = null;
       }
     };
-  }, [debounceMs, enabled, loadLatestActs, runActSearchNow, searchQuery, searchScope]);
+  }, [databaseId, debounceMs, enabled, loadLatestActs, runActSearchNow, searchQuery, searchScope]);
 
   // Prefetch latest acts while still on equipment scope so Acts tab opens instantly.
   useEffect(() => {
@@ -167,7 +173,7 @@ export function useDatabaseActSearch({
     return () => {
       active = false;
     };
-  }, [enabled, searchScope]);
+  }, [databaseId, enabled, searchScope]);
 
   useEffect(() => () => {
     requestIdRef.current += 1;

@@ -508,6 +508,7 @@ const EquipmentDetailDialog = memo(function EquipmentDetailDialog({
       {canViewWarehouse1C ? (
         <Box sx={{ display: tab === 'warehouse1c' ? 'block' : 'none' }}>
           <EquipmentDetailWarehouse1CTab
+            key={[data?.branch_no ?? data?.BRANCH_NO, data?.inv_no ?? data?.INV_NO].join(':')}
             data={data}
             active={open && tab === 'warehouse1c'}
             detailLoading={loading}

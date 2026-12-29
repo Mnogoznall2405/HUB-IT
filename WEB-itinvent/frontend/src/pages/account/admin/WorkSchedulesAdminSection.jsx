@@ -1,3 +1,4 @@
+import { adminPanelSx, adminTableSx } from './adminLayout';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
@@ -174,12 +175,12 @@ export default function WorkSchedulesAdminSection() {
   const patchDraft = (patch) => setEditing((prev) => ({ ...(prev || EMPTY_DRAFT), ...patch }));
 
   return (
-    <Paper variant="outlined" sx={{ p: 2 }}>
-      <Stack spacing={2}>
+    <Paper variant="outlined" sx={adminPanelSx}>
+      <Stack spacing={1.25}>
         <Box>
-          <Typography variant="h6" sx={{ fontWeight: 800 }}>Графики работы филиалов</Typography>
+          <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>Рабочее время филиалов</Typography>
           <Typography variant="body2" color="text.secondary">
-            Применяется к активности ПК на странице DLP: простой в обед считается «перерывом», простой вне рабочего дня — «вне смены» и не идёт в «отошёл». Смещение — относительно времени сервера (Тюмень), например Москва = −120 мин.
+            В DLP простой в обед и вне смены учитывается отдельно. Смещение задаётся от времени Тюмени. Для Москвы укажите −120 минут.
           </Typography>
         </Box>
         {error ? <Alert severity="error">{error}</Alert> : null}
@@ -187,7 +188,7 @@ export default function WorkSchedulesAdminSection() {
         {loading ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', py: 5 }}><CircularProgress /></Box>
         ) : (
-          <Box sx={{ overflow: 'auto' }}>
+          <Box data-admin-table="" sx={adminTableSx(['', 'Рабочий день', 'Обед', 'Смещение', 'Рабочие дни', ''], editing ? 1280 : 780, editing ? [1, 2, 3, 5, 6] : [1, 6])}>
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -218,14 +219,14 @@ export default function WorkSchedulesAdminSection() {
                       {isEditing ? (
                         <>
                           <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            <TextField size="small" type="time" value={editing.workStart} onChange={(e) => patchDraft({ workStart: e.target.value })} inputProps={{ 'aria-label': 'начало дня' }} sx={{ width: 100 }} />
+                            <TextField size="small" type="time" value={editing.workStart} onChange={(e) => patchDraft({ workStart: e.target.value })} inputProps={{ 'aria-label': 'начало дня' }} sx={{ width: 106, maxWidth: '100%' }} />
                             {' — '}
-                            <TextField size="small" type="time" value={editing.workEnd} onChange={(e) => patchDraft({ workEnd: e.target.value })} inputProps={{ 'aria-label': 'конец дня' }} sx={{ width: 100 }} />
+                            <TextField size="small" type="time" value={editing.workEnd} onChange={(e) => patchDraft({ workEnd: e.target.value })} inputProps={{ 'aria-label': 'конец дня' }} sx={{ width: 106, maxWidth: '100%' }} />
                           </TableCell>
                           <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            <TextField size="small" type="time" value={editing.lunchStart} disabled={!editing.lunchEnabled} onChange={(e) => patchDraft({ lunchStart: e.target.value })} inputProps={{ 'aria-label': 'начало обеда' }} sx={{ width: 100 }} />
+                            <TextField size="small" type="time" value={editing.lunchStart} disabled={!editing.lunchEnabled} onChange={(e) => patchDraft({ lunchStart: e.target.value })} inputProps={{ 'aria-label': 'начало обеда' }} sx={{ width: 106, maxWidth: '100%' }} />
                             {' — '}
-                            <TextField size="small" type="time" value={editing.lunchEnd} disabled={!editing.lunchEnabled} onChange={(e) => patchDraft({ lunchEnd: e.target.value })} inputProps={{ 'aria-label': 'конец обеда' }} sx={{ width: 100 }} />
+                            <TextField size="small" type="time" value={editing.lunchEnd} disabled={!editing.lunchEnabled} onChange={(e) => patchDraft({ lunchEnd: e.target.value })} inputProps={{ 'aria-label': 'конец обеда' }} sx={{ width: 106, maxWidth: '100%' }} />
                             <Chip
                               size="small"
                               variant={editing.lunchEnabled ? 'filled' : 'outlined'}
@@ -246,7 +247,7 @@ export default function WorkSchedulesAdminSection() {
                             />
                           </TableCell>
                           <TableCell>
-                            <Stack direction="row" spacing={0.5}>
+                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                               {WEEKDAYS.map((day) => {
                                 const on = Boolean((editing.workdaysMask >> day.bit) & 1);
                                 return (

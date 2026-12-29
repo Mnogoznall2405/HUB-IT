@@ -33,7 +33,7 @@ import WarehouseCandidateAccordions from './WarehouseCandidateAccordions';
 
 export function WarehouseBalanceMobileRow({ row, warehouse, onOpenBalanceRow, onOpenInWarehouse1C, compareMaps = null }) {
   const clickable = Boolean(onOpenBalanceRow && row?.nomenclature_ref);
-  const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+  const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
   return (
     <Box
       role={clickable ? 'button' : undefined}
@@ -64,6 +64,9 @@ export function WarehouseBalanceMobileRow({ row, warehouse, onOpenBalanceRow, on
           sx={{ '& .MuiTypography-body2': { ...twoLineTextSx, fontSize: 13 }, '& .MuiTypography-caption': identifierSx }}>
           <NomenclatureCell code={row.nomenclature_code} name={row.nomenclature_name} />
         </Box>
+        <Typography variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
+          Серийный номер: {row.series_number || '—'}
+        </Typography>
         {rowStatus === 'diff' ? (
           <CompareQtyNote breakdown={compareQtyBreakdown(row?.nomenclature_code, compareMaps)} />
         ) : null}
@@ -95,6 +98,7 @@ export function WarehouseBalanceMobileRow({ row, warehouse, onOpenBalanceRow, on
 
 export function Warehouse1CBalancesPanel({
   visible,
+  source,
   loading,
   balancesLoading,
   error,
@@ -145,7 +149,7 @@ export function Warehouse1CBalancesPanel({
     }
     if (statusFilter) {
       sorted = sorted.filter((row) => {
-        const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+        const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
         return statusFilter === 'none' ? !status : status === statusFilter;
       });
     }
@@ -186,7 +190,7 @@ export function Warehouse1CBalancesPanel({
         >
           <Stack direction="row" spacing={1} alignItems="center" useFlexGap sx={{ minWidth: 0 }}>
             <Typography variant="subtitle2" noWrap sx={{ fontWeight: 600 }}>
-              Склад 1С
+              {source === 'bsbf' ? 'Склад 1С 3.0' : source === 'buh20' ? 'Склад 1С 2.0' : 'Склад 1С'}
             </Typography>
             <EmploymentStatusChip status={employmentStatus} label={employmentLabel} sx={{ height: 22, fontSize: 11, maxWidth: 170 }} />
           </Stack>
@@ -343,13 +347,14 @@ export function Warehouse1CBalancesPanel({
             variant="outlined"
             sx={comparisonScrollSx}
           >
-            <Table size="small" stickyHeader aria-label="Остатки 1С" sx={comparisonTableSx}>
-              <colgroup><col style={{ width: 106 }} /><col /><col style={{ width: 76 }} /><col style={{ width: 38 }} /></colgroup>
+            <Table size="small" stickyHeader aria-label="Остатки 1С" sx={{ ...comparisonTableSx, minWidth: 536 }}>
+              <colgroup><col style={{ width: 106 }} /><col /><col style={{ width: 142 }} /><col style={{ width: 76 }} /><col style={{ width: 38 }} /></colgroup>
               <TableHead>
                 <TableRow>
                   {[
                     ['code', 'Код'],
                     ['name', 'Номенклатура'],
+                    ['serial', 'Серийный номер'],
                   ].map(([key, label]) => (
                     <TableCell key={key} sortDirection={whSortKey === key ? whSortDir : false}>
                       <TableSortLabel
@@ -376,7 +381,7 @@ export function Warehouse1CBalancesPanel({
               <TableBody>
                 {visibleBalances.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4}>
+                    <TableCell colSpan={5}>
                       <Typography variant="body2" color="text.secondary">
                         {filterActive ? 'По фильтру в 1С ничего не найдено.' : 'Позиций нет.'}
                       </Typography>
@@ -388,7 +393,7 @@ export function Warehouse1CBalancesPanel({
                     {groupName ? (
                       <TableRow>
                         <TableCell
-                          colSpan={4}
+                          colSpan={5}
                           sx={{ bgcolor: 'action.hover', py: 0.5, fontWeight: 600 }}
                         >
                           {groupName}
@@ -396,7 +401,7 @@ export function Warehouse1CBalancesPanel({
                       </TableRow>
                     ) : null}
                     {groupRows.map((row, index) => {
-                  const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+                  const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
                   return (
                   <TableRow
                     key={`${row.nomenclature_ref || row.nomenclature_name}|${index}`}
@@ -415,6 +420,7 @@ export function Warehouse1CBalancesPanel({
                         <CompareQtyNote breakdown={compareQtyBreakdown(row?.nomenclature_code, compareMaps)} />
                       ) : null}
                     </TableCell>
+                    <TableCell sx={{ overflowWrap: 'anywhere' }}>{row.series_number || '—'}</TableCell>
                     <TableCell align="right"><Box title={formatWarehouseQty(row.qty_balance)} sx={identifierSx}>{formatWarehouseQty(row.qty_balance)}</Box></TableCell>
                     <TableCell align="center" onClick={(event) => event.stopPropagation()}>
                       {onOpenInWarehouse1C && row?.nomenclature_ref ? (

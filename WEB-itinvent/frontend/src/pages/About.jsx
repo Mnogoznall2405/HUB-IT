@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { Box, Button, Stack } from '@mui/material';
+import { useTours } from '../components/tours/TourProvider';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import ChatBubbleOutlineRoundedIcon from '@mui/icons-material/ChatBubbleOutlineRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
@@ -27,6 +29,7 @@ import { resolveAfterAboutOnboardingPath } from '../lib/aboutOnboarding';
 import { dismissAboutPromo } from '../lib/aboutPromo';
 import { useNavigate } from 'react-router-dom';
 import './About.css';
+import TourGallery from '../components/tours/TourGallery';
 
 const CAPABILITIES = [
   {
@@ -149,6 +152,7 @@ function ProductShot({
   mobileWidth = 1170,
   mobileHeight = 2532,
   priority = false,
+  webp = true,
   type = 'desktop',
   className = '',
   showCaption = true,
@@ -157,6 +161,8 @@ function ProductShot({
   const triggerRef = useRef(null);
   const titleId = useId();
   const [zoom, setZoom] = useState('fit');
+  const [failedWebp, setFailedWebp] = useState(null);
+  const useWebp = webp && failedWebp !== desktopSrc;
   const toWebp = (src) => (src?.endsWith('.png') ? `${src.slice(0, -4)}.webp` : src);
   const desktopOneXSrc = desktopSrc.endsWith('@2x.png')
     ? desktopSrc.replace('@2x.png', '.png')
@@ -189,7 +195,7 @@ function ProductShot({
 
   const picture = (viewer = false) => (
     <picture>
-      {mobileSrc ? (
+      {mobileSrc && useWebp ? (
         <source
           media="(max-width: 719px)"
           type="image/webp"
@@ -206,12 +212,15 @@ function ProductShot({
           height={mobileHeight}
         />
       ) : null}
-      <source
+      {useWebp && <source
         type="image/webp"
         srcSet={desktopWebpSrcSet}
         sizes={viewer ? '100vw' : '(max-width: 719px) calc(100vw - 32px), (max-width: 1480px) calc(100vw - 40px), 1440px'}
-      />
+      />}
       <img
+        onError={(event) => {
+          if (event.currentTarget.currentSrc.endsWith('.webp')) setFailedWebp(desktopSrc);
+        }}
         src={desktopSrc}
         srcSet={desktopSrcSet}
         sizes={viewer ? '100vw' : '(max-width: 719px) calc(100vw - 32px), (max-width: 1480px) calc(100vw - 40px), 1440px'}
@@ -282,6 +291,10 @@ function ProductShot({
 
 export default function About({ mode = 'onboarding' }) {
   const embedded = mode === 'embedded';
+  const tours = useTours();
+  const [overview, setOverview] = useState(() => embedded && typeof window !== 'undefined'
+    && ['#possibilities', '#collaboration', '#desktop', '#mobile', '#security'].includes(window.location.hash));
+  const hasLessons = embedded && tours?.available?.length > 0;
   const navigate = useNavigate();
   const { user, refreshSession } = useAuth();
   const [activeTool, setActiveTool] = useState(TOOLS[0].id);
@@ -380,6 +393,24 @@ export default function About({ mode = 'onboarding' }) {
       </header> : null}
 
       <ContentRoot id="about-main">
+        {hasLessons && (
+          <Box sx={{ bgcolor: 'background.paper', color: 'text.primary', borderRadius: 'inherit' }}>
+            <Stack direction="row" role="group" aria-label="О HUB-IT" gap={0.75} sx={{ p: 1.25, pb: 1 }}>
+              {['Обучение', 'Обзор HUB-IT'].map((label, index) => (
+                <Button key={label} aria-pressed={overview === Boolean(index)}
+                  variant={overview === Boolean(index) ? 'contained' : 'text'}
+                  onClick={() => setOverview(Boolean(index))}
+                  sx={{ minHeight: 40, flex: { xs: 1, sm: 'initial' }, '&&': { fontSize: '0.9rem', fontWeight: 700 } }}>
+                  {label}
+                </Button>
+              ))}
+            </Stack>
+            <div hidden={overview} className="hub-content-title">
+              <TourGallery ProductShot={ProductShot} />
+            </div>
+          </Box>
+        )}
+        {(!hasLessons || overview) && <>
         <section className="about-hero about-shell" aria-labelledby="about-title">
           <div className="about-hero__copy">
             <p className="about-eyebrow"><span aria-hidden="true" />Корпоративная платформа</p>
@@ -672,6 +703,7 @@ export default function About({ mode = 'onboarding' }) {
             <DesktopInstallerDownload variant="final" />
           </div>
         </section>
+        </>}
       </ContentRoot>
 
       {!embedded ? <footer className="about-footer">

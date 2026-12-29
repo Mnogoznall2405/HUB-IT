@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPanelSx } from './adminLayout';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
@@ -240,16 +241,16 @@ export function ChatGroupsAdminSection() {
 
   return (
     <Stack spacing={1.5} data-testid="chat-groups-admin">
-      <Box>
-        <Typography variant="h6">Беседы без владельца</Typography>
+      <Paper variant="outlined" sx={adminPanelSx}>
+        <Typography variant="subtitle1" fontWeight={800}>Беседы без владельца · {groups.length}</Typography>
         <Typography variant="body2" color="text.secondary">
           Беседы, у которых владелец отключён или отсутствует. Администратор видит только состав и роли,
           содержимое сообщений недоступно. Каждое действие записывается в журнал.
         </Typography>
-      </Box>
+      </Paper>
       {groups.length > 0 ? (
         <Paper variant="outlined" sx={{ p: 1.5 }} data-testid="chat-groups-auto-owner">
-          <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+          <Stack sx={{ ...adminActionsSx, justifyContent: 'space-between' }}>
             <Typography variant="body2" color="text.secondary">
               Автоназначение подбирает владельца из активных участников.
             </Typography>
@@ -296,8 +297,8 @@ export function ChatGroupsAdminSection() {
       {groups.map((group) => (
         <Paper key={group.id} variant="outlined" sx={{ p: 1.5 }} data-testid={`chat-group-admin-${group.id}`}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
-            <Typography sx={{ fontWeight: 700 }} noWrap>{group.title || 'Без названия'}</Typography>
-            <Button size="small" onClick={() => handleSelect(group.id)} disabled={busy && selectedId !== group.id}>
+            <Typography sx={{ fontWeight: 700, minWidth: 0, overflowWrap: 'anywhere' }}>{group.title || 'Без названия'}</Typography>
+            <Button size="small" variant="outlined" sx={{ flexShrink: 0 }} aria-expanded={selectedId === group.id} onClick={() => handleSelect(group.id)} disabled={busy && selectedId !== group.id}>
               {selectedId === group.id ? 'Свернуть' : 'Открыть состав'}
             </Button>
           </Stack>

@@ -7,7 +7,12 @@ const { innerProps } = vi.hoisted(() => ({
   innerProps: { current: null },
 }));
 
-// Stub only the heavy inner layout; the real route shell, the real router and
+// The tour provider uses the signed-in user to filter lessons in the shell.
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 1, role: 'user' }, hasPermission: () => true }),
+}));
+
+// Stub the heavy inner layout; the real route shell, the real router and
 // the real matching logic stay under test — this is the coverage that was
 // missing when `useMatches` crashed under the app's non-data `<Routes>`.
 vi.mock('./MainLayout', () => ({

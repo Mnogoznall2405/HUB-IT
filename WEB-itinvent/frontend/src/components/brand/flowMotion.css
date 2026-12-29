@@ -40,3 +40,62 @@
   to { transform: scale(1); }
 }
 @keyframes hub-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+/* Selection lives above the row, outside the layout and swipe transforms. */
+.hub-choice::before {
+  content: '';
+  position: absolute;
+  inset: 16% auto 16% var(--hub-marker-left, 0px);
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--hub-marker-color, currentColor);
+  pointer-events: none;
+  opacity: 0;
+  transform: scaleY(.3);
+}
+.hub-choice:is([data-active="true"], [data-chat-active="true"], [aria-current="page"])::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hub-choice::before {
+    transition: opacity .14s, transform .18s cubic-bezier(.2,.8,.2,1);
+  }
+  .hub-choice { transition: background-color .15s, color .15s; }
+  .hub-content-title, .hub-notice {
+    animation: hub-content-in .18s cubic-bezier(.2,.8,.2,1);
+  }
+  .hub-selection-check { animation: hub-stamp .2s ease-out; }
+  @keyframes hub-content-in {
+    from { opacity: .55; translate: 4px 0; }
+    to { opacity: 1; translate: 0 0; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-choice.hub-choice, .hub-choice .mail-row-actions { transition: none; }
+}
+
+[aria-expanded="true"] .hub-disclosure { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .hub-disclosure.MuiSvgIcon-root { transition: transform .18s cubic-bezier(.2,.8,.2,1); }
+  .MuiTabs-root .MuiTabs-indicator {
+    transition: left .18s cubic-bezier(.2,.8,.2,1), right .18s cubic-bezier(.2,.8,.2,1),
+      top .18s cubic-bezier(.2,.8,.2,1), width .18s ease-out, height .18s ease-out;
+  }
+  .MuiTabs-root .MuiTab-root, .hub-disclosure-button,
+  .hub-filter-group .MuiToggleButton-root, .hub-filter-group .MuiButton-root {
+    transition: background-color .15s, color .15s;
+  }
+  .hub-selection-bar { animation: hub-actions-in .16s ease-out; }
+  .hub-refresh[aria-busy="true"] svg { animation: hub-refresh-turn .9s linear infinite; }
+  @keyframes hub-refresh-turn { to { transform: rotate(360deg); } }
+  @keyframes hub-actions-in { from { opacity: 0; transform: translateY(5px); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .MuiTabs-root .MuiTabs-indicator, .MuiTabs-root .MuiTab-root,
+  .hub-filter-group .MuiToggleButton-root, .hub-filter-group .MuiButton-root { transition: none; }
+  .hub-progress .MuiLinearProgress-bar, .hub-progress.MuiCircularProgress-root,
+  .hub-progress .MuiCircularProgress-circle { animation: none; }
+  .hub-progress .MuiLinearProgress-bar { left: 30%; right: 30%; }
+  .hub-progress .MuiCircularProgress-circle { stroke-dasharray: 80 125; }
+}

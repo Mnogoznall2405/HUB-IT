@@ -25,6 +25,8 @@ function mapTaskToEditData(task) {
     title: task?.title || '',
     description: task?.description || '',
     due_at: toDateTimeInput(task?.due_at),
+    original_due_at: toDateTimeInput(task?.due_at),
+    deadline_reason: '',
     protocol_date: toDateInput(task?.protocol_date),
     priority: task?.priority || 'normal',
     project_id: String(task?.project_id || ''),
@@ -265,7 +267,9 @@ export default function useTaskEditForm({
       const updatedTask = await hubTasksAPI.updateTask(taskId, {
         title: String(editData.title || '').trim(),
         description: String(editDescriptionRef.current || editData.description || '').trim(),
-        due_at: dueAtValue,
+        ...(editData.original_due_at !== editData.due_at ? {
+          due_at: dueAtValue, deadline_reason: editData.deadline_reason || '',
+        } : {}),
         ...(dueAtValue ? {
           email_deadline_remind_hours: toApiEmailDeadlineRemindHours(
             editData.email_deadline_remind_mode,

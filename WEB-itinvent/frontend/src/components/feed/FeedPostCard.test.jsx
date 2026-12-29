@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { describe, expect, it, vi } from 'vitest';
 import FeedPostCard from './FeedPostCard';
@@ -78,30 +78,41 @@ describe('FeedPostCard', () => {
     expect(screen.queryByRole('img', { name: /Иллюстрация к публикации/i })).not.toBeInTheDocument();
   });
 
-  it('shows image attachments as a navigable gallery', () => {
+  it('opens the selected photo without opening the post and returns to the gallery after Escape', async () => {
+    const onOpen = vi.fn();
     const galleryPost = {
       ...post,
       cover_attachment: { id: 'image-1', file_name: 'one.jpg', file_mime: 'image/jpeg' },
       attachments: [
         { id: 'image-1', file_name: 'one.jpg', file_mime: 'image/jpeg' },
         { id: 'image-2', file_name: 'two.png', file_mime: 'image/png' },
+        { id: 'image-3', file_name: 'three.webp', file_mime: 'application/octet-stream' },
+        { id: 'image-4', file_name: 'four.jpg', file_mime: 'image/jpeg' },
         { id: 'document-1', file_name: 'memo.pdf', file_mime: 'application/pdf' },
       ],
     };
 
     renderCard({
       post: galleryPost,
+      onOpen,
       coverUrl: '/attachments/image-1',
       buildAttachmentUrl: (_postId, attachmentId) => `/attachments/${attachmentId}`,
     });
 
-    expect(screen.getByText('1/2')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /Иллюстрация 1 из 2/i })).toHaveAttribute('src', '/attachments/image-1');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Следующее изображение' }));
-
-    expect(screen.getByText('2/2')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /Иллюстрация 2 из 2/i })).toHaveAttribute('src', '/attachments/image-2');
+    expect(screen.getByText('+1')).toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: /Увеличить фото 3 из 4/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const viewer = screen.getByRole('dialog');
+    expect(within(viewer).getByRole('img')).toHaveAttribute('src', '/attachments/image-3');
+    fireEvent.keyDown(viewer, { key: 'ArrowRight' });
+    expect(within(viewer).getByRole('img')).toHaveAttribute('src', '/attachments/image-4');
+    fireEvent.keyDown(viewer, { key: 'ArrowLeft' });
+    expect(within(viewer).getByRole('img')).toHaveAttribute('src', '/attachments/image-3');
+    fireEvent.keyDown(viewer, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(trigger).toHaveFocus();
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('uses compact reaction chips for reacting and keeps the people list available', () => {

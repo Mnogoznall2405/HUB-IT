@@ -951,6 +951,11 @@ const ChatMessageList = memo(function ChatMessageList({
               </Box>
             ) : null}
           </Stack>
+        ) : activeConversation?.kind === 'task' ? (
+          <Stack alignItems="center" justifyContent="center" sx={{ flex: 1, minHeight: '100%', px: 2 }}>
+            <Typography variant="body2" sx={{ bgcolor: servicePillBg, color: ui.servicePillText,
+              borderRadius: '16px', px: 1.5, py: 0.5 }}>Обсуждение ещё не начато</Typography>
+          </Stack>
         ) : (
         <Stack alignItems="center" justifyContent="center" sx={{ flex: 1, minHeight: '100%', textAlign: 'center', px: 2 }}>
           <Box

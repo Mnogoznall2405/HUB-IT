@@ -1,3 +1,5 @@
+import { DashboardWave } from '../../../components/brand/HubMotion';
+import { personalGridSx, personalPanelsSx } from '../shared/personalLayout';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Accordion,
@@ -364,28 +366,25 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
   ]);
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.1, minHeight: 0 }}>
+    <Box sx={{ ...personalPanelsSx, display: 'flex', flexDirection: 'column', gap: 1.25, minHeight: 0 }}>
       <Paper
         data-testid="profile-hero"
         sx={{
-          p: { xs: 1.25, sm: 1.6, md: 2 },
-          borderRadius: { xs: '18px', sm: '22px' },
-          border: '1px solid',
-          borderColor: alpha(theme.palette.divider, 0.62),
-          bgcolor: alpha(ui.panelSolid, theme.palette.mode === 'dark' ? 0.72 : 0.78),
-          backgroundImage: `linear-gradient(135deg, ${alpha(theme.palette.primary.main, 0.2)}, ${alpha(theme.palette.info.main, 0.08)} 48%, transparent 86%)`,
-          backdropFilter: 'blur(22px) saturate(145%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(145%)',
-          boxShadow: ui.dialogShadow,
+          position: 'relative', p: { xs: 1.25, sm: 1.5 },
+          borderRadius: '14px', border: '1px solid', borderColor: ui.borderSoft,
+          bgcolor: ui.panelSolid, boxShadow: 'none',
+          backgroundImage: `linear-gradient(115deg, ${alpha(theme.palette.primary.main, 0.14)}, transparent 70%)`,
+          '& .hub-wave': { width: '48%', display: { xs: 'none', sm: 'block' } },
           overflow: 'hidden',
         }}
       >
-        <Stack direction="row" spacing={{ xs: 1.5, sm: 2 }} alignItems="center">
+        <DashboardWave dark={theme.palette.mode === 'dark'} />
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ position: 'relative', maxWidth: { sm: '76%' } }}>
           <AvatarUploadBlock user={user} />
           <Box sx={{ minWidth: 0, flex: 1 }}>
             <Typography
               sx={{
-                fontSize: { xs: '1.45rem', sm: '1.75rem' },
+                fontSize: { xs: '1.22rem', sm: '1.5rem' },
                 lineHeight: 1.12,
                 letterSpacing: '-0.025em',
                 fontWeight: 900,
@@ -432,9 +431,9 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
         }}
       >
         <AccordionSummary
-          expandIcon={<ExpandMoreOutlinedIcon />}
+          expandIcon={<ExpandMoreOutlinedIcon sx={{ color: 'text.secondary' }} />}
           sx={{
-            minHeight: 52,
+            minHeight: 44,
             px: 1.4,
             '& .MuiAccordionSummary-content': { my: 1 },
           }}
@@ -443,12 +442,12 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
         </AccordionSummary>
         <AccordionDetails>
           <Grid container spacing={1.2}>
-            <Grid item xs={12} md={4}><ProfileField label="Логин" value={user?.username} /></Grid>
-            <Grid item xs={12} md={4}><ProfileField label="Роль" value={roleOptions.find((item) => item.value === user?.role)?.label || user?.role} /></Grid>
-            <Grid item xs={12} md={4}><ProfileField label="Источник входа" value={user?.auth_source === 'ldap' ? 'AD / LDAP' : 'Локальная'} /></Grid>
-            <Grid item xs={12} md={4}><ProfileField label="Назначенная БД" value={getDbName(dbOptions, user?.assigned_database)} /></Grid>
-            <Grid item xs={12} md={4}><ProfileField label="Telegram ID" value={user?.telegram_id ? String(user.telegram_id) : 'не указан'} /></Grid>
-            <Grid item xs={12} md={4}><ProfileField label="Права" value={summarizePermissions(user)} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Логин" value={user?.username} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Роль" value={roleOptions.find((item) => item.value === user?.role)?.label || user?.role} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Источник входа" value={user?.auth_source === 'ldap' ? 'AD / LDAP' : 'Локальная'} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Назначенная БД" value={getDbName(dbOptions, user?.assigned_database)} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Telegram ID" value={user?.telegram_id ? String(user.telegram_id) : 'не указан'} /></Grid>
+            <Grid item xs={6} md={4}><ProfileField label="Права" value={summarizePermissions(user)} /></Grid>
           </Grid>
         </AccordionDetails>
       </Accordion>
@@ -469,7 +468,7 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
         headerSx={{ px: { xs: 1.15, sm: 1.35 }, py: { xs: 0.75, sm: 0.95 } }}
         contentSx={{ p: { xs: 0.8, sm: 1.25 } }}
         >
-        <Stack spacing={1}>
+        <Box sx={personalGridSx}>
           {mailboxesLoading ? (
             <Stack direction="row" spacing={1} alignItems="center">
               <CircularProgress size={18} />
@@ -496,8 +495,11 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
               variant="outlined"
               sx={{
                 p: { xs: 1, sm: 1.25 },
-                borderRadius: '13px',
+                minWidth: 0,
+                borderRadius: '10px',
+                borderInlineStart: entry.is_primary ? '3px solid' : undefined,
                 borderColor: ui.borderSoft,
+                borderInlineStartColor: entry.is_primary ? theme.palette.primary.main : undefined,
                 bgcolor: alpha(ui.panelSolid, theme.palette.mode === 'dark' ? 0.54 : 0.72),
                 boxShadow: 'none',
               }}
@@ -512,7 +514,7 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
                       {entry.mailbox_email || 'Почта не указана'}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
-                      {entry.mailbox_login || entry.effective_mailbox_login || buildDefaultExchangeLoginPreview(user?.username)}
+                      Логин · {entry.mailbox_login || entry.effective_mailbox_login || buildDefaultExchangeLoginPreview(user?.username)}
                     </Typography>
                   </Box>
                   <OverflowMenu
@@ -544,7 +546,7 @@ export function ProfileTab({ user, dbOptions, canAccessMail }) {
             </Paper>
             );
           })}
-        </Stack>
+        </Box>
         </SectionCard>
       ) : null}
 

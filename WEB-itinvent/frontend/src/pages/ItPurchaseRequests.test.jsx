@@ -72,6 +72,8 @@ const detail = {
       quantity: 30,
       unit: 'шт',
       source_line_count: 1,
+      qty_reserved: 4,
+      other_reservations: [{ item: 'Аналог', qty: 2, unit: 'уп' }],
       cancelled: false,
     },
   ],
@@ -150,6 +152,8 @@ describe('ItPurchaseRequests', () => {
     expect(screen.getByLabelText('Путь заявки. Текущий этап: Назначен закупщик')).toBeInTheDocument();
     expect(screen.getByLabelText('Закупщик: текущий этап, 27.08.2026')).toHaveAttribute('aria-current', 'step');
     expect(screen.getByText('Общий для всей номенклатуры')).toBeInTheDocument();
+    expect(screen.getByText('В резерве: 4 шт')).toBeInTheDocument();
+    expect(screen.getByText(/Резерв по приходу другого товара: Аналог · 2 уп/)).toBeInTheDocument();
     expect(screen.getByText('Закупщик: Петров П.П.')).toBeInTheDocument();
     expect(mockGetRequest).toHaveBeenCalledWith(requestRef, expect.objectContaining({ signal: expect.anything() }));
   });

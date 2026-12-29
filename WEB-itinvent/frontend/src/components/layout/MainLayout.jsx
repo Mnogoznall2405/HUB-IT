@@ -28,6 +28,7 @@ import {
   Chip,
   Stack,
   CircularProgress,
+  LinearProgress,
   Collapse,
   Tooltip,
 } from '@mui/material';
@@ -36,7 +37,8 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import MenuIcon from '@mui/icons-material/Menu';
 import PushPinIcon from '@mui/icons-material/PushPin';
 import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
-import NotificationsIcon from '@mui/icons-material/Notifications';
+import { NotificationBell } from './ShellNotificationsButton';
+import useNotificationMotion from './useNotificationMotion';
 import NotificationsNoneIcon from '@mui/icons-material/NotificationsNone';
 import AssignmentIcon from '@mui/icons-material/Assignment';
 import MailOutlineIcon from '@mui/icons-material/MailOutline';
@@ -52,10 +54,10 @@ import apiClient, { chatAPI, mailAPI, settingsAPI } from '../../api/client';
 import { databaseAPI } from '../../api/database';
 import { safeLocalGetItem, safeLocalSetItem } from '../../lib/safeStorage';
 import { CHAT_WS_ENABLED } from '../../lib/chatFeature';
-import { canUseWebAssistant, isOpenCodePwa } from '../../lib/assistantAccess';
 import { buildOfficeUiTokens, getOfficeEmptyStateSx, getOfficePanelSx, getOfficeQuietActionSx } from '../../theme/officeUiTokens';
 import BrandedRouteLoader from './BrandedRouteLoader';
 import { NavLight } from '../brand/HubMotion';
+import { TourButton } from '../tours/TourProvider';
 import { useSectionReveal } from '../brand/FlowMotion';
 import DesktopShellSync from './DesktopShellSync';
 import HubCommandPalette from '../search/HubCommandPalette';
@@ -269,6 +271,9 @@ export function MainLayoutInner({
     () => isDesktopCapabilityAvailable('desktop-actions'),
   );
   const [notifications, setNotifications] = useState([]);
+  const [bellStatus, setBellStatus] = useState({ hub: 'idle', mail: 'idle' });
+  const bellRequest = useRef(0);
+  const pendingMailReads = useRef(null);
   const [mailNotifications, setMailNotifications] = useState([]);
   const [unreadCounts, setUnreadCounts] = useState({
     notifications_unread_total: 0,
@@ -342,7 +347,6 @@ export function MainLayoutInner({
   const hasDashboardPermission = hasPermission('dashboard.read');
   const hasTasksPermission = hasPermission('tasks.read');
   const hasChatPermission = hasPermission('chat.read');
-  const webAssistantAllowed = !isOpenCodePwa() && canUseWebAssistant(hasPermission);
   const hasMailPermission = hasPermission('mail.access');
   const hasHubNotificationPermission = hasDashboardPermission || hasTasksPermission || hasChatPermission;
   const isAdmin = String(user?.role || '').trim().toLowerCase() === 'admin';
@@ -957,7 +961,7 @@ export function MainLayoutInner({
       const conversationId = String(envelope?.conversation_id || message?.conversation_id || '').trim();
       const plan = resolveChatMessageNotificationPlan(envelope, {
         userId: user?.id,
-        canUseWebAssistant: webAssistantAllowed,
+        canUseWebAssistant: false,
         isConversationMuted: isChatConversationMuted(conversationId),
         isChatRoute: hasChatThread,
         isTaskDiscussionRoute,
@@ -1030,7 +1034,6 @@ export function MainLayoutInner({
   }, [
     activeChatConversationId,
     hasChatPermission,
-    webAssistantAllowed,
     hasChatThread,
     isDesktopChatRoute,
     isMobileChatRoute,
@@ -1326,6 +1329,7 @@ useEffect(() => {
       const targetId = String(detail?.targetId || '').trim();
       const mode = String(detail?.mode || 'messages').trim();
       if (targetId) {
+        pendingMailReads.current?.push({ targetId, mode });
         setMailNotifications((previous) => (Array.isArray(previous)
           ? previous.filter((item) => shouldKeepMailNotificationAfterRead(item, { targetId, mode }))
           : []));
@@ -1334,49 +1338,55 @@ useEffect(() => {
   }, []);
 
   const refreshBellInbox = useCallback(async () => {
-    if (!hasHubNotificationPermission && !hasMailPermission) {
+    const request = ++bellRequest.current;
+    pendingMailReads.current = hasMailPermission ? [] : null;
+    setBellStatus({
+      hub: hasHubNotificationPermission ? 'loading' : 'idle',
+      mail: hasMailPermission ? 'loading' : 'idle',
+    });
+
+    // Each source paints as soon as it is ready. A slower response from a
+    // previous refresh must not resurrect items that were just read.
+    const load = async (source, fetchItems, applyItems) => {
+      try {
+        const response = await fetchItems();
+        if (request !== bellRequest.current) return;
+        applyItems(response);
+        setBellStatus(status => ({ ...status, [source]: 'ready' }));
+      } catch {
+        if (request !== bellRequest.current) return;
+        setBellStatus(status => ({ ...status, [source]: 'error' }));
+      } finally {
+        if (request === bellRequest.current && source === 'mail') pendingMailReads.current = null;
+      }
+    };
+    const requests = [];
+    if (hasHubNotificationPermission) {
+      requests.push(load('hub',
+        () => apiClient.get('/hub/notifications/poll', { params: { limit: 60, unread_only: true } }),
+        response => {
+          const readVisible = resolveOrdinaryChatHubReadVisible(response?.data?.hub_chat_ordinary);
+          ordinaryChatHubReadVisibleRef.current = readVisible;
+          setNotifications(selectHubBellItems(response, { ordinaryReadVisible: readVisible }));
+        },
+      ));
+    } else {
       setNotifications([]);
+    }
+    if (hasMailPermission) {
+      requests.push(load('mail',
+        () => mailAPI.getNotificationFeed({ limit: 20 }),
+        data => {
+          const reads = pendingMailReads.current || [];
+          setMailNotifications(selectMailBellItems(data).filter(
+            item => reads.every(read => shouldKeepMailNotificationAfterRead(item, read)),
+          ));
+        },
+      ));
+    } else {
       setMailNotifications([]);
-      return;
     }
-    try {
-      let nextHubItems = [];
-      let nextMailItems = [];
-      let hubLoaded = false;
-      let mailLoaded = false;
-      const requests = [];
-      if (hasHubNotificationPermission) {
-        requests.push(
-          apiClient.get('/hub/notifications/poll', {
-            params: {
-              limit: 60,
-              unread_only: true,
-            },
-          }).then((response) => {
-            const readVisible = resolveOrdinaryChatHubReadVisible(response?.data?.hub_chat_ordinary);
-            ordinaryChatHubReadVisibleRef.current = readVisible;
-            nextHubItems = selectHubBellItems(response, { ordinaryReadVisible: readVisible });
-            hubLoaded = true;
-          }),
-        );
-      }
-      if (hasMailPermission) {
-        requests.push(
-          mailAPI.getNotificationFeed({
-            limit: 20,
-          }).then((data) => {
-            nextMailItems = selectMailBellItems(data);
-            mailLoaded = true;
-          }),
-        );
-      }
-      await Promise.allSettled(requests);
-      // Частичный сбой не должен визуально обнулять семейство, чей запрос упал.
-      if (hubLoaded) setNotifications(nextHubItems);
-      if (mailLoaded) setMailNotifications(nextMailItems);
-    } catch (error) {
-      console.error('Bell inbox refresh failed:', error);
-    }
+    await Promise.all(requests);
   }, [hasHubNotificationPermission, hasMailPermission]);
 
   useEffect(() => {
@@ -1428,6 +1438,8 @@ useEffect(() => {
 
   useEffect(() => {
     refreshBellInboxRef.current = refreshBellInbox;
+    if (notificationsOpenRef.current) void refreshBellInbox();
+    return () => { bellRequest.current += 1; };
   }, [refreshBellInbox]);
 
   useEffect(() => {
@@ -2038,6 +2050,12 @@ useEffect(() => {
     return name || 'База данных';
   }, [currentDb?.name]);
 
+  const bellLoading = bellStatus.hub === 'loading' || bellStatus.mail === 'loading';
+  const bellError = bellStatus.hub === 'error'
+    ? (bellStatus.mail === 'error' ? 'Не удалось загрузить уведомления' : 'Уведомления HUB временно недоступны')
+    : (bellStatus.mail === 'error' ? 'Почта временно недоступна' : '');
+  const bellEmpty = notifications.length === 0 && mailNotifications.length === 0;
+  const notificationList = useNotificationMotion(notificationsOpen, notifications, mailNotifications, prefersReducedMotion);
   const notificationSections = useMemo(
     () => groupItemsByRelativeDate(notifications, 'created_at'),
     [notifications],
@@ -2269,6 +2287,7 @@ useEffect(() => {
         ) : null}
       </Box>
 
+      {instanceKey === 'desktop' && <Box sx={{ display: 'flex', justifyContent: 'center' }}><TourButton placement="rail" /></Box>}
       <Box
         data-testid={`main-layout-account-footer-${instanceKey}`}
         sx={{
@@ -2664,9 +2683,7 @@ useEffect(() => {
                         }),
                       }}
                     >
-                      <Badge color="error" badgeContent={notificationsBadgeValue}>
-                        <NotificationsIcon />
-                      </Badge>
+                      <NotificationBell count={notificationsBadgeValue} />
                     </IconButton>
                   ) : null}
                 </>
@@ -2796,9 +2813,7 @@ useEffect(() => {
                             }),
                           }}
                         >
-                          <Badge color="error" badgeContent={notificationsBadgeValue}>
-                            <NotificationsIcon />
-                          </Badge>
+                          <NotificationBell count={notificationsBadgeValue} />
                         </IconButton>
                       ) : null}
                       {!minimalHeader && !shouldHideHeaderContext && showDatabaseSelector && (
@@ -2978,6 +2993,7 @@ useEffect(() => {
         reducedMotion={prefersReducedMotion}
       />
 
+      {(isPhone || bareShell) && <TourButton placement="edge" />}
       {/* Main Content */}
       <Box
         component="main"
@@ -3033,7 +3049,7 @@ useEffect(() => {
           <AssistantOutlet
             owner={String(user?.id ?? '')}
             scope={user?.id && hasPermission('chat.ai.sandbox')
-              ? JSON.stringify([user.role, user.permissions, user.custom_permissions, webAssistantAllowed]) : ''}
+              ? JSON.stringify([user.role, user.permissions, user.custom_permissions]) : ''}
           >
             {children}
           </AssistantOutlet>
@@ -3177,18 +3193,19 @@ useEffect(() => {
       <Drawer
         anchor="right"
         open={notificationsOpen}
+        transitionDuration={prefersReducedMotion ? 0 : { enter: 190, exit: 150 }}
         onClose={() => setNotificationsOpen(false)}
         PaperProps={{
           role: 'dialog',
           'aria-modal': 'true',
           'aria-label': 'Уведомления',
-          sx: { bgcolor: ui.navBg, borderLeft: '1px solid', borderColor: ui.borderSoft, boxShadow: ui.dialogShadow },
+          sx: { width: { xs: 340, sm: 400 }, maxWidth: '100vw', boxSizing: 'border-box', bgcolor: ui.navBg, borderLeft: '1px solid', borderColor: ui.borderSoft, boxShadow: ui.dialogShadow },
         }}
       >
-        <Box sx={{ width: { xs: 340, sm: 400 }, display: 'flex', flexDirection: 'column', height: '100%' }}>
+        <Box onFocusCapture={notificationList.rememberFocus} sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
           {/* Header */}
-          <Box sx={{ px: 2.5, py: 2, borderBottom: '1px solid', borderColor: ui.borderSoft, bgcolor: ui.headerBandBg }}>
-            <Stack direction="row" justifyContent="space-between" alignItems="center">
+          <Box sx={{ position: 'relative', px: { xs: 1.5, sm: 2.5 }, py: 2, borderBottom: '1px solid', borderColor: ui.borderSoft, bgcolor: ui.headerBandBg }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ minHeight: 32 }}>
               <Stack direction="row" spacing={1} alignItems="center">
                 <Typography variant="subtitle1" sx={{ fontWeight: 600, fontSize: '1.05rem' }}>Уведомления</Typography>
                 {Number(unreadCounts?.notifications_unread_total || 0) > 0 && (
@@ -3198,18 +3215,28 @@ useEffect(() => {
               </Stack>
               <Stack direction="row" spacing={0.75}>
                 {unreadBellInboxCount > 0 && (
-                  <Button size="small" onClick={handleMarkAllNotificationsRead}
+                  <Button size="small" disabled={bellLoading || Boolean(bellError)} onClick={handleMarkAllNotificationsRead}
                     sx={{ textTransform: 'none', fontSize: '0.72rem', fontWeight: 600 }}>
                     Прочитать все
                   </Button>
                 )}
               </Stack>
             </Stack>
+            {bellLoading && (
+              <LinearProgress aria-label="Загрузка уведомлений" sx={{
+                position: 'absolute', left: 0, right: 0, bottom: 0, height: 2,
+                ...(prefersReducedMotion && { '& .MuiLinearProgress-bar': { animation: 'none' } }),
+              }} />
+            )}
           </Box>
 
           {/* Content */}
-          <Box sx={{ flex: 1, overflow: 'auto', px: 2, py: 1.5 }}>
-            {notificationSections.length === 0 && mailNotificationSections.length === 0 ? (
+          <Box ref={notificationList.listRef} tabIndex={-1} role="region" aria-label="Список уведомлений" sx={{ flex: 1, minHeight: 0, position: 'relative', overflowY: 'auto', overflowX: 'hidden', scrollbarGutter: 'stable', px: 2, py: 1.5 }}>
+            {bellEmpty && !bellError && bellLoading ? (
+              <Typography role="status" variant="body2" sx={{ textAlign: 'center', py: 6, color: 'text.secondary' }}>
+                Загружаем уведомления…
+              </Typography>
+            ) : bellEmpty && !bellError ? (
               <Box sx={{ ...getOfficeEmptyStateSx(ui, { textAlign: 'center', py: 6 }) }}>
                 <NotificationsNoneIcon sx={{ fontSize: 48, color: 'text.disabled', mb: 1 }} />
                 <Typography variant="body2" sx={{ color: 'text.secondary' }}>Нет непрочитанных уведомлений</Typography>
@@ -3239,14 +3266,14 @@ useEffect(() => {
                             const isTask = entityType === 'task';
                             const accentColor = isTask ? '#f59e0b' : '#3b82f6';
                             return (
-                              <Box key={item.id} sx={{
+                              <Box key={item.id} className="hub-notice" sx={{
                                 ...getOfficePanelSx(ui, {
                                   p: 1.2,
                                   borderRadius: '12px',
                                   cursor: 'pointer',
                                   bgcolor: unread ? alpha(accentColor, theme.palette.mode === 'dark' ? 0.12 : 0.08) : ui.panelSolid,
                                   borderColor: unread ? alpha(accentColor, theme.palette.mode === 'dark' ? 0.26 : 0.16) : ui.borderSoft,
-                                  transition: 'all 0.15s ease',
+                                  transition: prefersReducedMotion ? 'none' : 'background-color .15s, border-color .15s',
                                   '&:hover': { bgcolor: unread ? alpha(accentColor, theme.palette.mode === 'dark' ? 0.16 : 0.10) : ui.actionHover, borderColor: unread ? alpha(accentColor, theme.palette.mode === 'dark' ? 0.34 : 0.22) : ui.borderStrong },
                                 }),
                               }}
@@ -3325,14 +3352,14 @@ useEffect(() => {
                             const senderLine = String(item?.sender || '').trim() || 'Письмо';
                             const previewText = String(item?.body_preview || '').trim();
                             return (
-                              <Box key={item.id} sx={{
+                              <Box key={item.id} className="hub-notice" sx={{
                                 ...getOfficePanelSx(ui, {
                                   p: 1.2,
                                   borderRadius: '12px',
                                   cursor: 'pointer',
                                   bgcolor: alpha(accentColor, theme.palette.mode === 'dark' ? 0.12 : 0.08),
                                   borderColor: alpha(accentColor, theme.palette.mode === 'dark' ? 0.26 : 0.16),
-                                  transition: 'all 0.15s ease',
+                                  transition: prefersReducedMotion ? 'none' : 'background-color .15s, border-color .15s',
                                   '&:hover': { bgcolor: alpha(accentColor, theme.palette.mode === 'dark' ? 0.16 : 0.10), borderColor: alpha(accentColor, theme.palette.mode === 'dark' ? 0.34 : 0.22) },
                                 }),
                               }}
@@ -3390,6 +3417,19 @@ useEffect(() => {
                   </Box>
                 ) : null}
               </>
+            )}
+            {bellError && (
+              <Alert severity="warning" sx={{ mt: 1, alignItems: 'center' }}
+                action={(
+                  <Button color="inherit" size="small" onClick={() => {
+                    notificationList.listRef.current?.focus({ preventScroll: true });
+                    void refreshBellInbox();
+                  }}>
+                    Повторить
+                  </Button>
+                )}>
+                {bellError}
+              </Alert>
             )}
           </Box>
         </Box>

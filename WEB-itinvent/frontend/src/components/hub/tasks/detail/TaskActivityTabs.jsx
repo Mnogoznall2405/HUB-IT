@@ -72,6 +72,10 @@ import {
 
 export function TaskActivityTabs({
   activeTab,
+  assistant,
+  uploadingInChat = false,
+  discussion,
+  commentInputRef,
   onTabChange,
   comments,
   commentsCount,
@@ -120,7 +124,7 @@ export function TaskActivityTabs({
   return (
     <Box
       sx={{
-        borderRadius: '16px',
+        borderRadius: '11px',
         border: '1px solid',
         borderColor: ui.borderSoft,
         bgcolor: ui.panelSolid,
@@ -130,29 +134,40 @@ export function TaskActivityTabs({
     >
       <Box sx={{ px: 1.2, pt: 1.05, borderBottom: '1px solid', borderColor: ui.borderSoft }}>
         <Tabs
+          aria-label="Рабочая панель задачи"
           value={effectiveActiveTab}
           onChange={(_, value) => onTabChange(value)}
           variant="scrollable"
           allowScrollButtonsMobile
           sx={{
             minHeight: 40,
-            '& .MuiTab-root': { textTransform: 'none', fontWeight: 700, minHeight: 40, fontSize: '0.84rem' },
-            '& .MuiTabs-indicator': { borderRadius: '2px', height: 3 },
+            '& .MuiTab-root': { minWidth: 0, px: 1.05, textTransform: 'none', fontWeight: 700, minHeight: 40, fontSize: '0.84rem' },
+            '& .MuiTabs-indicator': {
+              borderRadius: '2px', height: 3,
+              transition: 'left 175ms cubic-bezier(.2,.8,.2,1), width 175ms cubic-bezier(.2,.8,.2,1)',
+              '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+            },
           }}
         >
+          {discussion && <Tab value="discussion" label="Обсуждение" />}
+          {assistant && discussion && <Tab disabled={uploadingInChat} value="assistant" label="Ассистент" />}
           <Tab
-            value="comments"
+            disabled={uploadingInChat} value="comments"
             label={getTaskCommentsTabLabel({
               taskDiscussionEnabled,
               count: commentsCount ?? comments.length,
             })}
           />
-          {!hideFilesTab && <Tab value="files" label={discussionFiles ? 'Файлы' : `Файлы (${attachments.length})`} />}
-          <Tab value="history" label={statusLog.length ? `История (${statusLog.length})` : 'История'} />
+          {assistant && !discussion && <Tab value="assistant" label="Ассистент" />}
+          {!hideFilesTab && <Tab disabled={uploadingInChat} value="files" label={discussionFiles ? 'Файлы' : `Файлы (${attachments.length})`} />}
+          <Tab disabled={uploadingInChat} value="history" label={statusLog.length ? `История (${statusLog.length})` : 'История'} />
         </Tabs>
       </Box>
 
-      <Box sx={{ px: 1.2, py: 1.2 }}>
+      {effectiveActiveTab === 'assistant' && <Box key="assistant" className="hub-task-pane">{assistant}</Box>}
+      {effectiveActiveTab === 'discussion' && <Box key="discussion" className="hub-task-pane">{discussion}</Box>}
+      <Box key={`activity-${effectiveActiveTab}`} className="hub-task-pane"
+        sx={{ px: 1.2, py: 1.2, display: ['discussion', 'assistant'].includes(effectiveActiveTab) ? 'none' : undefined }}>
         {effectiveActiveTab === 'comments' && (
           <Stack spacing={1}>
             {taskDiscussionEnabled ? (
@@ -216,6 +231,7 @@ export function TaskActivityTabs({
 
                 <Stack spacing={0.8}>
                   <TextField
+                    inputRef={commentInputRef}
                     label="Новый комментарий"
                     value={commentBody}
                     onChange={(event) => onCommentChange(event.target.value)}

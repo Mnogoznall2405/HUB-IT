@@ -115,7 +115,8 @@ describe('TasksDetailWorkspace', () => {
     const onViewChange = vi.fn();
     renderWorkspace({ onViewChange });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Доска' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Действия задачи' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Доска' }));
 
     expect(onViewChange).toHaveBeenCalledWith('canvas');
   });

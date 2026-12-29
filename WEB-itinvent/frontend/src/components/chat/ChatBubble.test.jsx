@@ -75,6 +75,48 @@ beforeEach(() => {
   localStorage.setItem('user', JSON.stringify({ id: 'user-1' }));
 });
 
+describe('task documents', () => {
+  it.each([['office.task.create', 'Создать задачу'], ['helpdesk.request.create', 'Создать заявку']])(
+    'blocks a stale task pin until the server clears the requirement for %s', (type, label) => {
+      const pin = { file_name: 'scan.pdf', size: 12, sha256: 'a'.repeat(64) };
+      const task = { title: 'Проверить скан', requires_attachment: true, saved_document: pin };
+      const card = buildCard({}, { action_type: type, preview: { title: label, task } });
+      const onConfirmAction = vi.fn();
+      renderCard(card, { embedded: true, onConfirmAction, onCancelAction: vi.fn() });
+      expect(screen.getByRole('button', { name: label })).toBeDisabled();
+      expect(onConfirmAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([['office.task.create', 'Создать задачу'], ['helpdesk.request.create', 'Создать заявку']])(
+    'requires a verified attachment before %s', (type, label) => {
+      const card = (files) => buildCard({}, {
+        action_type: type, preview: { title: label, task: { title: 'Проверить скан', ...files } },
+      });
+      const props = { embedded: true, onConfirmAction: vi.fn(), onCancelAction: vi.fn() };
+      const waiting = renderCard(card({ requires_attachment: true }), {
+        ...props, attachmentPicker: () => <button>Выбрать PDF</button>,
+      });
+      expect(screen.getByRole('button', { name: 'Выбрать PDF' })).toBeVisible();
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+      waiting.unmount();
+      renderCard(card({ saved_document: { file_name: 'scan.pdf', size: 12, sha256: 'a'.repeat(64) } }), props);
+      expect(screen.getByRole('button', { name: 'Открыть scan.pdf' })).toBeVisible();
+      expect(screen.getByRole('button', { name: label })).toBeEnabled();
+      expect(props.onConfirmAction).not.toHaveBeenCalled();
+    },
+  );
+});
+
+it('does not confirm a waiting card solely from a stale saved filename', () => {
+  const confirm = vi.fn();
+  renderCard(buildCard({ requires_attachment: true, saved_document: { file_name: 'stale.docx' } }),
+    { onConfirmAction: confirm, onCancelAction: vi.fn() });
+  const button = screen.getByRole('button', { name: /Отправить|Подтвердить/ });
+  expect(button).toBeDisabled();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
 describe('shared-history mail cards', () => {
   it('renders pinned document metadata with digest and sequence, including on a confirmed card', async () => {
     renderCard(buildCard(

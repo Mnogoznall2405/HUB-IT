@@ -8,6 +8,7 @@ import {
   CHAT_SOCKET_MESSAGE_CREATED_EVENT, CHAT_SOCKET_MESSAGE_UPDATED_EVENT,
   CHAT_SOCKET_MESSAGE_DELETED_EVENT, CHAT_SOCKET_SNAPSHOT_EVENT,
 } from '../../lib/chatSocket';
+import { waitingForDocument } from '../../lib/pinnedSavedDocument';
 import { buildChatUiTokens } from '../chat/chatUiTokens';
 import { AssistantButton, AssistantPanel } from './AssistantControls';
 
@@ -150,15 +151,29 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
       : [...rows, { id, action_type, conversation_id, message_id }]);
   };
 
-  const recordResult = (result) => {
+  // The trusted click owns the continuation until the server answers. The
+  // controller rechecks this identity even if the portal is retained off screen.
+  const beginConfirmation = (card) => {
+    const bridge = !pinned && getSharedController?.();
+    return bridge?.beginActionConfirmation?.(activeSessionId, card,
+      () => mounted.current && current() && getSharedController?.() === bridge);
+  };
+
+  const recordResult = (result, handoff) => {
     setEditingId((id) => id === result.id ? null : id);
     setMessages((rows) => rows.filter((row) => row.action_card.id !== result.id));
     if (!pinned) setResults((previous) => [...previous.slice(-4), result]);
     setNotice('');
+    if (handoff && result.status === 'confirmed' && result.result?.success === true) {
+      void handoff.resume(result, result.attachment_parent_id || result.id).catch(() => {
+        if (mounted.current && current()) setNotice('Не удалось продолжить поручение. Проверьте результат перед повтором.');
+      });
+    } else handoff?.release();
   };
 
   const checkStatus = async (card) => {
-    if (!foreground || !current() || deciding.current.has(card.id)) return;
+    if (!visible.current || !current() || deciding.current.has(card.id)) return;
+    let handoff = beginConfirmation(card);
     deciding.current.add(card.id);
     try {
       // Read the exact card, including a pinned document revision. Never confirm on a retry.
@@ -175,10 +190,14 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
         await refresh();
         if (!mounted.current || !current()) return;
         setNotice(status === 'pending' ? 'Действие ожидает подтверждения. Проверьте карточку.' : '');
-      } else recordResult(row.action_card);
+      } else {
+        recordResult(row.action_card, handoff);
+        handoff = null;
+      }
     } catch {
       if (mounted.current && current()) setNotice('Не удалось проверить результат. Повторите проверку позже.');
     } finally {
+      handoff?.release();
       deciding.current.delete(card.id);
     }
   };
@@ -186,6 +205,11 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
   const decide = async (card, confirm, edits) => {
     if (!visible.current || resuming || !current() || deciding.current.has(card.id) || unresolved.some((item) => item.id === card.id)) return;
     deciding.current.add(card.id);
+    let handoff = confirm ? beginConfirmation(card) : null;
+    const complete = (result) => {
+      recordResult(result, handoff);
+      handoff = null;
+    };
     try {
       const result = confirm
         ? await chatAiActionsAPI.confirmAiAction(card.id, edits)
@@ -193,7 +217,7 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
       if (!mounted.current || !current()) return;
       if (result?.id !== card.id || result.status === 'pending') throw new Error('Action mismatch');
       if (result.status === 'executing') requireCheck(card);
-      else recordResult(result);
+      else complete(result);
     } catch (error) {
       if (!mounted.current || !current()) return;
       if (edits && error?.response?.status === 400) throw error;
@@ -203,7 +227,7 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
         if (row.action_card.status === 'pending') throw new Error('Outcome unknown');
         if (mounted.current && current()) {
           if (row.action_card.status === 'executing') requireCheck(card);
-          else recordResult(row.action_card);
+          else complete(row.action_card);
         }
       } catch {
         if (mounted.current && current()) {
@@ -213,6 +237,7 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
         }
       }
     } finally {
+      handoff?.release();
       if (mounted.current && current()) await refresh();
       deciding.current.delete(card.id);
     }
@@ -262,11 +287,12 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
           {messages.filter((row) => !results.some((card) => card.id === row.action_card.id)).map((message) => {
             const card = message.action_card;
             const pendingMail = card.status === 'pending' && card.result?.send_outcome !== 'unknown';
-            const waitingAttachment = pendingMail && (card.action_type === 'office.mail.send'
-              || (card.action_type === 'office.mail.reply' && card.preview?.mail?.delivery_pinned === true))
-              && card.preview?.mail?.requires_attachment === true
-              && !Array.isArray(card.preview?.mail?.history_documents)
-              && !(card.preview?.mail?.saved_document && card.preview.mail.saved_document.file_name);
+            const taskDraft = ['office.task.create', 'helpdesk.request.create'].includes(card.action_type);
+            const target = taskDraft ? card.preview?.task : card.preview?.mail;
+            const waitingAttachment = pendingMail && (taskDraft || card.action_type === 'office.mail.send'
+              || (card.action_type === 'office.mail.reply' && target?.delivery_pinned === true))
+              && waitingForDocument(target, taskDraft)
+              && !Array.isArray(target.history_documents);
             return (
               <Stack key={card.id} spacing={0.5} data-review-item sx={{ display: resuming ? 'none' : undefined }}>
                 <ActionCard embedded message={message} actionCard={card} previewActive={foreground && !resuming}
@@ -274,7 +300,7 @@ export default function DesktopActions({ foreground = true, bindingId, userId, p
                     <DesktopMailAttachment foreground={foreground && !resuming} onBusyChange={onBusyChange} actionType={card.action_type} actionId={card.id} bindingId={bindingId} opencodeSessionId={activeSessionId}
                       userId={userId} documents={availableDocuments} getSharedController={getSharedController}
                       getReportController={getReportController} localInstanceId={localInstanceId}
-                      requiredCount={card.preview?.mail?.required_attachment_count}
+                      requiredCount={target?.required_attachment_count}
                       uploadView={uploadView} onAttached={refresh} onCheckAttachment={refresh} />
                   ) : null}
                   theme={theme} ui={ui} compactMobile={compactMobile}

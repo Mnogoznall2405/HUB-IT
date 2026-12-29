@@ -5,15 +5,15 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import { alpha, useTheme } from '@mui/material/styles';
+import { useTheme } from '@mui/material/styles';
 import { REQUEST_STAGES, formatConstructionDate } from './ConstructionRequestViews';
 import { ConstructionChartState } from './ConstructionUiBits';
 
 
 function StageBar({ stages, onSelectStage }) {
   const theme = useTheme();
-  const colors = [theme.palette.text.secondary, theme.palette.info.main, theme.palette.primary.main, theme.palette.warning.main,
-    theme.palette.info.dark, theme.palette.primary.light, theme.palette.success.main, theme.palette.error.main, theme.palette.warning.dark];
+  const colors = [theme.palette.text.secondary, theme.palette.secondary.dark, theme.palette.primary.main, theme.palette.warning.dark,
+    theme.palette.secondary.main, theme.palette.primary.light, theme.palette.success.main, theme.palette.error.main, theme.palette.warning.dark];
   const rows = stages.filter((stage) => Number(stage.count) > 0).map((stage) => {
     const index = REQUEST_STAGES.findIndex(([key]) => key === stage.key);
     return { ...stage, count: Number(stage.count), label: REQUEST_STAGES[index]?.[1] || stage.label || stage.key, color: colors[index] || theme.palette.text.secondary };
@@ -75,7 +75,7 @@ function StageBar({ stages, onSelectStage }) {
               sx={{
                   height: 5,
                 borderRadius: 999,
-                bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.1),
+                bgcolor: 'action.hover',
                 overflow: 'hidden',
               }}
             >
@@ -129,7 +129,7 @@ export function ConstructionDirectionOverviewCharts({
         gap: 0.75,
       }}
     >
-      <Paper component="section" variant="outlined" aria-label="Заявки направления по этапам" sx={{ p: 1.5, borderRadius: 2 }}>
+      <Paper component="section" variant="outlined" aria-label="Заявки проекта по этапам" sx={{ p: 1.5, boxShadow: 'none' }}>
         <ConstructionChartState
           state={requestsState}
           title="Заявки"

@@ -12,6 +12,8 @@
  * clearly labelled untrusted previous dialogue.
  */
 
+import { collectWork, hidden, resumeCandidate, workState, workSummary } from './opencodeWorkState';
+
 const SESSION_ID = /^ses_[A-Za-z0-9]{26}$/;
 const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
 // Only a single, canonical prompt may use the wider JSON/base64 transport.
@@ -22,6 +24,9 @@ export const PROMPT_BODY_BYTES = 2 * 1024 * 1024;
 export const isPromptPost = ({ method, path }) => method === 'POST'
   && typeof path === 'string' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path);
 const REPLY_CHARS = 65_536;
+const PROGRESS_CHARS = 4096;
+const PROGRESS_INTERVAL_MS = 10_000;
+const INTERRUPTED = 'Ответ прерван. Перед продолжением проверьте статус действий и не повторяйте выполненные.\n\n';
 const TITLE_CHARS = 100;
 const CONTEXT_TEXT_BYTES = 16 * 1024;
 // The broker checks the request twice. Utf8JsonWriter escapes non-ASCII UTF-16
@@ -39,7 +44,59 @@ const ATTACHMENT_PLACEHOLDER = '[Вложение]';
 const textEncoder = new TextEncoder();
 const utf8Bytes = (value) => textEncoder.encode(value).length;
 
+// The history API limits Unicode code points, not UTF-16 code units.
+const boundedText = (text, limit) => typeof text === 'string' && !text.includes('\x00')
+  && (text.length <= limit || (text.length <= 2 * limit && Array.from(text).length <= limit));
+const prefixText = (text, limit) => text.length <= limit ? text
+  : Array.from(text.slice(0, 2 * limit)).slice(0, limit).join('');
+
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const visibleText = (part) => part?.type === 'text' && !hidden(part)
+  && typeof part.text === 'string' && part.text && !part.text.includes('\x00');
+
+/**
+ * The final visible assistant text of one closed turn: only a succeeded idle
+ * without row error counts, and only the NEWEST assistant row - an earlier
+ * intermediate text is never harvested when the final row is tool-only.
+ */
+const finalAssistantText = (idle, answerRows) => {
+  if (!isRecord(idle) || idle.outcome !== 'succeeded') return null;
+  const assistant = answerRows.find((row) => isRecord(row) && row.type === 'assistant');
+  if (!assistant || assistant.error || hidden(assistant)) return null;
+  if (!Array.isArray(assistant.content)) return null;
+  const parts = [];
+  for (const part of assistant.content) {
+    if (isRecord(part) && visibleText(part)) parts.push(part.text);
+  }
+  if (!parts.length) return null;
+  return { id: typeof assistant.id === 'string' ? assistant.id : null, text: parts.join('\n') };
+};
+
+// Read only the newest completed turn. Follow-up questions inherit the nearest
+// task marker in this bounded page, never a marker from a different session.
+export function latestTaskReply(rows, taskId) {
+  if (!Array.isArray(rows) || rows[0]?.type !== 'idle') return null;
+  const question = rows.findIndex(row => row?.type === 'user');
+  if (question < 2) return null;
+  const answers = rows.slice(1, question);
+  if (answers.some(row => row?.type === 'idle' || row?.metadata?.automation)) return null;
+  for (const row of rows.slice(question)) {
+    if (row?.type !== 'user') continue;
+    if (row.metadata?.automation) return null;
+    const prompt = row.metadata?.displayText || stripOwnContext(row.text);
+    if (typeof prompt !== 'string') return null;
+    const markers = [...prompt.matchAll(/(?:^|\n)Открой задачу HUB по ID ([\w-]+)\s/g)];
+    if (!markers.length) continue;
+    if (markers.length !== 1 || markers[0][1] !== String(taskId)) return null;
+    const visible = answers.map(answer => answer?.type === 'assistant' && Array.isArray(answer.content)
+      ? { ...answer, content: answer.content.filter(part => !part?.hidden && !part?.synthetic && !part?.ignored) }
+      : answer);
+    const text = finalAssistantText(rows[0], visible)?.text.trim();
+    return text ? { text, preview: row !== rows[question] } : null;
+  }
+  return null;
+}
 
 export const isHistorySessionId = (value) => typeof value === 'string' && SESSION_ID.test(value);
 // OpenCode persists omitted agent fields as-is. The HUB runtime defaults to
@@ -139,17 +196,23 @@ const validTurn = (row, sessionId) => {
   if (!Number.isSafeInteger(row.created_ms) || row.created_ms < 0) return null;
   if (typeof row.prompt !== 'string' || utf8Bytes(row.prompt) > PROMPT_TEXT_BYTES || row.prompt.includes('\x00')) return null;
   if (row.reply_id !== null && !isHistoryInputId(row.reply_id)) return null;
-  if (row.reply !== null && (typeof row.reply !== 'string' || row.reply.length > REPLY_CHARS || row.reply.includes('\x00'))) return null;
+  if (row.reply !== null && !boundedText(row.reply, REPLY_CHARS)) return null;
   if (row.completed_ms !== null && !Number.isSafeInteger(row.completed_ms)) return null;
   const pending = row.reply_id == null && row.reply == null && row.completed_ms == null;
   const settled = row.reply_id != null && row.reply != null && row.completed_ms != null;
   if (!pending && !settled) return null;
+  if (row.progress != null && (!pending || !boundedText(row.progress, PROGRESS_CHARS))) return null;
+  const work = workState(row.work);
+  const resume = resumeCandidate(row.resume);
   return {
+    ...(work ? { work } : {}),
+    ...(resume ? { resume } : {}),
     session_id: row.session_id,
     input_id: row.input_id,
     position: row.position,
     created_ms: row.created_ms,
     prompt: row.prompt,
+    ...(row.progress ? { progress: row.progress } : {}),
     reply_id: row.reply_id ?? null,
     reply: row.reply ?? null,
     completed_ms: row.completed_ms ?? null,
@@ -222,6 +285,7 @@ export const createOpencodeHistorySync = ({
   randomToken,
   onError = null,
   invalidate = null,
+  onResumeReady = null,
 }) => {
   let disposed = false;
   const timers = new Set();
@@ -232,6 +296,7 @@ export const createOpencodeHistorySync = ({
   const materialized = new Set();
   const ownPositions = new Map();
   const tracks = new Map();
+  const delegated = new Set();
   let remoteTimer = null;
   let pollingStopped = true;
   let warned = false;
@@ -435,7 +500,7 @@ export const createOpencodeHistorySync = ({
       cut = turns[turns.length - 1].position + 1;
     }
     const missing = turns.filter((turn) => turn.position >= cut
-      && !localUserIds.has(turn.input_id) && !nativeIds.has(turn.input_id));
+      && (!nativeIds.has(turn.input_id) || (turn.reply && !nativeIds.has(turn.reply_id))));
 
     // Insert in ascending position order at the anchor: each newer missing
     // turn lands closer to its (newer) known successor, which keeps the
@@ -455,7 +520,17 @@ export const createOpencodeHistorySync = ({
         segment.push(row);
       }
       if (!segment.length) continue;
-      if (knownInput === null) {
+      // A returning device can retain the question but lose the final answer.
+      // Insert just the missing row, preserving idle markers and native order.
+      if (localUserIds.has(turn.input_id)) {
+        const input = merged.findIndex((row) => row.type === 'user' && row.id === turn.input_id);
+        let index = input;
+        // Newest-first: after any terminal idle, ahead of intermediate text.
+        // Never cross a newer user or automation boundary.
+        while (index > 0 && merged[index - 1].type !== 'user' && !merged[index - 1].metadata?.automation) index--;
+        while (index < input && merged[index].type === 'idle') index++;
+        merged.splice(index, 0, ...segment);
+      } else if (knownInput === null) {
         merged.unshift(...segment);
       } else {
         const index = merged.findIndex((row) => row.type === 'user' && row.id === knownInput);
@@ -486,28 +561,43 @@ export const createOpencodeHistorySync = ({
     return { ...body, data: merged, cursor };
   };
 
-  /** Bounded greedy untrusted context: newest pairs first, no full-rescan loop. */
-  const buildContext = (turns, localIds, fits) => {
-    const missing = turns.filter((turn) => turn.reply && !localIds.has(turn.input_id));
+  // The goal is often at the beginning, but constraints and the next step
+  // are often at the end. Mark every omission and never split a code point.
+  const excerpt = (text, limit) => {
+    if (text.length <= limit) return text;
+    const points = Array.from(text);
+    if (points.length <= limit) return text;
+    const edge = Math.floor((limit - 5) / 2);
+    return points.slice(0, edge).join('') + ' […] ' + points.slice(-edge).join('');
+  };
+
+  const buildContext = (turns, candidates, fits) => {
+    const missing = candidates.slice();
     if (!missing.length) return null;
-    const pairs = [];
-    for (const turn of missing.slice(-16).reverse()) {
-      const pair = {
-        position: turn.position,
-        user: Array.from(turn.prompt).slice(0, 1024).join(''),
-        assistant: Array.from(turn.reply).slice(0, 3072).join(''),
-      };
-      if (!fits(wrapContext([pair, ...pairs]))) {
-        if (!pairs.length) {
-          pair.user = Array.from(pair.user).slice(0, 256).join('');
-          pair.assistant = Array.from(pair.assistant).slice(0, 512).join('');
-          if (fits(wrapContext([pair]))) pairs.push(pair);
-        }
-        break;
-      }
-      pairs.unshift(pair);
+    let pairs = [];
+    // Preserve the most recent result first, then the earliest available
+    // brief and as many intervening turns as fit, in transcript order.
+    const add = (turn, promptLimit, replyLimit) => {
+      const summary = turn.work && turn.input_id === turns.at(-1)?.input_id
+        ? '\n' + workSummary(turn.work, replyLimit <= 512) : '';
+      const pair = { position: turn.position, user: excerpt(turn.prompt, promptLimit),
+        assistant: excerpt(turn.reply, replyLimit) + summary };
+      const next = [...pairs, pair].sort((a, b) => a.position - b.position);
+      if (!fits(wrapContext(next))) return false;
+      pairs = next;
+      return true;
+    };
+    const latest = missing.pop();
+    if (!add(latest, 1024, 3072) && !add(latest, 256, 512)) return null;
+    if (missing.length && missing[0] === turns[0]) {
+      const first = missing.shift();
+      if (!add(first, 1024, 512)) add(first, 256, 128);
     }
-    return pairs.length ? wrapContext(pairs) : null;
+    while (missing.length && pairs.length < 16) {
+      const turn = missing.pop();
+      if (!add(turn, 1024, 3072) && !add(turn, 256, 512)) break;
+    }
+    return wrapContext(pairs);
   };
 
   /** Exact-turn matching in the newest-first host transcript. */
@@ -522,33 +612,64 @@ export const createOpencodeHistorySync = ({
       return normalizeDisplay(shown) === normalizeDisplay(displayText);
     });
     if (index === -1) return { state: 'absent' };
-    const newer = rows.slice(0, index);
-    // No automation and no other user row may sit between this input and the
-    // idle that closes its turn: otherwise nothing here is attributable.
-    const stop = newer.findLastIndex((row) => isRecord(row) && row.type === 'idle');
-    if (stop === -1) return { state: 'running' };
-    const answerRows = newer.slice(stop + 1);
-    if (answerRows.some((row) => isRecord(row) && (row.type === 'user' || row.metadata?.automation))) return { state: 'foreign' };
-    const idle = newer[stop];
-    return { state: 'idle', idle, answerRows };
+    // A stock subagent launch returns immediately. The parent can idle between
+    // child results, then wake up without another user row. Only a matching
+    // runtime event can bridge such a gap. Never use text as proof of a job.
+    const pending = new Set();
+    let boundary = index;
+    for (let i = index - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (!isRecord(row) || row.type === 'user' || row.metadata?.automation) return { state: 'foreign' };
+      const result = row.type === 'synthetic' && row.metadata?.source === 'subagent';
+      if (boundary !== index && i === boundary - 1 && !result) return { state: 'foreign' };
+      if (result) {
+        const { childID, state } = row.metadata;
+        if (!pending.has(childID)) return { state: 'foreign' };
+        if (['completed', 'failed', 'cancelled'].includes(state)) pending.delete(childID);
+      } else if (row.type === 'assistant' && Array.isArray(row.content)) {
+        for (const part of row.content) {
+          const meta = part?.state?.metadata;
+          if (part?.type === 'tool' && part.name === 'subagent' && part.executed === false
+            && part.state?.status === 'completed' && meta?.status === 'running'
+            && isHistorySessionId(meta.sessionID)) pending.add(meta.sessionID);
+        }
+      } else if (row.type === 'idle') {
+        if (!pending.size || row.outcome !== 'succeeded') {
+          return { state: 'idle', idle: row, answerRows: rows.slice(i + 1, boundary), workRows: rows.slice(i + 1, index) };
+        }
+        boundary = i;
+      }
+    }
+    return { state: 'running', delegated: pending.size > 0 || boundary !== index, index };
   };
 
-  /**
-   * The final visible assistant text of one closed turn: only a succeeded idle
-   * without row error counts, and only the NEWEST assistant row - an earlier
-   * intermediate text is never harvested when the final row is tool-only.
-   */
-  const finalAssistantText = (idle, answerRows) => {
-    if (!isRecord(idle) || idle.outcome !== 'succeeded') return null;
-    const assistant = answerRows.find((row) => isRecord(row) && row.type === 'assistant');
-    if (!assistant || assistant.error) return null;
-    if (!Array.isArray(assistant.content)) return null;
-    const parts = [];
-    for (const part of assistant.content) {
-      if (isRecord(part) && part.type === 'text' && typeof part.text === 'string' && part.text) parts.push(part.text);
+  // Match server-side collection after the client disconnects.
+  // The host returns newest-first rows. Checkpoints extend the same visible
+  // prefix on every device. No synthetic subagent events, tool I/O or reasoning.
+  const visibleProgress = (rows, index) => {
+    let text = '';
+    for (let i = index - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.type !== 'assistant' || row.error || hidden(row) || !Array.isArray(row.content)) continue;
+      for (const part of row.content) {
+        if (!visibleText(part)) continue;
+        text += (text ? '\n' : '') + part.text.slice(0, 2 * PROGRESS_CHARS);
+        if (text.length >= 2 * PROGRESS_CHARS) return prefixText(text, PROGRESS_CHARS);
+      }
     }
-    if (!parts.length) return null;
-    return { id: typeof assistant.id === 'string' ? assistant.id : null, text: parts.join('\n') };
+    return prefixText(text, PROGRESS_CHARS);
+  };
+
+  // A fresh pending turn has no server approval link until completion.
+  // Read once after committing, never re-enter recovery or retry the write.
+  const checkSettledResume = async (sessionId, inputId) => {
+    if (!current() || !onResumeReady) return;
+    try {
+      const latest = sanitizeTurns(await api.read(sessionId), sessionId)?.at(-1);
+      if (current() && latest?.input_id === inputId && latest.completed_ms !== null && latest.resume) {
+        await onResumeReady(sessionId, latest);
+      }
+    } catch { /* a later focus may recheck the already settled turn */ }
   };
 
   /**
@@ -556,12 +677,13 @@ export const createOpencodeHistorySync = ({
    * are retried - a conflict means somebody else settled the turn, which is
    * terminal by design.
    */
-  const completionWrite = async (sessionId, inputId, replyId, text) => {
+  const completionWrite = async (sessionId, inputId, replyId, text, work = null, checkResume = false) => {
     const validReplyId = isHistoryInputId(replyId) ? replyId : makeMsgId();
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (!current()) return false;
       try {
-        await api.write({ session_id: sessionId, input_id: inputId, reply_id: validReplyId, text });
+        await api.write({ session_id: sessionId, input_id: inputId, reply_id: validReplyId, text, ...(work ? { work } : {}) });
+        if (checkResume) await checkSettledResume(sessionId, inputId);
         return true;
       } catch (error) {
         if (error?.response?.status === 409 || error instanceof HistoryConflictError) return true;
@@ -577,17 +699,19 @@ export const createOpencodeHistorySync = ({
    * match first, then either the final visible text of a succeeded idle or the
    * terminal empty settlement. Returns true when the turn is closed.
    */
-  const settleFromRows = async (rows, sessionId, inputId, displayText) => {
+  const settleFromRows = async (rows, sessionId, inputId, displayText, source = 'admission') => {
     const match = matchTurn(rows, inputId, displayText);
     if (match.state !== 'idle') return false;
+    const work = collectWork(match.workRows, sessionId);
+    const checkResume = source === 'recovery' || (source === 'tracking' && work?.cards.length);
     const answer = finalAssistantText(match.idle, match.answerRows);
     if (answer?.text) {
-      return completionWrite(sessionId, inputId, answer.id, answer.text.slice(0, REPLY_CHARS));
+      return completionWrite(sessionId, inputId, answer.id, prefixText(answer.text, REPLY_CHARS), work, checkResume);
     }
     // Interrupted, failed or silent: the terminal settlement is not an assistant
     // message, but it closes the turn for every device.
     const idleId = isRecord(match.idle) && typeof match.idle.id === 'string' ? match.idle.id : null;
-    return completionWrite(sessionId, inputId, idleId, '');
+    return completionWrite(sessionId, inputId, idleId, '', work, checkResume);
   };
 
   /**
@@ -595,7 +719,7 @@ export const createOpencodeHistorySync = ({
    * context when this runtime lacks older visible turns, settle a locally
    * finished pending turn first, then reserve the next position exactly once.
    */
-  const prepareSubmission = async (sessionId, body, isPending) => {
+  const prepareSubmission = async (sessionId, body, isPending, expectedInputId = null) => {
     if (!current()) throw new HistoryUnavailableError();
     if (typeof body.text !== 'string') throw new HistoryUnavailableError();
     const files = Array.isArray(body.files) && body.files.length > 0;
@@ -613,6 +737,14 @@ export const createOpencodeHistorySync = ({
       throw new HistoryUnavailableError();
     }
     if (!current() || turns === null) throw new HistoryUnavailableError();
+
+    const last = turns.at(-1);
+    const sameResume = (row) => row?.resume && row.input_id === expectedInputId
+      && row.position === last.position && row.resume.id === last.resume.id
+      && row.resume.original_id === last.resume.original_id && row.resume.action_type === last.resume.action_type
+      && body.id === 'msg_hub' + row.resume.id.replaceAll('-', '')
+      && (row.completed_ms !== null || now() - row.created_ms >= SETTLE_DEADLINE_MS);
+    if (expectedInputId !== null && !sameResume(last)) throw new HistoryConflictError();
 
     // The employee-visible text is the display text; a file/attachment-carrying
     // body must carry it explicitly so raw file data never reaches the store.
@@ -634,29 +766,36 @@ export const createOpencodeHistorySync = ({
     for (const row of rows) if (isRecord(row) && typeof row.id === 'string') ids.add(row.id);
     // A pre-existing input id in the live transcript is a replay of an already
     // posted prompt: never reserve or send it twice.
-    if (ids.has(body.id)) throw new HistoryConflictError();
+    if (ids.has(body.id) || turns.some((turn) => turn.input_id === body.id)) throw new HistoryConflictError();
 
     // No silent fifteen-minute lock: when the last server turn is pending but
     // the actual transcript already closed it, settle it before reserving.
-    const last = turns.length ? turns[turns.length - 1] : null;
+    let interrupted = last && (!last.reply || last.reply.startsWith(INTERRUPTED));
     if (last && last.completed_ms === null) {
       const settled = await settleFromRows(rows, sessionId, last.input_id, last.prompt);
       if (!current()) throw staleError();
-      if (!settled && matchTurn(rows, last.input_id, last.prompt).state === 'idle') {
-        throw new HistoryUnavailableError();
-      }
+      const match = matchTurn(rows, last.input_id, last.prompt);
+      if (!settled && match.state === 'idle') throw new HistoryUnavailableError();
+      if (!settled && now() - last.created_ms < SETTLE_DEADLINE_MS) throw new HistoryConflictError();
+      if (settled && finalAssistantText(match.idle, match.answerRows)?.text) interrupted = false;
     }
 
+    // Only the employee's NEW request is sent. Include an incomplete brief
+    // even if the restarted host remembers the user row but lost the answer.
+    const missing = turns.filter((turn) => turn.reply && (!ids.has(turn.input_id) || !ids.has(turn.reply_id)));
+    if (interrupted && missing.at(-1) !== last) {
+      missing.push({ ...last, reply: last.reply || INTERRUPTED + (last.progress ?? '') });
+    }
     let next = body;
     const candidate = { ...body, metadata: { ...body.metadata, displayText: explicitDisplay ?? body.text } };
     const available = Math.min(CONTEXT_TEXT_BYTES, PROMPT_TEXT_BYTES - utf8Bytes(body.text));
-    const block = buildContext(turns, ids, (prefix) => utf8Bytes(prefix) <= available);
+    const block = buildContext(turns, missing, (prefix) => utf8Bytes(prefix) <= available);
     if (block) next = { ...candidate, text: block + body.text };
 
     // Do not reserve a pending turn the broker cannot accept. If even the
     // smallest previous pair cannot fit, do not send a contextless follow-up.
     if (available < 0 || utf8Bytes(explicitDisplay ?? visible) > PROMPT_TEXT_BYTES || relayBytes(next) > RELAY_BODY_BUDGET
-      || (!block && turns.some((turn) => turn.reply && !ids.has(turn.input_id)))) {
+      || (!block && missing.length)) {
       const error = new PromptSizeError();
       if (!isPending || isPending()) warn(error.message);
       throw error;
@@ -666,6 +805,13 @@ export const createOpencodeHistorySync = ({
     const expected = last ? last.position : 0;
     let position;
     try {
+      if (expectedInputId !== null) {
+        // A peer may have continued or superseded the card during host reads.
+        // The atomic reservation also fences a change after this recheck.
+        const latest = sanitizeTurns(await api.read(sessionId), sessionId)?.at(-1);
+        if (!sameResume(latest)) throw new HistoryConflictError();
+        if (!current() || (isPending && !isPending())) throw staleError();
+      }
       position = await api.write({
         session_id: sessionId,
         input_id: body.id,
@@ -673,7 +819,7 @@ export const createOpencodeHistorySync = ({
         expected_position: expected,
       });
     } catch (error) {
-      if (error?.response?.status === 409) throw new HistoryConflictError();
+      if (error?.response?.status === 409 || error instanceof HistoryConflictError) throw new HistoryConflictError();
       if (error instanceof Error && error.message === 'stale') throw error;
       throw new HistoryUnavailableError();
     }
@@ -695,19 +841,42 @@ export const createOpencodeHistorySync = ({
     if (tracks.has(key)) return;
     const started = startedAt ?? now();
     let attempt = 0;
-    const stop = () => tracks.delete(key);
+    let nextCheckpoint = 0;
+    let saved = '';
+    const stop = () => {
+      delegated.delete(key);
+      tracks.delete(key);
+    };
     const poll = async () => {
       if (!current() || tracks.get(key) !== stop || now() - started > SETTLE_DEADLINE_MS) { stop(); return; }
       const rows = await fetchRows(sessionId, inputId);
       if (!current() || tracks.get(key) !== stop) { stop(); return; }
       if (rows) {
         const match = matchTurn(rows, inputId, displayText);
+        if (match.delegated) delegated.add(key);
         if (match.state === 'idle') {
-          if (await settleFromRows(rows, sessionId, inputId, displayText)) stop();
+          const source = startedAt === null ? 'tracking' : 'recovery';
+          if (await settleFromRows(rows, sessionId, inputId, displayText, source)) stop();
           else if (current()) later(SETTLE_POLL_MS[Math.min(attempt + 1, SETTLE_POLL_MS.length - 1)], () => { void poll(); });
           return;
         }
         if (match.state === 'foreign') { stop(); return; }
+        if (match.state === 'running' && now() >= nextCheckpoint) {
+          const work = collectWork(rows.slice(0, match.index), sessionId);
+          const partial = visibleProgress(rows, match.index);
+          const text = partial.trim() ? partial : '';
+          const snapshot = JSON.stringify([text, work]);
+          if ((text || work) && snapshot !== saved) {
+            nextCheckpoint = now() + PROGRESS_INTERVAL_MS;
+            try {
+              await api.write({ session_id: sessionId, input_id: inputId, progress: true, text, ...(work ? { work } : {}) });
+              saved = snapshot;
+            } catch {
+              // Best effort only. A peer or a terminal write may already have won.
+            }
+            if (!current() || tracks.get(key) !== stop) return;
+          }
+        }
       }
       attempt += 1;
       const delay = SETTLE_POLL_MS[Math.min(attempt, SETTLE_POLL_MS.length - 1)];
@@ -717,23 +886,33 @@ export const createOpencodeHistorySync = ({
     later(SETTLE_POLL_MS[0], () => { void poll(); });
   };
 
-  /** On focus/selection: close out any pending turn from the actual idle rows. Never replays. */
-  const recoverPending = async (sessionId) => {
-    if (!current() || !isHistorySessionId(sessionId)) return;
+  // The host can rebind before the history API or its own transcript is ready.
+  // Coalesce focus, selection and rebind. Retry only reads, never the prompt.
+  const recoveries = new Map();
+  const retryDelays = [1000, 3000, 8000];
+  const recoverOnce = async (sessionId, recovery) => {
     let turns;
     try {
       turns = sanitizeTurns(await api.read(sessionId), sessionId);
-    } catch {
-      return;
+    } catch (error) {
+      const status = error?.response?.status;
+      if (error?.message === 'stale' || error?.code === 'ERR_CANCELED') return;
+      return !status || status === 408 || status >= 500;
     }
     if (!current() || !turns || !turns.length) return;
     const pending = turns[turns.length - 1];
+    const recent = now() - pending.created_ms < SETTLE_DEADLINE_MS;
+    if (pending.resume && onResumeReady && (pending.completed_ms !== null || !recent)) {
+      // The bridge independently checks the active identity and approval.
+      // No resume decision is derived from the untrusted work description.
+      try { await onResumeReady(sessionId, pending); } catch { /* a peer or a newer turn can win */ }
+      return;
+    }
     if (pending.completed_ms !== null) return;
     const key = `${sessionId}:${pending.input_id}`;
     if (tracks.has(key)) return;
-    const recent = now() - pending.created_ms < SETTLE_DEADLINE_MS;
     const rows = await fetchRows(sessionId, pending.input_id);
-    if (!current()) return;
+    if (!current() || tracks.has(key)) return;
     if (!rows) {
       // The transcript itself is unreachable right now: a recent reservation
       // keeps one bounded tracker instead of dropping the turn entirely.
@@ -742,17 +921,46 @@ export const createOpencodeHistorySync = ({
     }
     const state = matchTurn(rows, pending.input_id, pending.prompt).state;
     if (state === 'idle') {
-      const settled = await settleFromRows(rows, sessionId, pending.input_id, pending.prompt);
+      const settled = await settleFromRows(rows, sessionId, pending.input_id, pending.prompt, 'recovery');
       if (settled) return;
     } else if (state === 'absent') {
-      // Absent from every reachable native page means another runtime owns the
-      // turn: resuming a tracker here would hammer that peer on every focus.
-      return;
+      // Never poll an unrelated peer. A just-rebound host may briefly have
+      // no rows for a session in which this frame posted a prompt.
+      return recovery.retryAbsent && recent && rows.length === 0;
     }
     // Still running or the settlement write failed: the tracker resumes within
     // the reservation deadline instead of hammering the peer on every focus.
     if (!current() || !recent) return;
     trackSubmission(sessionId, pending.input_id, pending.prompt, pending.created_ms);
+  };
+
+  const recoverPending = (sessionId, retryAbsent = false) => {
+    if (!current() || !isHistorySessionId(sessionId)) return;
+    const running = recoveries.get(sessionId);
+    if (running) {
+      // A focus event can precede the bind response for this same session.
+      running.retryAbsent ||= retryAbsent;
+      return running.promise;
+    }
+    const recovery = { retryAbsent };
+    const attempt = async (index) => {
+      let scheduled = false;
+      try {
+        if (!current()) return;
+        const retry = await recoverOnce(sessionId, recovery);
+        if (retry && current() && index < retryDelays.length) {
+          scheduled = true;
+          later(retryDelays[index], () => { recovery.promise = attempt(index + 1); });
+        } else if (retry && current()) {
+          warn('Не удалось восстановить историю. Проверьте результат перед повторной отправкой.');
+        }
+      } finally {
+        if (!scheduled) recoveries.delete(sessionId);
+      }
+    };
+    recovery.promise = Promise.resolve().then(() => attempt(0));
+    recoveries.set(sessionId, recovery);
+    return recovery.promise;
   };
 
   /** Definite pre-posting failure/interruption: settle empty exactly once. */
@@ -790,6 +998,7 @@ export const createOpencodeHistorySync = ({
     continuation,
     prepareSubmission,
     trackSubmission,
+    hasPendingSubagents: () => delegated.size > 0,
     recoverPending,
     settleEmpty,
     noteVisible,
@@ -804,7 +1013,9 @@ export const createOpencodeHistorySync = ({
       for (const timer of timers) clearTimeout(timer);
       timers.clear();
       remoteTimer = null;
+      recoveries.clear();
       tracks.clear();
+      delegated.clear();
       continuations.clear();
     },
   };

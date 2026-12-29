@@ -1,0 +1,57 @@
+/* Keep the editor interactive while the surrounding surface settles. */
+@media (prefers-reduced-motion: no-preference) {
+  .hub-task-viewers, .hub-task-viewers .MuiAvatar-root, .hub-task-viewers .MuiTypography-root {
+    animation: hub-viewer-arrive 200ms cubic-bezier(.2, .8, .2, 1);
+  }
+  @keyframes hub-viewer-arrive {
+    from { opacity: 0; transform: scale(.85); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  .hub-task-overview,
+  .hub-task-pane {
+    animation: hub-task-reveal 160ms cubic-bezier(.2, .8, .2, 1);
+  }
+
+  @keyframes hub-task-reveal {
+    from { opacity: .5; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .hub-task-dock {
+    transition: opacity 150ms ease-out, transform 210ms cubic-bezier(.2, .8, .2, 1);
+  }
+
+  /* display:none still wins immediately in browsers without discrete transitions. */
+  .hub-task-dock[aria-hidden="true"] {
+    pointer-events: none;
+    opacity: 0;
+    transform: translateX(14px);
+    transition: opacity 105ms ease-in, transform 135ms ease-in, display 135ms allow-discrete;
+  }
+
+  @starting-style {
+    .hub-task-dock:not([aria-hidden="true"]) {
+      opacity: 0;
+      transform: translateX(22px);
+    }
+  }
+
+  .hub-task-assistant form {
+    transition: border-color 140ms ease-out, box-shadow 140ms ease-out;
+  }
+
+  .hub-task-assistant button[type="submit"] svg {
+    transition: transform 165ms cubic-bezier(.2, .8, .2, 1), opacity 120ms;
+  }
+
+  .hub-task-assistant button[type="submit"]:disabled svg {
+    opacity: .65;
+    transform: translate(-2px, 2px) scale(.86);
+  }
+
+  .hub-task-assistant button:not(:disabled):active,
+  .hub-task-dock > :first-child button:not(:disabled):active {
+    scale: .97;
+  }
+}

@@ -63,6 +63,22 @@ describe('filterSuggestionsWithPositiveBalances', () => {
 });
 
 describe('EquipmentDetailWarehouse1CTab balance requests', () => {
+  it('keeps the branch through search, stock filtering and warehouse selection', async () => {
+    searchNomenclature.mockResolvedValue([{ ref: 'ref', code: 'X1', name: 'Пробный монитор' }]);
+    getBalancesBatch.mockResolvedValue({ items: [{ nomenclature_ref: 'ref', qty_1c_total: 1, status: 'ok' }] });
+    getBalancesWithHub.mockResolvedValue({ items: [{ warehouse_name: 'Склад 3.0', qty_balance: 1 }] });
+    render(
+      <MemoryRouter>
+        <EquipmentDetailWarehouse1CTab active data={{ PART_NO: 'X1', BRANCH_NO: 39 }} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText('Пробный монитор'));
+    expect(await screen.findByText('Склад 3.0')).toBeInTheDocument();
+    expect(searchNomenclature).toHaveBeenCalledWith('X1', 50, 39);
+    expect(getBalancesBatch).toHaveBeenCalledWith(expect.objectContaining({ branchNo: 39 }));
+    expect(getBalancesWithHub).toHaveBeenCalledWith(expect.objectContaining({ branchNo: 39 }));
+  });
+
   it('ignores an older response after another nomenclature was selected', async () => {
     let resolveFirst;
     let resolveSecond;

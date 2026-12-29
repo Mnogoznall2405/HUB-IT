@@ -18,6 +18,7 @@ import { SEARCH_SCOPE_EQUIPMENT } from './DatabaseSearchBar';
 // dialog state, the batched 1C compare-summary badges, detail↔employee
 // navigation, and the QR/location-state deep links. Consumed by the composer.
 export function useDatabaseEmployeeFlow({
+  selectedBranchNo,
   canViewWarehouse1C,
   dbName,
   currentDb,
@@ -42,6 +43,7 @@ export function useDatabaseEmployeeFlow({
   notifyDatabaseError,
 }) {
   const employeeFallback = useDatabaseEmployeeFallback({
+    branchNo: selectedBranchNo,
     enabled: Boolean(
       canViewWarehouse1C
       && !isConsumablesMode
@@ -133,7 +135,7 @@ export function useDatabaseEmployeeFlow({
           asOfMs: effectiveAsOfMs,
         });
         const override = store.overrides.get(ownerNo);
-        if (override && effectiveAsOfMs > override.at) store.overrides.delete(ownerNo);
+        if (override && (item.bsbf_branches || effectiveAsOfMs > override.at)) store.overrides.delete(ownerNo);
       }
       store.items = nextItems;
       publishCompareSummaries();
@@ -255,6 +257,7 @@ export function useDatabaseEmployeeFlow({
     if (!Number.isInteger(owner) || owner <= 0) return;
     const store = compareStoreRef.current;
     if (!store.scope || employeeDialogScopeRef.current !== store.scope) return;
+    if (store.items.get(owner)?.summary?.bsbf_branches) return;
     const at = Date.now();
     if (summary && typeof summary === 'object') {
       const summaryAsOf = summary.as_of ?? summary.asOf;
@@ -273,7 +276,7 @@ export function useDatabaseEmployeeFlow({
     publishCompareSummaries();
   }, [publishCompareSummaries]);
 
-  const handleOpenEmployee = useCallback(({ ownerNo, employeeName, warehouseRef = '' }) => {
+  const handleOpenEmployee = useCallback(({ ownerNo, employeeName, warehouseRef = '', branchNo = selectedBranchNo }) => {
     const normalizedEmployeeName = String(employeeName || '').trim();
     const normalizedWarehouseRef = String(warehouseRef || '').trim();
     if (!ownerNo && !normalizedEmployeeName && !normalizedWarehouseRef) return;
@@ -292,9 +295,10 @@ export function useDatabaseEmployeeFlow({
       ownerNo: ownerNo || null,
       employeeName: normalizedEmployeeName,
       warehouseRef: normalizedWarehouseRef,
+      branchNo,
       stackAboveParent: false,
     });
-  }, [canViewWarehouse1C, detailModal.open, handleDetailClose, handleEmployeeComparisonChange]);
+  }, [selectedBranchNo, canViewWarehouse1C, detailModal.open, handleDetailClose, handleEmployeeComparisonChange]);
 
   const handleCloseEmployeeEquipmentDialog = useCallback(() => {
     employeeDialogScopeRef.current = '';
@@ -477,6 +481,7 @@ export function useDatabaseEmployeeFlow({
       setEmployeeEquipmentDialog({
         open: true,
         ownerNo: employee.ownerNo || null,
+        branchNo: employee.branchNo,
         employeeName: String(employee.employeeName || '').trim(),
         warehouseRef: String(employee.warehouseRef || '').trim(),
         stackAboveParent: false,

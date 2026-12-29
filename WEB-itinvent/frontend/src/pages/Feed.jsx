@@ -29,6 +29,7 @@ import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { usePanelReveal } from '../components/brand/FlowMotion';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import FeedPostCard from '../components/feed/FeedPostCard';
@@ -38,7 +39,7 @@ import FeedReactionsDialog from '../components/feed/FeedReactionsDialog';
 import FeedShareDialog from '../components/feed/FeedShareDialog';
 import FeedQuickComposer from '../components/feed/FeedQuickComposer';
 import FeedSidebar from '../components/feed/FeedSidebar';
-import { buildFeedPostPath } from '../components/feed/feedUtils';
+import { buildFeedPostPath, formatFeedDate } from '../components/feed/feedUtils';
 import { getFeedReaction } from '../components/feed/feedReactions';
 import { hubAnnouncementsAPI } from '../api/hubAnnouncements';
 import { useAuth } from '../contexts/AuthContext';
@@ -70,6 +71,7 @@ const mergePost = (items, post) => {
 export default function Feed() {
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down('sm'));
+  const wide = useMediaQuery(theme.breakpoints.up('lg'));
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const feedSurface = ui.panelSolid;
   const navigate = useNavigate();
@@ -91,6 +93,8 @@ export default function Feed() {
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [query, setQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('all');
+  const [visibleFilter, setVisibleFilter] = useState('all');
+  const resultsRef = usePanelReveal(visibleFilter);
   const [categoryId, setCategoryId] = useState('');
   const [tag, setTag] = useState('');
   const [categories, setCategories] = useState([]);
@@ -133,6 +137,7 @@ export default function Feed() {
   const loadMoreObserverRef = useRef(null);
   const listScope = JSON.stringify([query, activeFilter, categoryId, tag, deepLinkedPostId]);
   const listScopeRef = useRef(listScope);
+  const loadedScopeRef = useRef(null);
   // Refs are synced in a layout effect (before any passive effect that loads data), not during render.
   useLayoutEffect(() => {
     if (listScopeRef.current !== listScope) {
@@ -147,7 +152,7 @@ export default function Feed() {
   });
 
   const loadPage = useCallback(async ({ reset = false } = {}) => {
-    if (!reset && listPendingRef.current) return;
+    if (!reset && (listPendingRef.current || loadedScopeRef.current !== listScopeRef.current)) return;
     const requestId = ++listRequestRef.current;
     const isCurrent = () => requestId === listRequestRef.current;
     listPendingRef.current = true;
@@ -184,6 +189,10 @@ export default function Feed() {
           sort_dir: 'desc',
         });
       if (!isCurrent()) return;
+      if (reset) {
+        loadedScopeRef.current = listScopeRef.current;
+        setVisibleFilter(activeFilterRef.current);
+      }
       const nextItems = Array.isArray(payload?.items) ? payload.items : [];
       setItems((current) => {
         if (!isCurrent()) return current;
@@ -192,13 +201,19 @@ export default function Feed() {
         return [...current, ...nextItems.filter((item) => !ids.has(String(item.id)))];
       });
       setTotal(Number(payload?.total || nextItems.length));
-      if (activeFilterRef.current === 'all' && !queryRef.current.trim()) {
+      if (activeFilterRef.current === 'all' && !queryRef.current.trim() && !categoryIdRef.current && !tagRef.current) {
         setFeedTotal(Number(payload?.total || nextItems.length));
         setUnreadTotal(Number(payload?.unread_total || 0));
       }
     } catch (requestError) {
       if (!isCurrent()) return;
       const message = requestError?.response?.data?.detail || requestError?.message || 'Не удалось загрузить ленту.';
+      // Keep a failed refresh visible only when the filters still match.
+      if (reset && loadedScopeRef.current !== listScopeRef.current) {
+        loadedScopeRef.current = null;
+        setItems([]);
+        setTotal(0);
+      }
       setError(String(message));
     } finally {
       if (isCurrent()) {
@@ -653,6 +668,14 @@ export default function Feed() {
   const mobileAdvancedFiltersActive = Boolean(
     query.trim() || categoryId || tag || MANAGEMENT_STATUS_BY_FILTER[activeFilter],
   );
+  const latest = useMemo(() => {
+    if (!wide || deepLinkedPostId || MANAGEMENT_STATUS_BY_FILTER[activeFilter]) return [];
+    // The API puts pinned posts first, regardless of publication date.
+    return items.slice(0, PAGE_SIZE)
+      .filter((post) => post.status === 'published' && post.published_at)
+      .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at))
+      .slice(0, 4);
+  }, [wide, deepLinkedPostId, activeFilter, items]);
 
   const renderPostCard = (post, { detail = false } = {}) => {
     const cover = post?.cover_attachment;
@@ -698,7 +721,7 @@ export default function Feed() {
               top: 0,
               zIndex: 3,
               width: '100%',
-              maxWidth: deepLinkedPostId ? 640 : 1020,
+              maxWidth: deepLinkedPostId ? 680 : { xs: 720, lg: 1220 },
               mx: 'auto',
               mb: 1.25,
               bgcolor: 'background.default',
@@ -719,27 +742,55 @@ export default function Feed() {
                 id="feed-page-title"
                 component="h1"
                 tabIndex={-1}
-                sx={{ fontSize: '1.22rem', lineHeight: 1.2, fontWeight: 800, letterSpacing: '-0.015em', minWidth: 0 }}
+                sx={{ fontSize: '1.65rem', lineHeight: 1.2, fontWeight: 800, letterSpacing: '-0.025em', minWidth: 0 }}
               >
                 {deepLinkedPostId ? 'Публикация' : 'Лента'}
               </Typography>
-              {refreshing ? <CircularProgress aria-label="Обновление ленты" size={18} /> : null}
+              <Box sx={{ width: 18, height: 18, flexShrink: 0 }}>
+                {refreshing ? <CircularProgress className="hub-progress" aria-label="Обновление ленты" size={18} /> : null}
+              </Box>
             </PageTopBar>
           </Box>
         )}
         <Box
           sx={{
             width: '100%',
-            maxWidth: deepLinkedPostId ? 640 : 1020,
+            maxWidth: deepLinkedPostId ? 680 : { xs: 720, lg: 1220 },
             mx: 'auto',
             display: 'grid',
             gridTemplateColumns: deepLinkedPostId
-              ? 'minmax(0, 640px)'
-              : { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 640px) minmax(280px, 320px)' },
-            gap: { xs: 1.25, lg: 2 },
+              ? 'minmax(0, 1fr)'
+              : {
+                xs: 'minmax(0, 1fr)',
+                lg: latest.length
+                  ? 'minmax(210px, 1fr) minmax(0, 2.85fr) minmax(210px, 1.1fr)'
+                  : 'minmax(210px, 250px) minmax(0, 690px)',
+              },
+            gap: { xs: 1.25, lg: 2.5 },
             alignItems: 'start',
           }}
         >
+          {!deepLinkedPostId ? (
+            <FeedSidebar
+              activeFilter={activeFilter}
+              onFilterChange={setActiveFilter}
+              query={query}
+              onQueryChange={setQuery}
+              total={feedTotal}
+              unreadTotal={unreadTotal}
+              canManage={canManageFeed}
+              categories={categories}
+              categoryId={categoryId}
+              onCategoryChange={setCategoryId}
+              tags={tags}
+              tag={tag}
+              onTagChange={setTag}
+              onManageCategories={canModerate ? () => setCategoryDialogOpen(true) : null}
+              taxonomyError={taxonomyError}
+              onRetryTaxonomy={() => void loadTaxonomy()}
+            />
+          ) : null}
+
           <Stack
             component="section"
             aria-labelledby="feed-page-title"
@@ -786,7 +837,9 @@ export default function Feed() {
                     {deepLinkedPostId ? 'Публикация' : 'Лента'}
                   </Typography>
                 </Box>
-                {refreshing ? <CircularProgress aria-label="Обновление ленты" size={18} /> : null}
+                <Box sx={{ width: 18, height: 18, flexShrink: 0 }}>
+                  {refreshing ? <CircularProgress className="hub-progress" aria-label="Обновление ленты" size={18} /> : null}
+                </Box>
               </Stack>
             </Paper>
             ) : null}
@@ -855,6 +908,7 @@ export default function Feed() {
               }}
             >
               <Stack
+                className="hub-filter-group"
                 direction="row"
                 spacing={0.5}
                 sx={{ flex: 1, minWidth: 0, overflowX: 'auto', pr: 2, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}
@@ -898,6 +952,7 @@ export default function Feed() {
             <Stack
               direction="row"
               spacing={0}
+              className="hub-filter-group"
               aria-label="Фильтры ленты"
               sx={{
                 display: { xs: 'none', sm: 'flex', lg: 'none' },
@@ -929,7 +984,7 @@ export default function Feed() {
                       px: 1.25,
                       borderRadius: '9px',
                       bgcolor: selected ? alpha(theme.palette.primary.main, ui.isDark ? 0.18 : 0.1) : 'transparent',
-                      fontWeight: selected ? 700 : 600,
+                      fontWeight: 700,
                       whiteSpace: 'nowrap',
                       '&:hover': { bgcolor: ui.actionHover },
                     }}
@@ -997,11 +1052,12 @@ export default function Feed() {
                 ))}
               </Stack>
             ) : items.length ? (
-              <Stack spacing={1.25}>
+              <Stack ref={resultsRef} spacing={2} sx={{ px: { xs: 1, sm: 0 } }}>
                 {items.map((post) => renderPostCard(post))}
               </Stack>
             ) : error ? null : (
               <Paper
+                ref={resultsRef}
                 elevation={0}
                 sx={{
                   p: { xs: 4, sm: 5 },
@@ -1044,7 +1100,7 @@ export default function Feed() {
                 <Button
                   variant="outlined"
                   onClick={() => void loadPage({ reset: false })}
-                  disabled={loadingMore}
+                  disabled={loadingMore || refreshing}
                   sx={{ minHeight: 48, borderRadius: '12px', mx: { xs: 1.5, sm: 0 }, bgcolor: feedSurface, textTransform: 'none', fontWeight: 700 }}
                 >
                   {loadingMore ? <CircularProgress size={22} /> : `Показать ещё · ${Math.max(0, total - items.length)}`}
@@ -1055,26 +1111,44 @@ export default function Feed() {
             )}
           </Stack>
 
-          {!deepLinkedPostId ? (
-            <FeedSidebar
-              activeFilter={activeFilter}
-              onFilterChange={setActiveFilter}
-              query={query}
-              onQueryChange={setQuery}
-              total={feedTotal}
-              unreadTotal={unreadTotal}
-              canManage={canManageFeed}
-              categories={categories}
-              categoryId={categoryId}
-              onCategoryChange={setCategoryId}
-              tags={tags}
-              tag={tag}
-              onTagChange={setTag}
-              onManageCategories={canModerate ? () => setCategoryDialogOpen(true) : null}
-              taxonomyError={taxonomyError}
-              onRetryTaxonomy={() => void loadTaxonomy()}
-            />
-          ) : null}
+          {latest.length > 0 && (
+            <Paper
+              component="aside"
+              aria-label="Последние новости"
+              elevation={0}
+              sx={{
+                position: 'sticky', top: 64, minWidth: 0, px: 2, pt: 2, pb: 0.5,
+                borderRadius: '16px', bgcolor: ui.panelSolid, border: `1px solid ${ui.borderSoft}`,
+              }}
+            >
+              <Typography component="h2" sx={{ fontSize: '1.1rem', fontWeight: 800, mb: 1 }}>
+                Последние новости
+              </Typography>
+              {latest.map((post) => (
+                <Box
+                  key={post.id}
+                  component="button"
+                  type="button"
+                  onClick={() => openPost(post)}
+                  sx={{
+                    display: 'block', width: '100%', px: 0, py: 1.6, textAlign: 'start',
+                    bgcolor: 'transparent', border: 0, borderTop: `1px solid ${ui.borderSoft}`,
+                    color: 'text.primary', cursor: 'pointer', '&:hover': { color: 'primary.main' },
+                  }}
+                >
+                  <Typography component="time" dateTime={post.published_at} variant="caption" color="text.secondary">
+                    {formatFeedDate(post.published_at)}
+                  </Typography>
+                  <Typography component="span" sx={{
+                    display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden', overflowWrap: 'anywhere', fontSize: '0.94rem', fontWeight: 650, lineHeight: 1.35, mt: 0.5,
+                  }}>
+                    {post.title}
+                  </Typography>
+                </Box>
+              ))}
+            </Paper>
+          )}
         </Box>
 
         <Drawer

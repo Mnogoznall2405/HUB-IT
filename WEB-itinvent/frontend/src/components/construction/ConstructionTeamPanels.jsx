@@ -26,11 +26,11 @@ export function ConstructionTeamStructure({
     <Stack spacing={2}>
       <Box component="section" aria-labelledby="object-team-title">
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.25 }}>
-          <Groups2OutlinedIcon color="primary" />
+          <Groups2OutlinedIcon sx={{ color: 'text.secondary' }} />
           <Box>
-            <Typography id="object-team-title" component="h2" variant="h6" fontWeight={850}>Команда объекта</Typography>
+            <Typography id="object-team-title" component="h2" variant="h6" fontWeight={600}>Команда площадки</Typography>
             <Typography variant="body2" color="text.secondary">
-              Постоянные роли объекта; ГИП наследуется всеми направлениями
+              ГИП площадки отвечает за все её проекты
             </Typography>
           </Box>
         </Stack>
@@ -55,13 +55,13 @@ export function ConstructionTeamStructure({
                 sx={{
                   minWidth: 0,
                   p: 1.5,
-                  borderRadius: 3,
+                  boxShadow: 'none',
                   borderStyle: member ? 'solid' : 'dashed',
                   bgcolor: member ? 'background.paper' : 'action.hover',
                 }}
               >
                 <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ display: 'block', mb: 0.75, lineHeight: 1.4 }}>{role.label}</Typography>
-                <Typography variant="subtitle1" fontWeight={850} sx={{ overflowWrap: 'anywhere' }}>
+                <Typography variant="subtitle1" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                   <ConstructionPersonLink member={member} />
                 </Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
@@ -77,8 +77,8 @@ export function ConstructionTeamStructure({
       </Box>
 
       {detailed ? (
-        <Paper component="section" variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3 }}>
-          <Typography component="h2" variant="h6" fontWeight={850}>История назначений</Typography>
+        <Paper component="section" variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, boxShadow: 'none' }}>
+          <Typography component="h2" variant="h6" fontWeight={600}>История назначений</Typography>
           {objectHistory.length ? (
             <Box component="ol" sx={{ m: 0, mt: 1, pl: 2.5 }}>
               {objectHistory.map((member, index) => (
@@ -105,7 +105,7 @@ export function ConstructionCompactTeam({ objectTeam = [] }) {
   return (
     <Box
       component="section"
-      aria-label="Команда объекта"
+      aria-label="Команда площадки"
       sx={{
         display: 'grid',
         gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(4, minmax(0, 1fr))' },

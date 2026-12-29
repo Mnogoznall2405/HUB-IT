@@ -108,12 +108,14 @@ export default function DatabasePageHeader({
           sx={getOfficeActionTraySx(ui, { mb: 0.5, p: 0, borderRadius: '4px' })}
         >
           <Tabs
+            aria-label="Инвентарь"
             value={dataMode}
             onChange={onDataModeChange}
             variant="fullWidth"
             sx={{
               minHeight: 44,
               '& .MuiTabs-indicator': { height: 2, borderRadius: 1 },
+              '& .MuiTab-root.Mui-selected': { bgcolor: 'action.selected' },
             }}
           >
             <Tab value={DATA_MODE_EQUIPMENT} label="Оборудование" sx={MOBILE_TAB_SX} />
@@ -159,6 +161,7 @@ export default function DatabasePageHeader({
           Инвентарь
         </Typography>
         <Tabs
+          aria-label="Инвентарь"
           value={dataMode}
           onChange={onDataModeChange}
           sx={{
@@ -173,6 +176,7 @@ export default function DatabasePageHeader({
               fontWeight: 500,
             },
             '& .MuiTabs-indicator': { height: 2, borderRadius: 1 },
+            '& .MuiTab-root.Mui-selected': { bgcolor: 'action.selected' },
           }}
         >
           <Tab value={DATA_MODE_EQUIPMENT} label="Оборудование" />

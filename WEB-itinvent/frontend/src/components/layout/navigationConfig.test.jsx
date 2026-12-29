@@ -12,7 +12,7 @@ it('exposes the company feed as a primary navigation destination', () => {
   ]));
 });
 
-it('offers a single assistant for Desktop access or both web permissions', () => {
+it('offers OpenCode only with sandbox access on web, mobile and Desktop', () => {
   const entries = navigationItems.filter((item) => item.path === '/ai-agent');
   expect(entries).toHaveLength(1);
   const visible = (...permissions) => canAccessNavigationItem(entries[0], {
@@ -21,18 +21,18 @@ it('offers a single assistant for Desktop access or both web permissions', () =>
   const mobilePaths = (...permissions) => resolveMobileNavigationItems({
     selectedPaths: ['/ai-agent'], hasPermission: (name) => permissions.includes(name),
   }).map((item) => item.path);
-  expect(visible('chat.ai.sandbox')).toBe(false);
-  expect(mobilePaths('chat.ai.sandbox')).not.toContain('/ai-agent');
-  expect(mobilePaths('chat.read', 'chat.ai.use')).toContain('/ai-agent');
+  expect(visible('chat.ai.sandbox')).toBe(true);
+  expect(mobilePaths('chat.ai.sandbox')).toContain('/ai-agent');
+  expect(mobilePaths('chat.read', 'chat.ai.use')).not.toContain('/ai-agent');
   try {
     vi.stubGlobal('chrome', { webview: { postMessage: vi.fn() } });
     expect(visible('chat.ai.sandbox')).toBe(true);
-    expect(visible('chat.read', 'chat.ai.use')).toBe(true);
+    expect(visible('chat.read', 'chat.ai.use')).toBe(false);
     expect(visible()).toBe(false);
   } finally {
     vi.unstubAllGlobals();
   }
-  expect(visible('chat.read', 'chat.ai.use')).toBe(true);
+  expect(visible('chat.read', 'chat.ai.use')).toBe(false);
   expect(visible('chat.read')).toBe(false);
   expect(visible('chat.ai.use')).toBe(false);
   expect(visible()).toBe(false);
@@ -54,17 +54,6 @@ it('gates the chat navigation item only on the chat.read permission', () => {
   }).map((item) => item.path);
   expect(mobilePaths('chat.read')).toContain('/chat');
   expect(mobilePaths('dashboard.read')).not.toContain('/chat');
-});
-
-it('exposes the web assistant only with chat.read and chat.ai.use without sandbox', () => {
-  const entries = navigationItems.filter((item) => item.path === '/ai-agent');
-  expect(entries).toHaveLength(1);
-  const visible = (...permissions) => canAccessNavigationItem(entries[0], {
-    hasPermission: (name) => permissions.includes(name),
-  });
-  expect(visible('chat.read', 'chat.ai.use')).toBe(true);
-  expect(visible('chat.ai.sandbox')).toBe(false);
-  expect(visible('chat.ai.use')).toBe(false);
 });
 
 it('exposes IT purchase requests only through their dedicated permission group', () => {

@@ -204,6 +204,43 @@ describe('EquipmentTable', () => {
     expect(onEditConsumableQty).toHaveBeenCalledWith(expect.objectContaining({ INV_NO: 'C-1' }));
   });
 
+  it('keeps separate results for the same employee and code across the 1C cutover', () => {
+    const onOpenEmployee = vi.fn();
+    renderTable({
+      onOpenEmployee,
+      items: [philipsItem({ branch_no: 10 }), philipsItem({ INV_NO: '100022', ID: 22, branch_no: 28 })],
+    }, { summaries: [{
+      owner_no: 42, bsbf_branches: [10], as_of: new Date().toISOString(),
+      by_source: {
+        bsbf: compareSummaryEntry({ source_base: 'bsbf' }),
+        buh20: compareSummaryEntry({
+          source_base: 'buh20', status: 'diff', part_status: { [PHILIPS_KEY]: 'diff' },
+          part_quantities: { [PHILIPS_KEY]: { hub_count: 2, qty_1c: 1 } },
+        }),
+      },
+    }] });
+    const first = screen.getByText('100021').closest('tr');
+    expect(first).toHaveTextContent('1С ✓');
+    expect(screen.getByText('100022').closest('tr')).toHaveTextContent('1С ≠');
+    fireEvent.click(screen.getAllByText('Иванов И.И.')[0]);
+    expect(onOpenEmployee).toHaveBeenCalledWith(expect.objectContaining({ branchNo: 10 }));
+  });
+
+  it('distinguishes a serial with a new code from a conflicting serial on the same part', () => {
+    renderTable({
+      items: [philipsItem({ ID: 21, branch_no: 10, SERIAL_NO: 'A' }),
+        philipsItem({ INV_NO: '100022', ID: 22, branch_no: 10, SERIAL_NO: 'B' })],
+    }, { summaries: [compareSummaryEntry({
+      source_base: 'bsbf', bsbf_branches: [10], branch_no: 10,
+      item_results: {
+        21: { status: 'match', method: 'serial', serial: 'A', code_changed: true, code_1c: 'NEW' },
+        22: { status: 'diff', reason: 'serial_conflict', serial: 'B' },
+      },
+    })] });
+    expect(screen.getByText('100021').closest('tr')).toHaveTextContent('С/Н ✓ · код ≠');
+    expect(screen.getByText('100022').closest('tr')).toHaveTextContent('С/Н ≠');
+  });
+
   it('marks a fresh per-part match green', () => {
     renderTable({
       items: [

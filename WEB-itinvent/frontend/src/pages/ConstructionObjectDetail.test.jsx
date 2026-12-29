@@ -116,22 +116,30 @@ describe('ConstructionObjectDetail', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'ЕАСИ — единый объект' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Направление ЕАСИ$/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Проект ЕАСИ$/ })).toHaveAttribute(
       'href',
       '/construction/objects/construction-easi/directions/11111111-1111-1111-1111-111111111111',
     );
-    expect(screen.getByRole('link', { name: /Направление ЕАСИ доп\./ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Проект ЕАСИ доп\./ })).toBeInTheDocument();
     expect(screen.getByText('Активных: 3')).toBeInTheDocument();
     expect(screen.getByText('Активных: 0')).toBeInTheDocument();
     expect(screen.queryByText(/готовност/i)).not.toBeInTheDocument();
     expect(screen.queryByText('Закупщики по активным заявкам')).not.toBeInTheDocument();
   });
 
+  it('keeps projects but never reports a false zero for a truncated snapshot', async () => {
+    mockGetObjectRequests.mockResolvedValue({ ...listResponse, truncated: true });
+    renderPage();
+    expect(await screen.findByText(/Сводка неполная/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Проект ЕАСИ доп\./ })).toBeVisible();
+    expect(screen.queryByText('Активных: 0')).not.toBeInTheDocument();
+  });
+
   it('keeps HUB structure when 1C counters fail', async () => {
     mockGetObjectRequests.mockRejectedValue({ response: { data: { detail: '1С недоступна' } } });
     renderPage();
 
-    expect(await screen.findByRole('link', { name: /Направление ЕАСИ$/ })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /Проект ЕАСИ$/ })).toBeInTheDocument();
     expect(screen.getAllByText(/Счётчики заявок временно недоступны/).length).toBeGreaterThan(0);
     expect(screen.queryByText('Активных: 0')).not.toBeInTheDocument();
   });

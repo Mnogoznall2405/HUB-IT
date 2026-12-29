@@ -139,7 +139,7 @@ const ModernEquipmentCard = memo(function ModernEquipmentCard({
   const serial = readFirst(item, ['SERIAL_NO', 'serial_no'], '');
   const employee = readFirst(item, ['OWNER_DISPLAY_NAME', 'employee_name', 'OWNER_FULLNAME'], '—');
   const employeeOwnerNo = item.EMPL_NO ?? item.empl_no ?? item.OWNER_NO ?? item.owner_no ?? null;
-  const compareSummary = useEmployeeCompare(employeeOwnerNo);
+  const compareSummary = useEmployeeCompare(employeeOwnerNo, item.branch_no ?? item.BRANCH_NO);
   const oneCMarks = useOneCMarks();
   const oneCMark = getOneCMark(oneCMarks, toInvNo(item));
   const canMarkOneC = Boolean(oneCMarks?.canMark);
@@ -147,8 +147,10 @@ const ModernEquipmentCard = memo(function ModernEquipmentCard({
     partNo: readFirst(item, ['PART_NO', 'part_no'], ''),
     modelName: item.MODEL_NAME ?? item.model_name,
   }));
-  const compareBadge = compareSummary || oneCMark ? (
+  const compareBadge = compareSummary || oneCMark || oneCMarks?.missingPartNos?.size ? (
     <EmployeeCompareBadge
+      item={item}
+      branchNo={item.branch_no ?? item.BRANCH_NO}
       summary={compareSummary}
       partNo={readFirst(item, ['PART_NO', 'part_no'], '')}
       invNo={toInvNo(item)}
@@ -309,6 +311,7 @@ const ModernEquipmentCard = memo(function ModernEquipmentCard({
             <Box sx={{ mt: 0.15, minWidth: 0 }}>
               {employee !== '—' ? (
                 <EmployeeNameLink
+                  branchNo={item.branch_no ?? item.BRANCH_NO}
                   name={employee}
                   ownerNo={employeeOwnerNo}
                   onOpenEmployee={onOpenEmployee}

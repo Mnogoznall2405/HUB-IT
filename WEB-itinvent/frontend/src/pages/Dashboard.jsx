@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import DocflowAbsencesPanel from '../components/docflow/DocflowAbsencesPanel';
+import AbsencesToday from '../components/dashboard/AbsencesToday';
+import { taskPerspective } from '../components/dashboard/taskPerspective';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
@@ -24,9 +25,6 @@ import { alpha, useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
-import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
-import FactCheckOutlinedIcon from '@mui/icons-material/FactCheckOutlined';
-import ModeCommentOutlinedIcon from '@mui/icons-material/ModeCommentOutlined';
 import CampaignOutlinedIcon from '@mui/icons-material/CampaignOutlined';
 import MailOutlineRoundedIcon from '@mui/icons-material/MailOutlineRounded';
 import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
@@ -39,15 +37,15 @@ import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownR
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded';
-import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
 import AssignmentTurnedInOutlinedIcon from '@mui/icons-material/AssignmentTurnedInOutlined';
 import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
 import MainLayout from '../components/layout/MainLayout';
 import FeedbackDialog from '../components/feedback/FeedbackDialog';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
+import { TourButton } from '../components/tours/TourProvider';
 import AboutHubPromoCard from '../components/about/AboutHubPromoCard';
-import { DashboardWave } from '../components/brand/HubMotion';
+import DayBrief from '../components/dashboard/DayBrief';
 import { hubDashboardAPI } from '../api/hubDashboard';
 import { chatNotificationsAPI } from '../api/chatNotifications';
 import { mailNotificationsAPI } from '../api/mailNotifications';
@@ -94,15 +92,15 @@ const SECTION_META = {
     description: 'То, где нужна ваша реакция сейчас.',
   },
   tasks: {
-    title: 'Ближайшие задачи',
-    description: 'До пяти открытых задач с ближайшими сроками.',
+    title: 'Мой день',
+    description: 'Задачи по приоритету, обязательные объявления и входящие.',
   },
   absences: {
     title: 'Отсутствуют сегодня',
     description: 'Кто в отпуске, на больничном или в командировке.',
   },
   communication: {
-    title: 'Связь',
+    title: 'Входящие',
     description: 'Непрочитанные сообщения и уведомления.',
   },
   news: {
@@ -117,23 +115,6 @@ const EMPTY_DASHBOARD = {
   unread_counts: {},
   summary: {},
   absences_today: { count: 0, items: [] },
-};
-
-const formatAbsenceRange = (item) => {
-  const start = String(item?.starts_on || '').slice(0, 10);
-  const end = String(item?.ends_on || '').slice(0, 10);
-  if (!start) return '';
-  if (!end || end === start) {
-    return new Date(`${start}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  }
-  const startLabel = new Date(`${start}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  const endLabel = new Date(`${end}T00:00:00`).toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
-  return `${startLabel} — ${endLabel}`;
-};
-
-const absenceInitials = (name) => {
-  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
-  return parts.slice(0, 2).map((part) => part[0]?.toLocaleUpperCase('ru-RU') || '').join('') || '?';
 };
 
 const formatShortDateTime = (value) => {
@@ -311,12 +292,13 @@ function AttentionRow({
   );
 }
 
-function TaskQueueRow({ task, onClick, returnFocusId = '' }) {
+function TaskQueueRow({ task, perspective, onClick, returnFocusId = '' }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const overdue = Boolean(task?.is_overdue);
   const inReview = String(task?.status || '').toLowerCase() === 'review';
   const hasDueDate = !Number.isNaN(Date.parse(task?.due_at || ''));
+  const dueLabel = formatDueLabel(task?.due_at);
   const dueColor = overdue
     ? theme.palette.error.main
     : inReview
@@ -326,6 +308,7 @@ function TaskQueueRow({ task, onClick, returnFocusId = '' }) {
         : ui.iconMuted;
   return (
     <ButtonBase
+      data-testid="dashboard-task-row"
       data-task-return-focus={returnFocusId || undefined}
       onClick={onClick}
       sx={{
@@ -357,18 +340,20 @@ function TaskQueueRow({ task, onClick, returnFocusId = '' }) {
           spacing={1}
           justifyContent="space-between"
           alignItems="center"
-          sx={{ flex: 1, minWidth: 0 }}
+          sx={{
+            flex: 1, minWidth: 0,
+            '@media (max-width: 700px)': { flexDirection: 'column', alignItems: 'flex-start', '& > :not(:first-of-type)': { ml: 0 } },
+          }}
         >
           <Box sx={{ minWidth: 0 }}>
             <Typography
               variant="body2"
-              sx={{ fontWeight: 800, lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis' }}
-              noWrap
+              sx={{ fontWeight: 750, lineHeight: 1.35, overflowWrap: 'anywhere' }}
             >
               {task?.title || 'Задача'}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              {inReview ? 'Ожидает проверки' : 'Открытая задача'}
+              {[perspective.label, perspective.detail, task.has_unread_comments ? 'Есть новый комментарий' : ''].filter(Boolean).join(' · ')}
             </Typography>
           </Box>
           <Typography
@@ -384,7 +369,7 @@ function TaskQueueRow({ task, onClick, returnFocusId = '' }) {
               whiteSpace: 'nowrap',
             }}
           >
-            {formatDueLabel(task?.due_at)}
+            {overdue && !dueLabel.startsWith('Просрочено') ? 'Просрочено' : dueLabel}
           </Typography>
         </Stack>
       </Stack>
@@ -411,7 +396,10 @@ function CommunicationRow({ icon, title, secondary, count, unavailable = false, 
       }}
     >
       <Stack direction="row" spacing={1} alignItems="center" sx={{ width: '100%', minWidth: 0 }}>
-        <Box sx={{ color: hasUnread ? 'primary.main' : ui.iconMuted, display: 'grid', placeItems: 'center' }}>
+        <Box sx={{
+          color: theme.palette.mode === 'dark' ? 'primary.light' : 'primary.main', display: 'grid', placeItems: 'center',
+          width: 35, height: 35, borderRadius: '11px', bgcolor: alpha(theme.palette.primary.main, 0.1), flexShrink: 0,
+        }}>
           {icon}
         </Box>
         <Box sx={{ minWidth: 0, flex: 1 }}>
@@ -555,7 +543,7 @@ function DashboardCustomizeDialog({ open, sections, saving, error, onClose, onSa
           <Paper variant="outlined" sx={{ p: 1, borderRadius: '12px' }}>
             <Stack direction="row" justifyContent="space-between" alignItems="center">
               <Box>
-                <Typography sx={{ fontWeight: 800 }}>Требует внимания</Typography>
+                <Typography sx={{ fontWeight: 800 }}>Сводка дня</Typography>
                 <Typography variant="caption" color="text.secondary">
                   Всегда показывается первым.
                 </Typography>
@@ -673,6 +661,10 @@ export default function Dashboard() {
   const [customizeError, setCustomizeError] = useState('');
   const [customizeSaving, setCustomizeSaving] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [filter, setFilter] = useState('all');
+  const [roleFilter, setRoleFilter] = useState('any');
+  const [expanded, setExpanded] = useState(() => Boolean(location.state?.taskRestoreFocusId));
+  const queueRef = useRef(null);
 
   const announcementId = useMemo(
     () => String(new URLSearchParams(location.search || '').get('announcement') || '').trim(),
@@ -683,6 +675,7 @@ export default function Dashboard() {
   const canCreateTasks = hasPermission('tasks.create') || hasPermission('tasks.write');
   const canReadMail = hasPermission('mail.access');
   const canReadChat = hasPermission('chat.read');
+  const canReadNotifications = hasPermission('notifications.read');
   const canReadNews = hasPermission('dashboard.read');
   const canReadDocflow = hasPermission('docflow.read');
 
@@ -736,14 +729,14 @@ export default function Dashboard() {
 
       if (dashboardResult.status === 'fulfilled') {
         setPayload(dashboardResult.value || EMPTY_DASHBOARD);
+        setError('');
       } else {
         if (!silent) {
           // Ошибка ручного обновления не должна стирать уже показанные карточки.
           setPayload((current) => current || EMPTY_DASHBOARD);
           setError(
-            dashboardResult.reason?.response?.data?.detail
-            || dashboardResult.reason?.message
-            || 'Не удалось загрузить главную страницу.',
+            dashboardResult.reason?.response || dashboardResult.reason?.isAxiosError ? 'Не удалось обновить сводку.'
+              : dashboardResult.reason?.message || 'Не удалось загрузить главную страницу.',
           );
         }
       }
@@ -851,8 +844,9 @@ export default function Dashboard() {
       if (Number.isFinite(scrollY) && scrollY >= 0) {
         window.scrollTo({ top: scrollY, behavior: 'auto' });
       }
+      const taskKey = id => id.replace(/^dashboard-(attention|queue)-task-/, '');
       const focusTarget = Array.from(document.querySelectorAll('[data-task-return-focus]'))
-        .find((element) => element.dataset?.taskReturnFocus === focusId);
+        .find(element => taskKey(element.dataset.taskReturnFocus) === taskKey(focusId));
       focusTarget?.focus?.();
       const nextState = { ...(location.state || {}) };
       delete nextState.taskRestoreFocusId;
@@ -872,32 +866,30 @@ export default function Dashboard() {
   }, [canReadDocflow, loadDocflowSummary]);
 
   const taskItems = useMemo(
-    () => (Array.isArray(payload?.my_tasks?.items) ? payload.my_tasks.items : []),
-    [payload?.my_tasks?.items],
+    () => (canReadTasks && Array.isArray(payload?.my_tasks?.items) ? payload.my_tasks.items : [])
+      .filter(task => task?.id != null && !['done', 'cancelled', 'canceled'].includes(String(task.status).toLowerCase()))
+      .sort((a, b) => (Date.parse(a.due_at) || Infinity) - (Date.parse(b.due_at) || Infinity)),
+    [canReadTasks, payload?.my_tasks?.items],
   );
   const announcementItems = useMemo(
-    () => (Array.isArray(payload?.announcements?.items) ? payload.announcements.items : []),
-    [payload?.announcements?.items],
+    () => canReadNews && Array.isArray(payload?.announcements?.items) ? payload.announcements.items : [],
+    [canReadNews, payload?.announcements?.items],
   );
   const unreadCounts = payload?.unread_counts || {};
 
-  const reviewTasks = useMemo(() => taskItems.filter((task) => (
-    String(task?.status || '').toLowerCase() === 'review'
-    && (
-      String(user?.role || '').toLowerCase() === 'admin'
-      || Number(task?.created_by_user_id) === Number(user?.id)
-      || Number(task?.controller_user_id) === Number(user?.id)
-    )
-  )), [taskItems, user?.id, user?.role]);
+  const perspectives = useMemo(() => new Map(taskItems.map(task => [task, taskPerspective(task, user)])), [taskItems, user]);
+  const reviewTasks = useMemo(() => taskItems.filter(task => (
+    perspectives.get(task).needsReview
+  )), [taskItems, perspectives]);
 
-  const attentionResult = useMemo(() => {
+  const queue = useMemo(() => {
     const result = [];
     const seen = new Set();
     const addTask = (task, kind) => {
       const id = String(task?.id || '');
       if (!id || seen.has(`task:${id}`)) return;
       seen.add(`task:${id}`);
-      result.push({ type: 'task', kind, id, item: task });
+      result.push({ type: 'task', kind, id, item: task, perspective: perspectives.get(task) });
     };
     taskItems.filter((task) => task?.is_overdue).forEach((task) => addTask(task, 'overdue'));
     reviewTasks.forEach((task) => addTask(task, 'review'));
@@ -910,24 +902,12 @@ export default function Dashboard() {
         seen.add(`announcement:${id}`);
         result.push({ type: 'announcement', kind: 'ack', id, item });
       });
-    return { items: result.slice(0, 6), total: result.length };
-  }, [announcementItems, reviewTasks, taskItems]);
-  const attentionItems = attentionResult.items;
-  const attentionTotal = attentionResult.total;
-
-  const nearestTasks = useMemo(() => (
-    taskItems
-      .filter((task) => !['done', 'cancelled', 'canceled'].includes(String(task?.status || '').toLowerCase()))
-      .sort((left, right) => {
-        const leftDue = Date.parse(left?.due_at || '') || Number.MAX_SAFE_INTEGER;
-        const rightDue = Date.parse(right?.due_at || '') || Number.MAX_SAFE_INTEGER;
-        return leftDue - rightDue;
-      })
-      .slice(0, 5)
-  ), [taskItems]);
+    taskItems.forEach(task => addTask(task, 'upcoming'));
+    return result;
+  }, [announcementItems, reviewTasks, taskItems, perspectives]);
 
   const latestNews = useMemo(() => (
-    [...announcementItems]
+    announcementItems.filter(item => !item?.is_ack_pending)
       .sort((left, right) => (
         (Date.parse(right?.updated_at || right?.published_at || right?.created_at || '') || 0)
         - (Date.parse(left?.updated_at || left?.published_at || left?.created_at || '') || 0)
@@ -963,7 +943,7 @@ export default function Dashboard() {
         path: '/chat',
       });
     }
-    rows.push({
+    if (canReadNotifications) rows.push({
       key: 'notifications',
       title: 'Уведомления',
       secondary: Number(unreadCounts?.notifications_unread_total || 0) > 0
@@ -974,7 +954,7 @@ export default function Dashboard() {
       onClick: () => window.dispatchEvent(new CustomEvent('hub-open-notifications')),
     });
     return rows;
-  }, [canReadChat, canReadMail, communicationCounts.chat, communicationCounts.mail, communicationErrors.chat, communicationErrors.mail, unreadCounts?.notifications_unread_total]);
+  }, [canReadNotifications, canReadChat, canReadMail, communicationCounts.chat, communicationCounts.mail, communicationErrors.chat, communicationErrors.mail, unreadCounts?.notifications_unread_total]);
 
   const quickActions = useMemo(() => [
     canCreateTasks ? {
@@ -1026,156 +1006,133 @@ export default function Dashboard() {
     month: isMobile ? 'short' : 'long',
   });
 
-  const renderAttention = () => {
-    if (loading) {
+  const tasksVisible = sections.includes('tasks');
+  const hasChannels = sections.includes('communication');
+  // The dashboard response is paged. Totals can include work outside the loaded rows.
+  const summary = payload?.summary || {};
+  const taskTotal = key => canReadTasks ? Number(summary[key] ?? unreadCounts[key]) || 0 : 0;
+  const overdueCount = Math.max(taskTotal('tasks_overdue'), taskItems.filter(item => item.is_overdue).length);
+  const pendingInQueue = queue.filter(entry => entry.kind === 'ack').length;
+  const pendingCount = canReadNews ? Math.max(pendingInQueue,
+    Number(summary.announcements_ack_pending) || 0, Number(payload?.announcements?.ack_pending_total) || 0) : 0;
+  // The aggregate includes controllers who also submitted the work. They
+  // cannot review it themselves unless they are its creator.
+  const selfReviews = taskItems.filter(item => perspectives.get(item).countedAsReviewer).length;
+  const reviewsDue = Math.max(reviewTasks.length, taskTotal('tasks_review_required') - selfReviews);
+  const moreTasks = taskTotal('tasks_open_total') > taskItems.length
+    || overdueCount > taskItems.filter(item => item.is_overdue).length
+    || reviewsDue > reviewTasks.length
+    || taskTotal('tasks_with_unread_comments') > taskItems.filter(item => item.has_unread_comments).length;
+  const priority = overdueCount ? { kind: 'overdue' }
+    : reviewsDue ? { kind: 'review' }
+      : taskTotal('tasks_with_unread_comments') || taskItems.some(item => item.has_unread_comments) ? { kind: 'comments' }
+        : pendingCount ? { kind: 'ack' } : null;
+  const today = new Date().toDateString();
+  const options = [['all', 'Все'], ['today', 'Сегодня'], ['tasks', 'Задачи'], ['inbox', 'Входящие']];
+  const activeColumn = options.findIndex(([id]) => id === filter);
+  const roles = [['any', 'Все роли'], ['mine', 'Мне выполнить'], ['control', 'На контроле'], ['review', 'На проверке']];
+  const filtered = queue.filter(entry => {
+    if (!tasksVisible) return entry.kind !== 'upcoming';
+    if (filter === 'tasks') return entry.type === 'task' && (roleFilter === 'any' || entry.perspective.group === roleFilter);
+    if (filter === 'inbox') return entry.type === 'announcement';
+    if (filter === 'today') return entry.kind !== 'upcoming' || new Date(entry.item.due_at || '').toDateString() === today;
+    return true;
+  });
+  const visible = expanded ? filtered : filtered.slice(0, 6);
+  const showQueue = (value, focus = false) => {
+    setFilter(value);
+    setRoleFilter('any');
+    setExpanded(false);
+    if (focus) {
+      const button = queueRef.current?.querySelector(`[data-filter="${value}"]`);
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
+  };
+  const openEntry = (entry, focusId) => {
+    if (entry.type === 'announcement') return navigate(`/feed?post=${encodeURIComponent(entry.id)}`);
+    navigate(`/tasks?task=${encodeURIComponent(entry.id)}`, {
+      state: {
+        taskReturnTo: '/dashboard',
+        taskReturnLabel: 'Назад на главную',
+        taskReturnFocusId: focusId,
+        taskReturnScrollY: window.scrollY,
+      },
+    });
+  };
+  const renderEntry = (entry) => {
+    if (entry.type === 'announcement') {
       return (
-        <Paper
-          data-testid="dashboard-section-attention"
-          sx={getOfficePanelSx(ui, {
-            p: 1,
-            borderRadius: { xs: '13px', sm: '16px' },
-            boxShadow: 'none',
-          })}
-        >
-          <Skeleton height={42} />
-        </Paper>
+        <AttentionRow
+          key={`announcement-${entry.id}`}
+          icon={<CampaignOutlinedIcon />}
+          title={entry.item.title || 'Обязательное объявление'}
+          secondary="Нужно прочитать и подтвердить"
+          tone="warning"
+          onClick={() => openEntry(entry)}
+        />
       );
     }
-
-    if (error && payload === EMPTY_DASHBOARD) {
-      // Верхний Alert уже показывает детали ошибки — секцию не дублируем.
-      return null;
-    }
-
-    if (!attentionItems.length) {
-      return (
-        <Paper
-          data-testid="dashboard-section-attention"
-          data-state="calm"
-          sx={{
-            minHeight: 48,
-            px: { xs: 1, sm: 1.35 },
-            py: 0.65,
-            borderRadius: { xs: '13px', sm: '16px' },
-            border: '1px solid',
-            borderColor: alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.28 : 0.2),
-            bgcolor: alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.09 : 0.055),
-            boxShadow: 'none',
-            display: 'flex',
-            alignItems: 'center',
-          }}
-        >
-          <Stack direction="row" spacing={0.9} alignItems="center" sx={{ minWidth: 0 }}>
-            <CheckCircleRoundedIcon sx={{ color: 'success.main', fontSize: 21 }} />
-            <Typography variant="body2" sx={{ fontWeight: 850, color: 'success.main' }}>
-              Всё спокойно
-            </Typography>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ display: { xs: 'none', sm: 'block' } }}
-            >
-              Нет просроченных задач и обязательных подтверждений.
-            </Typography>
-          </Stack>
-        </Paper>
-      );
-    }
-
-    const hasOverdue = attentionItems.some((item) => item.kind === 'overdue');
-    const attentionColor = hasOverdue ? theme.palette.error.main : theme.palette.warning.main;
+    const focusId = `dashboard-${entry.kind === 'upcoming' ? 'queue' : 'attention'}-task-${entry.id}`;
     return (
-      <Paper
-        data-testid="dashboard-section-attention"
-        data-state="active"
-        sx={{
-          position: 'relative',
-          p: { xs: 1, sm: 1.25 },
-          pl: { xs: 1.25, sm: 1.6 },
-          borderRadius: { xs: '15px', sm: '18px' },
-          border: '1px solid',
-          borderColor: alpha(attentionColor, theme.palette.mode === 'dark' ? 0.32 : 0.22),
-          bgcolor: alpha(attentionColor, theme.palette.mode === 'dark' ? 0.055 : 0.025),
-          boxShadow: 'none',
-          overflow: 'hidden',
-          '&::before': {
-            content: '""',
-            position: 'absolute',
-            inset: '0 auto 0 0',
-            width: 4,
-            bgcolor: attentionColor,
-          },
-        }}
-      >
-        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} sx={{ mb: 0.85 }}>
-          <Stack direction="row" spacing={0.75} alignItems="center">
-            <WarningAmberRoundedIcon sx={{ color: attentionColor, fontSize: 21 }} />
-            <Typography sx={{ fontWeight: 900, fontSize: { xs: '1rem', sm: '1.08rem' } }}>
-              Требует внимания
-            </Typography>
-          </Stack>
-          <Chip
-            size="small"
-            label={attentionTotal}
-            sx={{
-              height: 24,
-              minWidth: 30,
-              fontWeight: 900,
-              color: attentionColor,
-              bgcolor: alpha(attentionColor, theme.palette.mode === 'dark' ? 0.14 : 0.09),
-            }}
-          />
-        </Stack>
-        <Box
-          sx={{
-            display: 'grid',
-            gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' },
-            gap: 0.7,
-          }}
-        >
-          {attentionItems.map((entry) => {
-            const task = entry.item;
-            if (entry.type === 'announcement') {
-              return (
-                <AttentionRow
-                  key={`announcement-${entry.id}`}
-                  icon={<CampaignOutlinedIcon />}
-                  title={entry.item?.title || 'Обязательное объявление'}
-                  secondary="Нужно прочитать и подтвердить"
-                  tone="warning"
-                  onClick={() => navigate(`/feed?post=${encodeURIComponent(entry.id)}`)}
-                />
-              );
-            }
-            const meta = entry.kind === 'overdue'
-              ? { icon: <WarningAmberRoundedIcon />, secondary: formatDueLabel(task?.due_at), tone: 'error' }
-              : entry.kind === 'review'
-                ? { icon: <FactCheckOutlinedIcon />, secondary: 'Ожидает вашей проверки', tone: 'warning' }
-                : { icon: <ModeCommentOutlinedIcon />, secondary: 'Есть новый комментарий', tone: 'default' };
-            return (
-              <AttentionRow
-                key={`task-${entry.id}`}
-                returnFocusId={`dashboard-attention-task-${entry.id}`}
-                icon={meta.icon}
-                title={task?.title || 'Задача'}
-                secondary={meta.secondary}
-                tone={meta.tone}
-                onClick={() => navigate(`/tasks?task=${encodeURIComponent(entry.id)}`, {
-                  state: {
-                    taskReturnTo: '/dashboard',
-                    taskReturnLabel: 'Назад на главную',
-                    taskReturnFocusId: `dashboard-attention-task-${entry.id}`,
-                    taskReturnScrollY: window.scrollY,
-                  },
-                })}
-              />
-            );
-          })}
-        </Box>
-      </Paper>
+      <TaskQueueRow
+        key={`task-${entry.id}`}
+        perspective={entry.perspective}
+        task={entry.item}
+        returnFocusId={focusId}
+        onClick={() => openEntry(entry, focusId)}
+      />
     );
   };
+  const queueRows = (
+    <Stack spacing={0.75}>
+      {loading ? (
+        <Stack spacing={0.5}>{[0, 1, 2].map(item => <Skeleton key={item} height={56} />)}</Stack>
+      ) : visible.length ? (
+        <Stack key={filter} divider={<Divider sx={{ ml: 3.2, borderColor: ui.borderSoft }} />} sx={{
+          '@media (prefers-reduced-motion: no-preference)': {
+            '@keyframes day-rows': { from: { opacity: 0, transform: 'translateY(4px)' }, to: { opacity: 1, transform: 'none' } },
+            animation: 'day-rows 180ms ease-out',
+          },
+        }}>
+          {visible.map(renderEntry)}
+        </Stack>
+      ) : !error && filter === 'tasks' && roleFilter !== 'any' ? (
+        <EmptySection title="В сводке нет таких задач" text="Выберите другую роль или откройте полный список задач." />
+      ) : error || moreTasks || filter === 'inbox' || !tasksVisible || (pendingCount && filter !== 'tasks') ? null : (
+        <EmptySection title={filter === 'today' ? 'На сегодня срочных дел нет' : 'Открытых задач нет'}
+          text={filter === 'today' ? 'Во вкладке «Все» видны и следующие сроки.' : 'Новые задачи появятся здесь автоматически.'} />
+      )}
+      {filtered.length > 6 && (
+        <Button size="small" onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Свернуть' : `Показать ещё · ${filtered.length - 6}`}
+        </Button>
+      )}
+      {!loading && moreTasks && (!tasksVisible || filter !== 'inbox') && (
+        <Button size="small" onClick={() => navigate('/tasks')}>Есть другие задачи · Открыть список</Button>
+      )}
+      {!loading && pendingCount > pendingInQueue && (!tasksVisible || filter !== 'tasks') && (
+        <Button size="small" onClick={() => navigate('/feed')}>Обязательные объявления в ленте</Button>
+      )}
+    </Stack>
+  );
 
+  const inboxOpen = tasksVisible && filter === 'inbox' && hasChannels;
+  const channelList = (
+    <Stack divider={<Divider sx={{ borderColor: ui.borderSoft }} />}>
+      {communicationRows.map((item) => (
+        <CommunicationRow
+          key={item.key}
+          icon={item.icon}
+          title={item.title}
+          secondary={item.secondary}
+          count={item.count}
+          unavailable={item.unavailable}
+          onClick={item.onClick || (() => navigate(item.path))}
+        />
+      ))}
+    </Stack>
+  );
   const sectionNodes = {
     tasks: (
       <SectionSurface
@@ -1188,8 +1145,52 @@ export default function Dashboard() {
           </Button>
         )}
       >
-        {canReadDocflow ? (
+        <Box sx={{ mb: 0.75, bgcolor: 'action.hover', borderRadius: '12px', p: 0.5, containerType: 'inline-size' }}>
+          <Box ref={queueRef} role="group" aria-label="Фильтр очереди"
+            sx={{ position: 'relative', display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+              gridAutoRows: '1fr', '@container (max-width: 22rem)': { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } }}>
+            <Box component="span" aria-hidden="true" sx={{
+              position: 'absolute', top: 0, left: 0, height: '100%', width: '25%', pointerEvents: 'none',
+              bgcolor: theme.palette.mode === 'dark' ? alpha(theme.palette.primary.main, 0.26) : 'background.paper',
+              boxShadow: `inset 0 0 0 1px ${alpha(theme.palette.primary.main, 0.45)}`, borderRadius: '9px',
+              transform: `translateX(${activeColumn * 100}%)`,
+              '@container (max-width: 22rem)': { width: '50%', height: '50%',
+                transform: `translate(${activeColumn % 2 * 100}%, ${Math.floor(activeColumn / 2) * 100}%)` },
+              '@media (prefers-reduced-motion: no-preference)': { transition: 'transform 215ms cubic-bezier(.2,.8,.2,1)' },
+            }} />
+            {options.map(([id, label]) => (
+              <Button key={id} size="small" data-filter={id} aria-pressed={filter === id}
+                color="inherit" onClick={() => showQueue(id)}
+                sx={{
+                  minWidth: 0, px: 0.8, minHeight: { xs: 40, sm: 34 }, fontWeight: 700, borderRadius: '9px',
+                  color: filter !== id ? 'text.secondary' : theme.palette.mode === 'dark' ? '#b7ddff' : 'primary.dark',
+                  '&.Mui-focusVisible': { outline: '2px solid currentColor', outlineOffset: -2 },
+                }}>
+                {label}
+              </Button>
+            ))}
+          </Box>
+        </Box>
+        {filter === 'tasks' && (
+          <Stack direction="row" gap={0.5} flexWrap="wrap" role="group" aria-label="Моя роль" sx={{ mb: 0.75 }}>
+            {roles.map(([id, label]) => (
+              <Button key={id} size="small" aria-pressed={id === roleFilter}
+                onClick={() => { setRoleFilter(id); setExpanded(false); }}
+                color={id === roleFilter ? 'primary' : 'inherit'}
+                sx={{ borderRadius: '8px', bgcolor: id === roleFilter ? 'action.selected' : 'transparent' }}>
+                {label}
+              </Button>
+            ))}
+          </Stack>
+        )}
+        {inboxOpen && <Box data-testid="dashboard-section-communication">{channelList}</Box>}
+        {queueRows}
+        {filter === 'inbox' && !loading && !pendingCount && !error && (
+          <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1.5 }}>Нет объявлений для подтверждения</Typography>
+        )}
+        {canReadDocflow && (filter === 'all' || filter === 'inbox') ? (
           <>
+            <Divider sx={{ my: 0.5, borderColor: ui.borderSoft }} />
             <ButtonBase
               onClick={() => navigate('/docflow')}
               sx={{
@@ -1225,150 +1226,18 @@ export default function Dashboard() {
                 />
               )}
             </ButtonBase>
-            <Divider sx={{ my: 0.5, borderColor: ui.borderSoft }} />
           </>
         ) : null}
-        {loading ? (
-          <Stack spacing={0.5}>{[0, 1, 2].map((item) => <Skeleton key={item} height={56} />)}</Stack>
-        ) : nearestTasks.length ? (
-          <Stack divider={<Divider sx={{ ml: 3.2, borderColor: ui.borderSoft }} />}>
-            {nearestTasks.map((task) => (
-              <TaskQueueRow
-                key={String(task.id)}
-                task={task}
-                returnFocusId={`dashboard-queue-task-${task.id}`}
-                onClick={() => navigate(`/tasks?task=${encodeURIComponent(String(task.id))}`, {
-                  state: {
-                    taskReturnTo: '/dashboard',
-                    taskReturnLabel: 'Назад на главную',
-                    taskReturnFocusId: `dashboard-queue-task-${task.id}`,
-                    taskReturnScrollY: window.scrollY,
-                  },
-                })}
-              />
-            ))}
-          </Stack>
-        ) : (
-          <EmptySection title="Открытых задач нет" text="Новые задачи появятся здесь автоматически." />
-        )}
       </SectionSurface>
     ),
-    absences: (() => {
-      const absences = payload?.absences_today || EMPTY_DASHBOARD.absences_today;
-      const items = Array.isArray(absences.items) ? absences.items : [];
-      const count = Number(absences.count || items.length || 0);
-      return (
-        <SectionSurface
-          key="absences"
-          sectionKey="absences"
-        >
-          {loading ? (
-            <Stack spacing={0.5}>{[0, 1].map((item) => <Skeleton key={item} height={48} />)}</Stack>
-          ) : items.length ? (
-            isMobile ? (
-              <Box
-                data-testid="dashboard-absences-mobile-strip"
-                sx={{
-                  display: 'flex',
-                  gap: 1,
-                  overflowX: 'auto',
-                  pb: 0.5,
-                  mx: -0.5,
-                  px: 0.5,
-                }}
-              >
-                <Chip
-                  color="primary"
-                  label={`${count} отсутствуют`}
-                  sx={{ fontWeight: 800 }}
-                />
-                {items.map((item) => (
-                  <Chip
-                    key={String(item.id)}
-                    avatar={(
-                      <Box
-                        sx={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: '50%',
-                          display: 'grid',
-                          placeItems: 'center',
-                          bgcolor: 'action.selected',
-                          fontSize: 11,
-                          fontWeight: 800,
-                        }}
-                      >
-                        {absenceInitials(item.display_name)}
-                      </Box>
-                    )}
-                    label={`${item.source === 'zup' ? 'ЗУП' : 'HUB'} · ${item.display_name} · ${item.kind_label || item.kind}`}
-                    variant="outlined"
-                    sx={{ maxWidth: 260 }}
-                  />
-                ))}
-              </Box>
-            ) : (
-              <Stack
-                data-testid="dashboard-absences-list"
-                divider={<Divider sx={{ borderColor: ui.borderSoft }} />}
-              >
-                {items.map((item) => (
-                  <Stack
-                    key={String(item.id)}
-                    direction="row"
-                    spacing={1.1}
-                    alignItems="center"
-                    sx={{ py: 0.85, minHeight: 52 }}
-                  >
-                    <Box
-                      sx={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: '50%',
-                        display: 'grid',
-                        placeItems: 'center',
-                        bgcolor: alpha(theme.palette.primary.main, 0.1),
-                        color: 'primary.main',
-                        fontWeight: 800,
-                        fontSize: 12,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {absenceInitials(item.display_name)}
-                    </Box>
-                    <Box sx={{ minWidth: 0, flex: 1 }}>
-                      <Typography variant="body2" fontWeight={800} noWrap>{item.display_name}</Typography>
-                      <Typography variant="caption" color="text.secondary" noWrap>
-                        {[item.source === 'zup' ? 'ЗУП' : 'HUB', item.department, formatAbsenceRange(item)].filter(Boolean).join(' · ')}
-                      </Typography>
-                    </Box>
-                    <Chip size="small" label={item.kind_label || item.kind} variant="outlined" />
-                  </Stack>
-                ))}
-              </Stack>
-            )
-          ) : (
-            <EmptySection title="Нет записей ЗУП и HUB" text="Записи об отпусках и неявках появятся здесь." />
-          )}
-          <DocflowAbsencesPanel />
-        </SectionSurface>
-      );
-    })(),
+    absences: (
+      <SectionSurface key="absences" sectionKey="absences">
+        {loading ? <Skeleton height={64} /> : <AbsencesToday key={user?.id} data={payload?.absences_today} />}
+      </SectionSurface>
+    ),
     communication: (
       <SectionSurface key="communication" sectionKey="communication">
-        <Stack divider={<Divider sx={{ borderColor: ui.borderSoft }} />}>
-          {communicationRows.map((item) => (
-            <CommunicationRow
-              key={item.key}
-              icon={item.icon}
-              title={item.title}
-              secondary={item.secondary}
-              count={item.count}
-              unavailable={item.unavailable}
-              onClick={item.onClick || (() => navigate(item.path))}
-            />
-          ))}
-        </Stack>
+        {channelList}
       </SectionSurface>
     ),
     news: (
@@ -1394,14 +1263,15 @@ export default function Dashboard() {
             ))}
           </Stack>
         ) : (
-          <EmptySection title="Новых объявлений нет" text="Последние сообщения компании появятся здесь." />
+          <EmptySection title={pendingCount ? 'Обязательные объявления в очереди' : 'Новых объявлений нет'}
+            text={pendingCount ? 'Откройте ленту, чтобы посмотреть все публикации.' : 'Последние сообщения компании появятся здесь.'} />
         )}
       </SectionSurface>
     ),
   };
 
-  const tasksVisible = sections.includes('tasks');
-  const secondarySectionKeys = sections.filter((key) => ['absences', 'communication', 'news'].includes(key));
+  const secondarySectionKeys = sections.filter(key => ['absences', 'communication', 'news'].includes(key)
+    && !(key === 'communication' && inboxOpen));
   const renderedSectionOrder = [
     'attention',
     ...(tasksVisible ? ['tasks'] : []),
@@ -1412,85 +1282,42 @@ export default function Dashboard() {
   return (
     <MainLayout headerMode="integrated">
       <PageShell sx={{ pb: isMobile ? 1 : undefined }}>
-        {isMobile ? null : <PageTopBar title="Главная" sx={{ maxWidth: 1320, mx: 'auto', width: '100%' }} />}
         <Stack spacing={{ xs: 1, sm: 1.25 }} sx={{ maxWidth: 1320, mx: 'auto', width: '100%' }}>
-          <AboutHubPromoCard userId={user?.id} />
-          <Paper
-            data-testid="dashboard-today-header"
-            sx={{
-              position: 'relative',
-              p: { xs: 1.1, sm: 1.3 },
-              borderRadius: { xs: '16px', sm: '19px' },
-              border: '1px solid',
-              borderColor: alpha(theme.palette.divider, 0.6),
-              bgcolor: alpha(ui.panelSolid, theme.palette.mode === 'dark' ? 0.76 : 0.86),
-              backgroundImage: `linear-gradient(115deg, ${alpha(theme.palette.primary.main, 0.12)}, transparent 54%)`,
-              boxShadow: 'none',
-            }}
-          >
-            <DashboardWave dark={theme.palette.mode === 'dark'} loading={loading} />
-            <Stack spacing={0.9} sx={{ position: 'relative' }}>
-              <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography
-                    sx={{
-                      fontSize: { xs: '1.05rem', sm: '1.55rem' },
-                      overflowWrap: 'anywhere',
-                      lineHeight: 1.12,
-                      fontWeight: 900,
-                      letterSpacing: '-0.025em',
-                    }}
-                  >
+          <PageTopBar sx={{ mb: 0, minHeight: 0 }}>
+            <Box data-testid="dashboard-today-header" sx={{
+              width: '100%', minWidth: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+              gap: 1.25, py: { xs: 0.5, sm: 1 },
+            }}>
+              <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}
+                sx={{ flex: '1 1 345px', minWidth: 0, flexWrap: 'wrap' }}>
+                <Box sx={{ minWidth: 0, flex: '1 1 145px' }}>
+                  <Typography component="h1" sx={{
+                    fontSize: { xs: '1.27rem', sm: '1.75rem' }, overflowWrap: 'anywhere',
+                    lineHeight: 1.15, fontWeight: 850, letterSpacing: '-0.03em',
+                  }}>
                     {getGreeting()}, {getFirstName(user)}
                   </Typography>
-                  <Typography
-                    color="text.secondary"
-                    sx={{ mt: 0.35, textTransform: 'capitalize', fontSize: { xs: '0.86rem', sm: '0.95rem' } }}
-                  >
+                  <Typography color="text.secondary" sx={{ mt: 0.45, fontSize: '0.95rem', '&::first-letter': { textTransform: 'uppercase' } }}>
                     {todayLabel}
                   </Typography>
                 </Box>
-                <Stack direction="row" spacing={{ xs: 0, sm: 0.5 }} alignItems="center" sx={{ flexShrink: 0 }}>
-                  {isMobile ? (
-                    <Tooltip title="Предложить улучшение HUB">
-                      <IconButton
-                        aria-label="Предложить улучшение HUB"
-                        onClick={() => setFeedbackOpen(true)}
-                        sx={{ width: 44, height: 44 }}
-                      >
-                        <LightbulbOutlinedIcon />
-                      </IconButton>
-                    </Tooltip>
-                  ) : (
-                    <Button
-                      variant="outlined"
-                      startIcon={<LightbulbOutlinedIcon />}
-                      onClick={() => setFeedbackOpen(true)}
-                      sx={{ minHeight: 48, px: 1.5, borderRadius: '12px', fontWeight: 700, whiteSpace: 'nowrap' }}
-                    >
-                      Предложить улучшение HUB
-                    </Button>
-                  )}
-                  <IconButton
-                    aria-label="Обновить главную"
-                    onClick={() => void loadDashboard()}
-                    disabled={loading}
-                    sx={{ width: isMobile ? 44 : 48, height: isMobile ? 44 : 48 }}
-                  >
-                    {loading ? <CircularProgress size={20} /> : <RefreshRoundedIcon />}
+                <Stack direction="row" alignItems="center" sx={{ '& button': { width: { xs: 40, sm: 38 }, height: { xs: 42, sm: 38 } } }}>
+                  <Tooltip title="Предложить улучшение HUB">
+                    <IconButton aria-label="Предложить улучшение HUB" onClick={() => setFeedbackOpen(true)}>
+                      <LightbulbOutlinedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <TourButton />
+                  <IconButton aria-label="Обновить главную" onClick={() => void loadDashboard()} disabled={loading}>
+                    {loading ? <CircularProgress size={18} /> : <RefreshRoundedIcon fontSize="small" />}
                   </IconButton>
-                  <IconButton
-                    aria-label="Настроить главную"
-                    onClick={() => { setCustomizeError(''); setCustomizeOpen(true); }}
-                    sx={{ width: isMobile ? 44 : 48, height: isMobile ? 44 : 48 }}
-                  >
-                    <TuneRoundedIcon />
+                  <IconButton aria-label="Настроить главную" onClick={() => { setCustomizeError(''); setCustomizeOpen(true); }}>
+                    <TuneRoundedIcon fontSize="small" />
                   </IconButton>
                 </Stack>
               </Stack>
-
               {quickActions.length ? (
-                <Stack direction="row" spacing={0.7} alignItems="center">
+                <Stack direction="row" spacing={0.7} alignItems="center" sx={{ width: { xs: '100%', sm: 'auto' } }}>
                   {primaryQuickAction ? (
                     <Button
                       data-testid="dashboard-primary-action"
@@ -1498,7 +1325,7 @@ export default function Dashboard() {
                       startIcon={primaryQuickAction.icon}
                       onClick={() => navigate('/tasks?create=1', { state: { openCreate: true } })}
                       sx={{
-                        minHeight: 48,
+                        minHeight: 42,
                         px: 1.5,
                         borderRadius: '12px',
                         fontWeight: 850,
@@ -1516,8 +1343,8 @@ export default function Dashboard() {
                           aria-label={item.label}
                           onClick={() => navigate(item.path)}
                           sx={{
-                            width: 48,
-                            height: 48,
+                            width: 42,
+                            height: 42,
                             border: '1px solid',
                             borderColor: ui.actionBorder,
                             borderRadius: '12px',
@@ -1533,12 +1360,30 @@ export default function Dashboard() {
                   </Stack>
                 </Stack>
               ) : null}
-            </Stack>
-          </Paper>
+            </Box>
+          </PageTopBar>
 
-          {error ? <Alert severity="error">{error}</Alert> : null}
+          {error ? <Alert severity="error" action={<Button color="inherit" onClick={() => void loadDashboard()}>Повторить</Button>}>{error}</Alert> : null}
 
-          {renderAttention()}
+          <DayBrief
+            loading={loading}
+            error={error}
+            priority={priority}
+            first={queue.find(entry => entry.kind === (priority?.kind || 'upcoming') && (tasksVisible || priority))}
+            onOpen={entry => openEntry(entry, 'dashboard-recommendation')}
+            plan={queue.filter(entry => entry.type === 'task' && (tasksVisible || entry.kind !== 'upcoming')).slice(0, 4).map(({ item, kind, perspective }) => (
+              [perspective.context, item.title, kind === 'overdue' ? 'просрочено' : '', item.due_at ? formatDueLabel(item.due_at) : ''].filter(Boolean).join(' · ')
+            ))}
+            overdueCount={overdueCount}
+            pendingCount={pendingCount}
+            nextDue={tasksVisible && taskItems[0]?.due_at ? formatDueLabel(taskItems[0].due_at) : ''}
+            onPlan={tasksVisible ? () => showQueue('today', true) : undefined}
+            onInbox={hasChannels || tasksVisible ? () => {
+              if (tasksVisible) showQueue('inbox', true);
+              else document.querySelector('[data-testid="dashboard-section-communication"] button')?.focus();
+            } : undefined}
+          />
+          {!tasksVisible && priority && <Paper sx={{ p: 1.5, borderRadius: '16px' }}>{queueRows}</Paper>}
 
           <Box
             data-testid="dashboard-sections"
@@ -1552,8 +1397,13 @@ export default function Dashboard() {
                   ? 'minmax(0, 7fr) minmax(320px, 5fr)'
                   : 'minmax(0, 1fr)',
               },
-              gap: { xs: 1.1, sm: 1.25 },
+              gap: { xs: 1.4, sm: 2 },
               alignItems: 'start',
+              '@media (prefers-reduced-motion: no-preference)': {
+                '@keyframes day-enter': { from: { opacity: 0, transform: 'translateY(7px)' }, to: { opacity: 1, transform: 'none' } },
+                '& > *': { animation: 'day-enter 240ms ease-out both' },
+                '& > :nth-child(2)': { animationDelay: '55ms' },
+              },
             }}
           >
             {tasksVisible ? sectionNodes.tasks : null}
@@ -1567,6 +1417,7 @@ export default function Dashboard() {
               </Stack>
             ) : null}
           </Box>
+          <AboutHubPromoCard userId={user?.id} />
         </Stack>
 
         <DashboardCustomizeDialog

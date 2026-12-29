@@ -24,7 +24,7 @@ describe('AdminLoginAllowlistSettingsCard', () => {
         value: ' 10.105.0.42 \n10.105.0.42\n10.105.0.43\n',
       },
     });
-    fireEvent.click(screen.getByRole('button', { name: /allowlist/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить список IP' }));
 
     expect(onSave).toHaveBeenCalledWith({
       admin_login_allowed_ips: ['10.105.0.42', '10.105.0.43'],
@@ -48,10 +48,10 @@ describe('AdminLoginAllowlistSettingsCard', () => {
         value: '\n\n',
       },
     });
-    fireEvent.click(screen.getByRole('button', { name: /allowlist/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить список IP' }));
 
     expect(onSave).not.toHaveBeenCalled();
-    expect(screen.getByText(/IP-адрес/i)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Укажите хотя бы один IP-адрес/i);
   });
 });
 

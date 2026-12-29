@@ -20,10 +20,13 @@ export default function useEmployeeEquipmentData({
   ownerNo,
   employeeName,
   warehouseRef = '',
+  branchNo,
+  resolveInventoryBranch = false,
   canViewWarehouse1C = false,
   allowCrossDatabase = false,
   resetView,
 }) {
+  const [route, setRoute] = useState({});
   const [hubItems, setHubItems] = useState([]);
   const [hubLoading, setHubLoading] = useState(false);
   const [hubError, setHubError] = useState('');
@@ -105,6 +108,12 @@ export default function useEmployeeEquipmentData({
     resetView?.();
     resetWarehouseState();
 
+    // A name search may have no selected branch. Resolve it from the authorized items first.
+    const resolveBranch = resolveInventoryBranch && !branchNo && !allowCrossDatabase;
+    let currentBranch = branchNo;
+    let currentWarehouseRef = warehouseRef;
+    let routeError = '';
+    setRoute({ branchNo });
     const hubPromise = canLoadHub
       ? equipmentSearchAPI.getEmployeeEquipment(ownerNo, {
           employeeName,
@@ -118,6 +127,24 @@ export default function useEmployeeEquipmentData({
             if (items === null) {
               throw new Error('Malformed employee equipment response');
             }
+            const selected = items.find(row => Number(row.branch_no ?? row.BRANCH_NO) === Number(branchNo));
+            const sources = new Set(items.map(row => row.one_c_source).filter(Boolean));
+            const source = selected?.one_c_source || (resolveBranch && sources.size === 1 ? [...sources][0] : null);
+            if (canLoadWarehouse && resolveBranch && sources.size > 1) {
+              routeError = 'У сотрудника оборудование в двух базах 1С. Откройте сотрудника из строки нужного филиала.';
+            }
+            const projects = new Set(items.filter(r => r.one_c_source === 'bsbf')
+              .map(r => Number(r.branch_no ?? r.BRANCH_NO)).filter(Boolean));
+            if (canLoadWarehouse && resolveBranch && source === 'bsbf' && projects.size > 1) {
+              routeError = 'У сотрудника оборудование в нескольких проектах. Откройте строку нужного филиала.';
+            }
+            if (resolveBranch && source && !routeError) {
+              const first = items.find(row => row.one_c_source === source);
+              currentBranch = first.branch_no ?? first.BRANCH_NO;
+              // An unscoped search can only supply a reference from the legacy catalog.
+              if (source === 'bsbf') currentWarehouseRef = '';
+            }
+            setRoute(prev => ({ branchNo: currentBranch, source: prev.source || source }));
             setHubItems(items);
             // Cross-DB lookups report per-DB failures — surface them so a
             // partial list isn't mistaken for the complete picture.
@@ -128,6 +155,7 @@ export default function useEmployeeEquipmentData({
           })
           .catch((err) => {
             if (cancelled) return;
+            if (resolveBranch) routeError = 'Не удалось определить филиал для сверки с 1С.';
             console.error('Failed to load employee equipment:', err);
             setHubError('Не удалось загрузить оборудование сотрудника из Хаба.');
             setHubItems([]);
@@ -140,13 +168,17 @@ export default function useEmployeeEquipmentData({
     let warehousePromise = Promise.resolve();
     if (canLoadWarehouse) {
       setWarehouseLoading(true);
-      warehousePromise = warehouse1cAPI.getEmployeeWarehouse({
-        employeeName,
-        warehouseRef,
-        loadBalances: false,
+      warehousePromise = (resolveBranch ? hubPromise : Promise.resolve()).then(() => {
+        if (cancelled) return null;
+        if (routeError) throw new Error(routeError);
+        return warehouse1cAPI.getEmployeeWarehouse({
+          employeeName, warehouseRef: currentWarehouseRef, loadBalances: false,
+          ...(currentBranch ? { branchNo: currentBranch } : {}),
+        });
       })
         .then((data) => {
           if (cancelled) return;
+          if (data?.source_base) setRoute((prev) => ({ ...prev, source: data.source_base }));
           setWarehouseStatus(data?.status || '');
           setWarehouseInfo(data?.warehouse || null);
           setWarehouseCandidates(Array.isArray(data?.candidates) ? data.candidates : []);
@@ -163,6 +195,7 @@ export default function useEmployeeEquipmentData({
           return warehouse1cAPI.getEmployeeWarehouse({
             employeeName,
             warehouseRef: matchedWarehouseRef,
+            ...(currentBranch ? { branchNo: currentBranch } : {}),
             loadBalances: true,
           })
             .then((balancesData) => {
@@ -189,7 +222,7 @@ export default function useEmployeeEquipmentData({
         .catch((err) => {
           if (cancelled) return;
           console.error('Failed to load employee warehouse from 1C:', err);
-          setWarehouseError(resolveWarehouseErrorMessage(err, 'Не удалось получить данные склада из 1С.'));
+          setWarehouseError(routeError || resolveWarehouseErrorMessage(err, 'Не удалось получить данные склада из 1С.'));
           setWarehouseStatus('');
           setWarehouseInfo(null);
           setWarehouseCandidates([]);
@@ -210,7 +243,7 @@ export default function useEmployeeEquipmentData({
     return () => {
       cancelled = true;
     };
-  }, [open, ownerNo, employeeName, warehouseRef, canViewWarehouse1C, allowCrossDatabase, resetView, resetWarehouseState]);
+  }, [open, ownerNo, employeeName, warehouseRef, branchNo, resolveInventoryBranch, canViewWarehouse1C, allowCrossDatabase, resetView, resetWarehouseState]);
 
   const loadWarehouseMovements = useCallback(async (cursor = '', dateFrom, dateTo) => {
     const ref = warehouseInfo?.ref;
@@ -226,6 +259,7 @@ export default function useEmployeeEquipmentData({
     setMovementsError('');
     try {
       const data = await warehouse1cAPI.getWarehouseMovements({
+        branchNo: route.branchNo,
         warehouseRef: ref,
         limit: 100,
         cursor,
@@ -248,7 +282,7 @@ export default function useEmployeeEquipmentData({
         setMovementsLoading(false);
       }
     }
-  }, [canViewWarehouse1C, warehouseInfo?.ref, movementsDateFrom, movementsDateTo]);
+  }, [canViewWarehouse1C, route.branchNo, warehouseInfo?.ref, movementsDateFrom, movementsDateTo]);
 
   const handleLoadMoreMovements = useCallback((cursor) => {
     void loadWarehouseMovements(cursor || '');
@@ -282,7 +316,7 @@ export default function useEmployeeEquipmentData({
     candidateRequestedRef.current.add(ref);
     const session = candidateSessionRef.current;
     setCandidateBalances((prev) => ({ ...prev, [ref]: { loading: true, error: '', rows: [], meta: null } }));
-    return warehouse1cAPI.getEmployeeWarehouse({ employeeName, warehouseRef: ref, loadBalances: true })
+    return warehouse1cAPI.getEmployeeWarehouse({ employeeName, branchNo: route.branchNo, warehouseRef: ref, loadBalances: true })
       .then((data) => {
         if (candidateSessionRef.current !== session) return;
         setCandidateBalances((prev) => ({
@@ -309,7 +343,7 @@ export default function useEmployeeEquipmentData({
           },
         }));
       });
-  }, [canViewWarehouse1C, employeeName]);
+  }, [canViewWarehouse1C, employeeName, route.branchNo]);
 
   // One person with several 1C warehouses (one per object): the Hub equipment is compared
   // with the sum of all of them, like the backend summary does.
@@ -354,10 +388,22 @@ export default function useEmployeeEquipmentData({
     return { balances: rows, meta: { status: 'ok', ...(oldestAsOf ? { as_of: oldestAsOf } : {}) } };
   }, [summableCandidates, candidateBalances]);
 
+  // Either request can finish first. Filter against the confirmed warehouse source
+  // even when the owner has no equipment in the branch that opened the dialog.
+  const comparedItems = useMemo(() => {
+    if (!canViewWarehouse1C || allowCrossDatabase || !route.source) return hubItems;
+    return hubItems.filter(row => {
+      if (row.one_c_source && row.one_c_source !== route.source) return false;
+      const branch = row.branch_no ?? row.BRANCH_NO;
+      return route.source !== 'bsbf' || !route.branchNo || !branch || Number(branch) === Number(route.branchNo);
+    });
+  }, [hubItems, canViewWarehouse1C, allowCrossDatabase, route.source, route.branchNo]);
+
   return {
+    route: { ...route, mixed: comparedItems.length !== hubItems.length },
     summedCandidateBalances: summedCandidates?.balances ?? null,
     summedCandidateMeta: summedCandidates?.meta ?? null,
-    hubItems,
+    hubItems: comparedItems,
     hubLoading,
     hubError,
     hubWarning,

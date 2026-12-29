@@ -15,6 +15,7 @@ import TasksViewModeSkeleton from './TasksViewModeSkeleton';
 
 
 const TasksAnalyticsView = lazy(() => import('./TasksAnalyticsView'));
+const TaskViews = lazy(() => import('./TaskViews'));
 
 const TasksBoardView = lazy(() => import('./TasksBoardView'));
 
@@ -121,6 +122,8 @@ function TasksDataModeRouter({
   getTaskActionMenuItems,
 
   onOpenTask,
+  viewerId,
+  canReadChat,
 
   onDeleteTask,
 
@@ -390,7 +393,15 @@ function TasksDataModeRouter({
 
     <Box data-testid="tasks-data-mode-router" sx={{ height: '100%', minHeight: 0 }}>
 
-      {content}
+      {!isMobile && pageMode !== 'list' ? (
+        <Suspense fallback={<ViewModeFallback pageMode={pageMode} />}>
+          <TaskViews key={pageMode + ':' + viewerId} mode={pageMode} items={visibleTaskItems} {...{
+            viewerId, taskDiscussionChatEnabled: taskDiscussionChatEnabled && canReadChat,
+            onOpenTask, getTaskActionMenuItems, onTaskMenuSelect, canCreateTasks, onCreateWithPreset,
+            loading, hasMoreTasks, onLoadMoreTasks, tasksTotal, analyticsViewProps,
+          }}>{content}</TaskViews>
+        </Suspense>
+      ) : content}
 
     </Box>
 

@@ -3,6 +3,7 @@ import { normalizeText, readQty } from './databaseRecordModel';
 import { toItemId } from './detailModel';
 import { resolveNoWarehouse, resolvePartCompare } from './employeeCompareModel';
 import { getOneCMarkKind, normalizeOneCMarkKey } from './oneCMarksContext';
+import { summaryForBranch } from './inventoryComparison';
 import { isPartNoMissingIn1C } from './partNoCheck';
 
 export const DEFAULT_ACTION_BATCH_SIZE = 10;
@@ -303,16 +304,16 @@ export const ONE_C_FILTER_NOT_IN_NOMENCLATURE = 'not_in_nomenclature';
  */
 export const readOneCState = (item, { summaryByOwner = null, marks = null, missingPartNos = null } = {}) => {
   const ownerNo = Number(item?.EMPL_NO ?? item?.empl_no ?? item?.OWNER_NO ?? item?.owner_no);
-  const summary = summaryByOwner?.get?.(ownerNo) || null;
-  const compare = summary ? resolvePartCompare(summary, item?.PART_NO ?? item?.part_no ?? '') : null;
+  const summary = summaryForBranch(summaryByOwner?.get?.(ownerNo), item?.branch_no ?? item?.BRANCH_NO);
+  const compare = summary ? resolvePartCompare(summary, item?.PART_NO ?? item?.part_no ?? '', item) : null;
   const invNo = normalizeOneCMarkKey(toInvNo(item));
   const markKind = getOneCMarkKind(invNo ? marks?.[invNo] : null);
   return {
     auto: compare ? (compare.matched ? 'match' : 'diff') : null,
     manual: markKind === 'ok',
     mismatch: markKind === 'mismatch',
-    missingNomenclature: isPartNoMissingIn1C(missingPartNos, item?.PART_NO ?? item?.part_no ?? ''),
-    noWarehouse: !compare && Boolean(summary) && resolveNoWarehouse(summary, item?.PART_NO ?? item?.part_no ?? '') !== null,
+    missingNomenclature: isPartNoMissingIn1C(missingPartNos, item?.PART_NO ?? item?.part_no ?? '', item),
+    noWarehouse: !compare && Boolean(summary) && resolveNoWarehouse(summary, item?.PART_NO ?? item?.part_no ?? '', item) !== null,
   };
 };
 

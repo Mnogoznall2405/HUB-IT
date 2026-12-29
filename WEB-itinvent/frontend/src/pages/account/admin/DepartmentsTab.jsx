@@ -1,3 +1,4 @@
+import { adminActionsSx, adminTableSx } from './adminLayout';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -183,8 +184,8 @@ export default function DepartmentsTab({ canManageDepartments }) {
       <Stack spacing={1.2}>
         {error ? <Alert severity="error" onClose={() => setError('')}>{error}</Alert> : null}
         <Paper variant="outlined" sx={{ ...getOfficePanelSx(ui, { p: 1.4 }) }}>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.2} alignItems={{ xs: 'stretch', md: 'center' }} justifyContent="space-between">
-            <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 320 } }}>
+          <Stack sx={adminActionsSx}>
+            <FormControl size="small" sx={{ minWidth: 0, flex: '1 1 232px' }}>
               <InputLabel id="departments-select-label">Отдел</InputLabel>
               <Select
                 labelId="departments-select-label"
@@ -200,7 +201,7 @@ export default function DepartmentsTab({ canManageDepartments }) {
                 ))}
               </Select>
             </FormControl>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <Stack sx={adminActionsSx}>
               <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={() => void loadDepartments()} disabled={loading || saving}>
                 Обновить
               </Button>
@@ -226,7 +227,7 @@ export default function DepartmentsTab({ canManageDepartments }) {
         </Paper>
 
         <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
-          <TableContainer sx={{ maxHeight: { md: 520 } }}>
+          <TableContainer sx={{ ...adminTableSx(['', 'Логин', 'Должность', 'Роли отдела', 'Начальник'], 760), maxHeight: { md: 'max(300px, calc(100dvh - 260px))' } }}>
             <Table size="small" stickyHeader>
               <TableHead>
                 <TableRow>
@@ -247,7 +248,7 @@ export default function DepartmentsTab({ canManageDepartments }) {
                 ) : memberRows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={5} sx={{ py: 4, textAlign: 'center', color: 'text.secondary' }}>
-                      У отдела пока нет участников из AD.department.
+                      В отделе пока нет сотрудников из Active Directory.
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -264,6 +265,7 @@ export default function DepartmentsTab({ canManageDepartments }) {
                       <TableCell align="right">
                         <Checkbox
                           checked={row.is_manager}
+                          inputProps={{ 'aria-label': 'Начальник отдела — ' + (row.user?.full_name || row.user?.username || row.user_id) }}
                           disabled={!canManageDepartments || saving}
                           onChange={() => toggleManager(row.user_id)}
                         />

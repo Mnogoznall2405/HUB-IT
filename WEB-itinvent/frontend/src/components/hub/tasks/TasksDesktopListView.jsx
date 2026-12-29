@@ -127,24 +127,33 @@ export default function TasksDesktopListView({
         flexDirection: 'column',
       }}
     >
-      <TableContainer ref={listScrollRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-        <Table stickyHeader size="small" aria-label="Список задач">
+      <TableContainer ref={listScrollRef} sx={{ flex: 1, minHeight: 0, overflow: 'auto', containerType: 'inline-size', containerName: 'task-list' }}>
+        <Table stickyHeader size="small" aria-label="Список задач" sx={{
+          tableLayout: 'fixed', minWidth: 700,
+          '& th, & td': { px: 1.5 },
+          '& td[colspan]': { px: 0 },
+          '@container task-list (max-width: 1030px)': { '& th, & td': { px: 0.9 } },
+        }}>
           <TableHead>
             <TableRow>
-              {['Название', 'Дата изменения', 'Крайний срок', 'Постановщик', 'Исполнители', 'Проект', 'Теги'].map((label) => (
+              {[
+                ['Задача'], ['Статус', 144, 117], ['Исполнители', '22%', '23%'], ['Срок', 157, 138],
+                ['Изменено', 126, 106], ['Действия', 100, 86],
+              ].map(([label, width, compactWidth]) => (
                 <TableCell
                   key={label}
-                  sortDirection={label === 'Дата изменения' ? dateSortDirection : false}
+                  sortDirection={label === 'Изменено' ? dateSortDirection : false}
                   sx={{
+                    width, py: 1.1, '@container task-list (max-width: 1030px)': { width: compactWidth },
                     bgcolor: ui.panelSolid,
-                    color: ui.subtleText,
-                    fontWeight: 900,
+                    color: ui.mutedText,
+                    fontWeight: 650,
                     fontSize: '0.75rem',
                     borderColor: ui.borderSoft,
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {label === 'Дата изменения' ? (
+                  {label === 'Изменено' ? (
                     <TableSortLabel
                       active
                       direction={dateSortDirection}
@@ -167,14 +176,14 @@ export default function TasksDesktopListView({
             {loading && visibleTaskItems.length === 0 ? (
               [0, 1, 2, 3].map((item) => (
                 <TableRow key={item}>
-                  <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft }}>
+                  <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft }}>
                     <Skeleton variant="rounded" height={34} sx={{ borderRadius: '10px' }} />
                   </TableCell>
                 </TableRow>
               ))
             ) : !hasAnyTasks ? (
               <TableRow>
-                <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft }}>
+                <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft }}>
                   <Box sx={{ ...getOfficeEmptyStateSx(ui, { p: 2 }) }}>
                     <Typography sx={{ fontWeight: 850 }}>Задачи по текущим фильтрам не найдены.</Typography>
                     <Typography variant="body2" sx={{ color: ui.mutedText, mt: 0.35 }}>
@@ -186,7 +195,7 @@ export default function TasksDesktopListView({
             ) : (
               <>
                 <TableRow>
-                  <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft, p: 0 }}>
+                  <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft, p: 0 }}>
                     <TaskListSectionHeader label="Активные" count={activeItems.length} ui={ui} />
                   </TableCell>
                 </TableRow>
@@ -208,13 +217,13 @@ export default function TasksDesktopListView({
                   ))
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft, color: ui.mutedText }}>
+                    <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft, color: ui.mutedText }}>
                       Нет активных задач.
                     </TableCell>
                   </TableRow>
                 )}
                 <TableRow>
-                  <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft, p: 0 }}>
+                  <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft, p: 0 }}>
                     <TaskListSectionHeader
                       label="Завершённые"
                       count={completedItems.length}
@@ -244,7 +253,7 @@ export default function TasksDesktopListView({
                     ))
                   ) : (
                     <TableRow>
-                      <TableCell colSpan={7} sx={{ borderColor: ui.borderSoft, color: ui.mutedText }}>
+                      <TableCell colSpan={6} sx={{ borderColor: ui.borderSoft, color: ui.mutedText }}>
                         Нет завершённых задач.
                       </TableCell>
                     </TableRow>

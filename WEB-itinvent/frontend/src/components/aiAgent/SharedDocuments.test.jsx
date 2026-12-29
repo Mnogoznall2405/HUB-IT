@@ -81,7 +81,7 @@ const createController = (overrides = {}) => ({
 });
 
 const renderSurface = (controller) => render(
-  <SharedDocuments getController={() => controller} sessionId={SESSION_ID} userId={USER_ID} />,
+  <SharedDocuments reuseAssistantCopy getController={() => controller} sessionId={SESSION_ID} userId={USER_ID} />,
 );
 
 const openDialog = async () => {
@@ -99,6 +99,10 @@ describe('SharedDocuments', () => {
   beforeEach(() => {
     localStorage.setItem('user', JSON.stringify({ id: USER_ID }));
     synchronizeBrowserAccount(String(USER_ID));
+    assistantApi.post.mockReset().mockResolvedValue({
+      status: 200, data: { id: 'existing', original_file_name: 'report.pdf',
+        original_size_bytes: CONTENT.length, sha256: contentSha, status: 'ready', retention_days: 30 },
+    });
     myFilesApiMock.uploadFile.mockReset().mockImplementation(async ({ file, retentionDays }) => ({
       id: 'file-1',
       original_size_bytes: file.size,
@@ -122,6 +126,34 @@ describe('SharedDocuments', () => {
     expect(screen.getByText(/5 Б/)).toBeTruthy();
   });
 
+  it('shows only final versions and preserves independent and explicitly requested originals', async () => {
+    const row = (n, name, input = {}) => {
+      const file = historyRows(contentSha, name)[1];
+      file.id = `msg_doc${n}`;
+      const part = file.content[0];
+      part.name = input.path ? 'docs_edit_xlsx' : 'docs_create_xlsx';
+      part.state.input = input;
+      return file;
+    };
+    const done = { type: 'idle', outcome: 'succeeded' };
+    const controller = createController({
+      listSharedDocuments: vi.fn(async () => [
+        done, row(5, 'final.xlsx', { path: 'output/base1.xlsx', outputPath: 'output/final.xlsx' }),
+        row(4, 'base1.xlsx'), row(3, 'separate.xlsx'), { type: 'user', text: 'Создай отчёт' },
+        done, row(2, 'new.xlsx', { path: 'output/old.xlsx', outputPath: 'output/new.xlsx' }),
+        row(1, 'old.xlsx'), { type: 'user', text: 'Верни old.xlsx и new.xlsx' },
+        done, row(0, 'separate.xlsx'),
+      ]),
+    });
+    renderSurface(controller);
+    await openDialog();
+    expect(await screen.findByText('final.xlsx')).toBeTruthy();
+    expect(screen.queryByText('base1.xlsx')).toBeNull();
+    expect(screen.getAllByText('separate.xlsx')).toHaveLength(1);
+    expect(screen.getByText('old.xlsx')).toBeTruthy();
+    expect(screen.getByText('new.xlsx')).toBeTruthy();
+  });
+
   it('an unverifiable history shows the empty state and never offers actions', async () => {
     const controller = createController({
       listSharedDocuments: vi.fn(async () => [
@@ -133,6 +165,40 @@ describe('SharedDocuments', () => {
     await openDialog();
     expect(await screen.findByText(/В последних 32 событиях диалога нет проверенных документов/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Скачать' })).toBeNull();
+  });
+
+  it('offers the committed Excel copy after many edits and skips pending or oversized reports', async () => {
+    const edited = (file, committed, count, id) => {
+      const row = historyRows(contentSha, file)[1];
+      const part = row.content[0];
+      part.name = 'docs_edit_xlsx';
+      part.id = id;
+      const block = part.state.content[0];
+      block.text = JSON.stringify({
+        valid: true, committed, artifact: JSON.parse(block.text),
+        report: { changes: Array.from({ length: count }, (_, index) => ({
+          operation: 'setCell', target: { sheetId: 1, address: 'B' + (index + 1) },
+          description: 'Changed one value while preserving the original worksheet.',
+        })) },
+      });
+      return part;
+    };
+    const controller = createController({
+      listSharedDocuments: vi.fn(async () => [
+        { type: 'idle', outcome: 'succeeded' },
+        { type: 'assistant', id: 'msg_edited', content: [
+          edited('schedule.xlsx', true, 72, 'tool-1'),
+          edited('pending.xlsx', false, 72, 'tool-2'),
+          edited('large.xlsx', true, 1000, 'tool-3'),
+        ] },
+      ]),
+    });
+    renderSurface(controller);
+    await openDialog();
+    expect(await screen.findByText('schedule.xlsx')).toBeTruthy();
+    expect(screen.queryByText('pending.xlsx')).toBeNull();
+    expect(screen.queryByText('large.xlsx')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Скачать' })).toHaveLength(1);
   });
 
   it('downloads exact verified bytes through an anchored object URL', async () => {
@@ -207,20 +273,68 @@ describe('SharedDocuments', () => {
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });
 
+  it('keeps the normal save route when shared actions are unavailable', async () => {
+    const controller = createController({ listSharedDocuments: vi.fn(async () => historyRows(contentSha)) });
+    render(<SharedDocuments getController={() => controller} sessionId={SESSION_ID} userId={USER_ID} />);
+    await openDialog();
+    trustedClick(await screen.findByRole('button', { name: 'Сохранить в «Мои файлы»' }));
+    expect((await screen.findByTestId('mail-draft-stub')).getAttribute('data-file-id')).toBe('file-1');
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(myFilesApiMock.uploadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses an existing file without uploading its bytes or resetting its retention', async () => {
+    renderSurface(createController({ listSharedDocuments: vi.fn(async () => historyRows(contentSha)) }));
+    await openDialog();
+    trustedClick(await screen.findByRole('button', { name: 'Сохранить в «Мои файлы»' }));
+    expect((await screen.findByTestId('mail-draft-stub')).getAttribute('data-file-id')).toBe('existing');
+    expect(assistantApi.post).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).toHaveBeenCalledWith('/my-files/assistant-copy', null, expect.objectContaining({
+      params: { probe_only: true, file_size: CONTENT.length, retention_days: 7 },
+      headers: expect.objectContaining({ 'X-File-Name': 'report.pdf', 'X-Content-SHA256': contentSha }),
+    }));
+    expect(myFilesApiMock.uploadFile).not.toHaveBeenCalled();
+  });
+
+  it.each([{ sha256: 'a'.repeat(64) }, { status: 'infected' }, { original_file_name: 'else.pdf' }])(
+    'does not offer a draft after a mismatched saved copy %o', async (override) => {
+      assistantApi.post.mockResolvedValueOnce({ status: 200, data: { id: 'existing', original_file_name: 'report.pdf',
+        original_size_bytes: CONTENT.length, sha256: contentSha, status: 'ready', retention_days: 30, ...override } });
+      renderSurface(createController({ listSharedDocuments: vi.fn(async () => historyRows(contentSha)) }));
+      await openDialog();
+      trustedClick(await screen.findByRole('button', { name: 'Сохранить в «Мои файлы»' }));
+      expect(await screen.findByText(/Не удалось подтвердить сохранение/)).toBeTruthy();
+      expect(screen.queryByTestId('mail-draft-stub')).toBeNull();
+      expect(myFilesApiMock.uploadFile).not.toHaveBeenCalled();
+    });
+
+  it('rechecks after reservation contention without writing a second copy', async () => {
+    assistantApi.post.mockRejectedValueOnce({ response: { status: 409 } });
+    renderSurface(createController({ listSharedDocuments: vi.fn(async () => historyRows(contentSha)) }));
+    await openDialog();
+    trustedClick(await screen.findByRole('button', { name: 'Сохранить в «Мои файлы»' }));
+    expect((await screen.findByTestId('mail-draft-stub')).getAttribute('data-file-id')).toBe('existing');
+    expect(assistantApi.post.mock.calls.map(([, body]) => body)).toEqual([null, null]);
+  });
+
   it('save stores the exact verified bytes once and only then offers the explicit draft', async () => {
+    assistantApi.post.mockResolvedValueOnce({ status: 204 }).mockResolvedValueOnce({
+      status: 200, data: { id: 'file-1', original_file_name: 'report.pdf',
+        original_size_bytes: CONTENT.length, sha256: contentSha, status: 'queued', retention_days: 7 },
+    });
     const controller = createController({
       listSharedDocuments: vi.fn(async () => historyRows(contentSha)),
     });
     renderSurface(controller);
     await openDialog();
     await screen.findByText('report.pdf');
-    trustedClick(screen.getByRole('button', { name: 'Сохранить в Мои файлы на 7 дней' }));
+    trustedClick(screen.getByRole('button', { name: 'Сохранить в «Мои файлы»' }));
     await flush();
-    expect(myFilesApiMock.uploadFile).toHaveBeenCalledTimes(1);
-    const call = myFilesApiMock.uploadFile.mock.calls[0][0];
-    expect(call.file.name).toBe('report.pdf');
-    expect(call.file.size).toBe(CONTENT.length);
-    expect(call.retentionDays).toBe(7);
+    expect(assistantApi.post).toHaveBeenCalledTimes(2);
+    const [url, bytes, config] = assistantApi.post.mock.calls[1];
+    expect(url).toBe('/my-files/assistant-copy');
+    expect([...bytes]).toEqual([...CONTENT]);
+    expect(config.params).toEqual({ file_size: CONTENT.length, retention_days: 7 });
     const draft = await screen.findByTestId('mail-draft-stub');
     expect(draft.getAttribute('data-file-id')).toBe('file-1');
     expect(draft.getAttribute('data-sha256')).toBe(contentSha);
@@ -229,7 +343,7 @@ describe('SharedDocuments', () => {
     expect(chatDraft.getAttribute('data-file-id')).toBe('file-1');
     expect(chatDraft.getAttribute('data-sha256')).toBe(contentSha);
     // The save button is replaced: no duplicate write path remains for the row.
-    expect(screen.queryByRole('button', { name: 'Сохранить в Мои файлы на 7 дней' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Сохранить в «Мои файлы»' })).toBeNull();
   });
 
   it('a synthetic click never triggers retrieval', async () => {
@@ -256,7 +370,7 @@ describe('SharedDocuments', () => {
   });
 
   it('an uncertain upload outcome disables saving for good and the warning survives close and reopen', async () => {
-    myFilesApiMock.uploadFile.mockReset().mockRejectedValue(
+    assistantApi.post.mockResolvedValueOnce({ status: 204 }).mockRejectedValueOnce(
       Object.assign(new Error('uncertain'), { code: 'ERR_UPLOAD_UNCERTAIN' }),
     );
     const controller = createController({
@@ -265,7 +379,7 @@ describe('SharedDocuments', () => {
     renderSurface(controller);
     await openDialog();
     await screen.findByText('report.pdf');
-    trustedClick(screen.getByRole('button', { name: 'Сохранить в Мои файлы на 7 дней' }));
+    trustedClick(screen.getByRole('button', { name: 'Сохранить в «Мои файлы»' }));
     await flush();
     expect(await screen.findByText(/Не удалось подтвердить сохранение/)).toBeTruthy();
 
@@ -278,11 +392,11 @@ describe('SharedDocuments', () => {
     await flush();
     await screen.findByText('report.pdf');
     expect(screen.getByText(/Не удалось подтвердить сохранение/)).toBeTruthy();
-    const save = screen.getByRole('button', { name: 'Сохранить в Мои файлы на 7 дней' });
+    const save = screen.getByRole('button', { name: 'Сохранить в «Мои файлы»' });
     expect(save.disabled).toBe(true);
     trustedClick(save);
     await flush();
-    expect(myFilesApiMock.uploadFile).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).toHaveBeenCalledTimes(2);
     // The download path stays available for the same document.
     expect(screen.getByRole('button', { name: 'Скачать' }).disabled).toBe(false);
   });

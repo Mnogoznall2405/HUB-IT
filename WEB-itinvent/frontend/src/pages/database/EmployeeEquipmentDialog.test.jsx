@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import EmployeeEquipmentDialog from './EmployeeEquipmentDialog';
+import { EmployeeCompareProvider } from './employeeCompareContext';
 
 const {
   downloadEquipmentActFile,
@@ -233,6 +234,124 @@ describe('EmployeeEquipmentDialog', () => {
       }));
     });
     expect(screen.getByLabelText('Актуального акта нет для оборудования INV-2')).toBeInTheDocument();
+  });
+
+  it('compares only cards from the clicked source and retains the branch for both warehouse reads', async () => {
+    getEmployeeEquipment.mockResolvedValue({ equipment: [
+      { inv_no: 'BSBF-1', branch_no: 10, one_c_source: 'bsbf', part_no: 'X+Y++' },
+      { inv_no: 'LEGACY-1', branch_no: 28, one_c_source: 'buh20', part_no: 'X' },
+    ] });
+    getEmployeeWarehouse.mockResolvedValueOnce(matchedWarehouse)
+      .mockResolvedValueOnce(balancesPayload([{ nomenclature_code: 'X', qty_balance: 1 }]));
+    renderDialog(false, true, { branchNo: 10 });
+    expect(await screen.findByText('BSBF-1')).toBeInTheDocument();
+    expect(screen.getByText('X+Y')).toHaveAttribute('title', 'X+Y');
+    expect(screen.queryByText('X+Y++')).not.toBeInTheDocument();
+    expect(screen.queryByText('LEGACY-1')).not.toBeInTheDocument();
+    expect(await screen.findByText(/сверки с 1С 3.0/)).toBeInTheDocument();
+    await waitFor(() => expect(getEmployeeWarehouse).toHaveBeenCalledTimes(2));
+    expect(getEmployeeWarehouse.mock.calls.map(([params]) => params.branchNo)).toEqual([10, 10]);
+  });
+
+  it('uses serial results from the selected project even if the personal warehouse is missing', async () => {
+    getEmployeeEquipment.mockResolvedValue({ equipment: [
+      { id: 21, inv_no: 'PROJECT-21', serial_no: 'AB-12', part_no: 'OLD', branch_no: 10, one_c_source: 'bsbf' },
+    ] });
+    getEmployeeWarehouse.mockResolvedValueOnce({ status: 'not_found', source_base: 'bsbf' });
+    render(
+      <MemoryRouter>
+        <EmployeeCompareProvider summaries={[{
+          owner_no: 42, as_of: new Date().toISOString(), bsbf_branches: [10], branch_no: 10, source_base: 'bsbf',
+          item_results: { 21: { status: 'match', method: 'serial', serial: 'AB-12', part_no: 'OLD',
+            code_changed: true, code_1c: 'NEW-15', warehouse_name: 'Склад объекта', owner_match: false } },
+        }]}>
+          <EmployeeEquipmentDialog open ownerNo={42} employeeName="Иванова Е.Ю." branchNo={10}
+            canViewWarehouse1C onClose={() => {}} />
+        </EmployeeCompareProvider>
+      </MemoryRouter>,
+    );
+    const label = await screen.findByText('С/Н ✓ · код ≠');
+    expect(screen.queryByText(/Код 1С NEW-15/)).not.toBeInTheDocument();
+    fireEvent.mouseOver(label);
+    const details = await screen.findByRole('tooltip');
+    expect(details).toHaveTextContent('Код 1С NEW-15');
+    expect(details).toHaveTextContent('Склад объекта');
+    expect(details).toHaveTextContent('Ответственный не подтверждён');
+    fireEvent.mouseLeave(label);
+    await waitFor(() => expect(details).not.toBeInTheDocument());
+    fireEvent.keyDown(document, { key: 'Tab' });
+    act(() => label.focus());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Код 1С NEW-15');
+  });
+
+  it('excludes other projects even within 3.0 when the opening branch has no assigned cards', async () => {
+    let finishEquipment;
+    getEmployeeEquipment.mockReturnValueOnce(new Promise(resolve => { finishEquipment = resolve; }));
+    getEmployeeWarehouse.mockResolvedValueOnce({ ...matchedWarehouse, source_base: 'bsbf' })
+      .mockResolvedValueOnce(balancesPayload([{ nomenclature_code: 'X', qty_balance: 1 }]));
+    renderDialog(false, true, { branchNo: 10 });
+    await waitFor(() => expect(getEmployeeWarehouse).toHaveBeenCalledTimes(2));
+    await act(async () => finishEquipment({ equipment: [
+      { inv_no: 'BSBF-25', branch_no: 25, one_c_source: 'bsbf', part_no: 'X' },
+      { inv_no: 'LEGACY-28', branch_no: 28, one_c_source: 'buh20', part_no: 'X' },
+    ] }));
+    expect(screen.queryByText('BSBF-25')).not.toBeInTheDocument();
+    expect(screen.queryByText('LEGACY-28')).not.toBeInTheDocument();
+    expect(screen.getByText(/сверки с 1С 3.0/)).toBeInTheDocument();
+  });
+
+  it('does not silently choose the first of two 3.0 projects after a name search', async () => {
+    getEmployeeEquipment.mockResolvedValue({ equipment: [
+      { inv_no: 'PROJECT-A', branch_no: 29, one_c_source: 'bsbf' },
+      { inv_no: 'PROJECT-B', branch_no: 10, one_c_source: 'bsbf' },
+    ] });
+    renderDialog(false, true, { resolveInventoryBranch: true });
+    expect(await screen.findByText(/нескольких проектах/)).toBeInTheDocument();
+    expect(getEmployeeWarehouse).not.toHaveBeenCalled();
+    expect(screen.getByText('PROJECT-A')).toBeInTheDocument();
+    expect(screen.getByText('PROJECT-B')).toBeInTheDocument();
+  });
+
+  it('withdraws a serial match if the quantity changed since the project snapshot', async () => {
+    getEmployeeEquipment.mockResolvedValue({ equipment: [
+      { id: 21, inv_no: 'INV-21', serial_no: 'SN', part_no: 'X', branch_no: 10, one_c_source: 'bsbf' },
+    ] });
+    getEmployeeWarehouse.mockResolvedValueOnce({ ...matchedWarehouse, source_base: 'bsbf' })
+      .mockResolvedValueOnce(balancesPayload([
+        { warehouse_ref: 'wh-1', nomenclature_code: 'X', series_number: 'SN', qty_balance: 2 },
+      ]));
+    render(
+      <MemoryRouter>
+        <EmployeeCompareProvider summaries={[{
+          owner_no: 42, as_of: new Date().toISOString(), bsbf_branches: [10], branch_no: 10, source_base: 'bsbf',
+          item_results: { 21: { status: 'match', method: 'serial', serial: 'SN', part_no: 'X' } },
+          balance_results: [{ warehouse_ref: 'wh-1', code: 'x', serial: 'SN', qty: 1, status: 'match' }],
+          warehouse_refs: ['wh-1'],
+        }]}>
+          <EmployeeEquipmentDialog open ownerNo={42} employeeName="Иванова Е.Ю." branchNo={10}
+            canViewWarehouse1C onClose={() => {}} />
+        </EmployeeCompareProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Остатки изменились/)).toBeInTheDocument();
+    expect(screen.getByText('Склад 1С 3.0')).toBeInTheDocument();
+    const stock = screen.getByRole('table', { name: 'Остатки 1С' });
+    const serialHeader = Array.from(stock.tHead.rows[0].cells).find(cell => cell.textContent === 'Серийный номер');
+    expect(stock.tBodies[0].rows[0].cells[serialHeader.cellIndex]).toHaveTextContent('SN');
+    expect(screen.queryByText(/С\/Н ✓/)).not.toBeInTheDocument();
+  });
+
+  it('resolves the inventory branch after a name search without a selected branch', async () => {
+    getEmployeeEquipment.mockResolvedValue({ equipment: [
+      { inv_no: 'BSBF-2', branch_no: 39, one_c_source: 'bsbf', part_no: 'X' },
+    ] });
+    getEmployeeWarehouse.mockResolvedValueOnce(matchedWarehouse)
+      .mockResolvedValueOnce(balancesPayload([{ nomenclature_code: 'X', qty_balance: 1 }]));
+    renderDialog(false, true, { resolveInventoryBranch: true, warehouseRef: 'legacy-ref' });
+    expect(await screen.findByText(/· 1С 3.0/)).toBeInTheDocument();
+    await waitFor(() => expect(getEmployeeWarehouse).toHaveBeenCalledTimes(2));
+    expect(getEmployeeWarehouse.mock.calls.map(([params]) => params.branchNo)).toEqual([39, 39]);
+    expect(getEmployeeWarehouse.mock.calls[0][0].warehouseRef).toBe('');
   });
 
   it('shows the matched warehouse before its live 1C balances finish loading', async () => {
@@ -766,6 +885,22 @@ describe('EmployeeEquipmentDialog', () => {
         balances_meta: { status: 'ok' },
       };
     };
+    it('reopens ambiguous warehouse matches without carrying a reference across databases', async () => {
+      const buildWarehouseReturnContext = vi.fn(state => state);
+      getEmployeeEquipment.mockResolvedValue({ equipment: [
+        { inv_no: 'BSBF-1', branch_no: 10, one_c_source: 'bsbf' },
+      ] });
+      getEmployeeWarehouse.mockImplementation(balancesByRef({ 'wh-0': [], 'wh-1': [] }));
+      renderDialog(false, true, {
+        resolveInventoryBranch: true, warehouseRef: 'legacy-ref', buildWarehouseReturnContext,
+      });
+      fireEvent.click(await screen.findByRole('button', { name: /Склад объекта 0/ }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Открыть в Складе 1С' }));
+      expect(buildWarehouseReturnContext).toHaveBeenCalledWith(expect.objectContaining({
+        reopenEmployee: expect.objectContaining({ branchNo: 10, warehouseRef: '' }),
+      }));
+    });
+
     const monitorRow = (qty) => ({
       nomenclature_ref: 'n1', nomenclature_code: '10', nomenclature_name: 'Монитор Dell', qty_balance: qty,
     });

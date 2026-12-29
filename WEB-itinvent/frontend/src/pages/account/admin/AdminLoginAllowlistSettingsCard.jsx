@@ -62,53 +62,54 @@ export function AdminLoginAllowlistSettingsCard({ appSettings, loading, saving, 
 
   return (
     <SectionCard
-      title="IP allowlist для admin"
+      title="Доверенные IP-адреса для входа администраторов"
       action={<Chip size="small" label={`${currentIps.length} IP`} color={currentIps.length > 0 ? 'success' : 'default'} />}
       sx={{ flexShrink: 0 }}
       contentSx={{ p: 1.1 }}
     >
-      <Stack spacing={1}>
-        <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
-          Разрешите вход admin-учёток только с доверенных адресов. Указывайте один точный IP на строку, например <strong>10.105.0.42</strong>.
-        </Typography>
-
-        <TextField
-          label="Разрешённые IP"
-          multiline
-          minRows={4}
-          fullWidth
-          size="small"
-          value={draftIps}
-          onChange={(event) => {
-            setDraftIps(event.target.value);
-            if (localError) {
-              setLocalError('');
-            }
-          }}
-          disabled={loading || saving}
-          placeholder={'10.105.0.42\n10.105.0.43'}
-          helperText="Один IP на строку. Невалидные адреса backend не сохранит."
-        />
-
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'center' }}>
-          <Button
-            variant="contained"
-            startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveOutlinedIcon />}
-            onClick={handleSave}
-            disabled={loading || saving || !dirty}
-          >
-            {saving ? 'Сохранение...' : 'Сохранить allowlist'}
-          </Button>
-          <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-            Ограничение применяется и к новым логинам, и к уже активным admin-сессиям.
+      <Stack sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 3fr) minmax(0, 2fr)' }, gap: 1.5 }}>
+        <Stack spacing={1.25} sx={{ minWidth: 0 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
+            Администраторы смогут войти только с адресов из этого списка.
           </Typography>
+
+          <TextField
+            label="Разрешённые IP"
+            multiline
+            minRows={4}
+            fullWidth
+            size="small"
+            value={draftIps}
+            onChange={(event) => {
+              setDraftIps(event.target.value);
+              if (localError) {
+                setLocalError('');
+              }
+            }}
+            disabled={loading || saving}
+            placeholder={'10.105.0.42\n10.105.0.43'}
+            helperText="По одному IP-адресу в строке. Проверьте адреса перед сохранением."
+          />
+
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'center' }}>
+            <Button
+              variant="contained"
+              startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveOutlinedIcon />}
+              onClick={handleSave}
+              disabled={loading || saving || !dirty}
+            >
+              {saving ? 'Сохранение...' : 'Сохранить список IP'}
+            </Button>
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
+              Ограничение затронет и уже открытые сессии администраторов.
+            </Typography>
+          </Stack>
+
+          {localError ? <Alert severity="error">{localError}</Alert> : null}
         </Stack>
-
-        {localError ? <Alert severity="error">{localError}</Alert> : null}
-
         <Paper
           variant="outlined"
-          sx={getOfficeSubtlePanelSx(ui, { p: 1.05, borderRadius: '12px', bgcolor: ui.actionBg })}
+          sx={getOfficeSubtlePanelSx(ui, { p: 1.25, borderRadius: '12px', bgcolor: ui.actionBg, minWidth: 0, overflowWrap: 'anywhere' })}
         >
           <Stack spacing={0.75}>
             <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.3 }}>

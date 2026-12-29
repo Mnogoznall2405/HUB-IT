@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPaginationSx, adminTableSx } from './adminLayout';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -34,9 +35,11 @@ import ClearIcon from '@mui/icons-material/Clear';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
+import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
 import { useNotification } from '../../../contexts/NotificationContext';
 import { getReferenceErrorMessage, itinventReferencesAPI } from '../../../api/itinventReferences';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../../../theme/officeUiTokens';
+import ReferenceModelMergeDialog from './ReferenceModelMergeDialog';
 
 const CI_TYPE_OPTIONS = [
   { value: 1, label: 'Оборудование' },
@@ -55,7 +58,33 @@ const KIND_TABS = [
 const PAGE_SIZES = [25, 50, 100];
 const emptyDraft = { name: '', type_no: '', vendor_no: '', branch_nos: [] };
 const emptyLookups = { types: [], vendors: [], branches: [] };
-const NO_FILTER = { type: null, vendor: null, branch: null };
+const NO_FILTER = { type: null, vendor: null, branch: null, mode: 'all' };
+
+function exportReferences(dbId, tab, ciType, rows, branches) {
+  const csvCell = (value) => {
+    const raw = String(value ?? '');
+    const safe = /^\s*[=+@-]/.test(raw) ? "'" + raw : raw;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  const data = [
+    ['База', 'Справочник', 'Категория', 'Код', 'Название', 'Тип', 'Производитель', 'Филиалы',
+      'Карточки', 'Связи', 'Где используется', 'Возможный дубль'],
+    ...rows.map((row) => [
+      dbId, tab.label, CI_TYPE_OPTIONS.find((option) => option.value === ciType)?.label,
+      row.id, row.name, row.type_name, row.vendor_name,
+      row.branch_nos?.map((id) => branches.get(Number(id)) ?? id).join(', '),
+      row.card_count, row.usage_total,
+      row.usage?.map((item) => item.label + ' (' + item.count + ')').join(', '),
+      row.duplicate ? 'Да' : 'Нет',
+    ]),
+  ];
+  const csv = data.map((record) => record.map(csvCell).join(';')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  link.download = [dbId, tab.kind, ciType].filter(Boolean).join('-') + '.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
 const collator = new Intl.Collator('ru', { sensitivity: 'base', numeric: true });
 
 const optionLabel = (option) => String(option?.name ?? '');
@@ -107,11 +136,11 @@ function ReferenceFormDialog({ open, tab, row, preset, lookups, saving, error, o
     && (!isLocation || draft.branch_nos.length > 0);
 
   const typeValue = useMemo(
-    () => lookups.types.find((item) => Number(item.id) === Number(draft.type_no)) || null,
+    () => draft.type_no === '' ? null : lookups.types.find((item) => Number(item.id) === Number(draft.type_no)) || null,
     [lookups.types, draft.type_no],
   );
   const vendorValue = useMemo(
-    () => lookups.vendors.find((item) => Number(item.id) === Number(draft.vendor_no)) || null,
+    () => draft.vendor_no === '' ? null : lookups.vendors.find((item) => Number(item.id) === Number(draft.vendor_no)) || null,
     [lookups.vendors, draft.vendor_no],
   );
   const branchValue = useMemo(
@@ -260,10 +289,17 @@ function DeleteReferenceDialog({ target, tab, usage, usageLoading, deleting, err
   );
 }
 
-const ReferenceRow = memo(function ReferenceRow({ row, kind, branchNameById, onEdit, onDelete }) {
+const ReferenceRow = memo(function ReferenceRow({ row, kind, branchNameById, onEdit, onDelete, onUsage, onMerge, writable }) {
   return (
     <TableRow hover>
-      <TableCell sx={{ wordBreak: 'break-word' }}>{row.name}</TableCell>
+      <TableCell sx={{ wordBreak: 'break-word' }}>
+        {row.name}
+        {row.duplicate && <Chip size="small" variant="outlined" color="warning" label="Возможный дубль" sx={{ ml: 1 }} />}
+        {kind === 'models' && row.duplicate_key && writable && (
+          <Button size="small" sx={{ ml: 1 }} onClick={() => onMerge(row)}>Объединить</Button>
+        )}
+        <Typography variant="caption" color="text.secondary" display="block">Код {row.id}</Typography>
+      </TableCell>
       {kind === 'models' ? <TableCell>{row.type_name || '—'}</TableCell> : null}
       {kind === 'models' ? <TableCell>{row.vendor_name || '—'}</TableCell> : null}
       {kind === 'locations' ? (
@@ -275,11 +311,20 @@ const ReferenceRow = memo(function ReferenceRow({ row, kind, branchNameById, onE
           </Box>
         </TableCell>
       ) : null}
+      <TableCell align="right" sx={{ fontVariantNumeric: 'tabular-nums' }}>{row.card_count ?? '—'}</TableCell>
+      <TableCell align="center">
+        {row.usage_total == null ? '—' : (
+          <Button size="small" onClick={() => onUsage(row)} aria-label={`Связи ${row.name}`}
+            color={row.usage_total ? 'primary' : 'inherit'} sx={{ whiteSpace: 'nowrap' }}>
+            {row.usage_total || 'Нет связей'}
+          </Button>
+        )}
+      </TableCell>
       <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-        <IconButton size="small" title="Изменить" aria-label={`Изменить ${row.name}`} onClick={() => onEdit(row)}>
+        <IconButton size="small" disabled={!writable} title="Изменить" aria-label={`Изменить ${row.name}`} onClick={() => onEdit(row)}>
           <EditOutlinedIcon fontSize="small" />
         </IconButton>
-        <IconButton size="small" title="Удалить" aria-label={`Удалить ${row.name}`} onClick={() => onDelete(row)}>
+        <IconButton size="small" disabled={!writable} title="Удалить" aria-label={`Удалить ${row.name}`} onClick={() => onDelete(row)}>
           <DeleteOutlineIcon fontSize="small" />
         </IconButton>
       </TableCell>
@@ -303,6 +348,9 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
   const [allRows, setAllRows] = useState([]);
+  const [detail, setDetail] = useState(null);
+  const [mergeRow, setMergeRow] = useState(null);
+  const [writable, setWritable] = useState(true);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [lookups, setLookups] = useState(emptyLookups);
@@ -344,6 +392,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
       const payload = await itinventReferencesAPI.list(tab.kind, { dbId, ci_type: ciScope });
       if (seq !== loadSeq.current) return;
       const items = Array.isArray(payload?.items) ? payload.items : [];
+      setWritable(payload?.writable !== false);
       setAllRows([...items].sort((a, b) => collator.compare(String(a.name || ''), String(b.name || ''))));
     } catch (error) {
       if (seq !== loadSeq.current) return;
@@ -381,7 +430,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
     [lookups.branches],
   );
 
-  const filteredRows = useMemo(() => {
+  const matchingRows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return allRows.filter((row) => {
       if (filters.type && Number(row.type_no) !== Number(filters.type.id)) return false;
@@ -389,6 +438,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
       if (filters.branch && !(row.branch_nos || []).some((no) => Number(no) === Number(filters.branch.id))) return false;
       if (!needle) return true;
       const haystack = [
+        row.id,
         row.name,
         row.type_name,
         row.vendor_name,
@@ -397,6 +447,9 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
       return haystack.includes(needle);
     });
   }, [allRows, branchNameById, filters, search]);
+  const unused = matchingRows.filter((row) => row.usage_total === 0);
+  const duplicates = matchingRows.filter((row) => row.duplicate);
+  const filteredRows = filters.mode === 'unused' ? unused : filters.mode === 'duplicates' ? duplicates : matchingRows;
 
   const pageCount = Math.max(0, Math.ceil(filteredRows.length / pageSize) - 1);
   const safePage = Math.min(page, pageCount);
@@ -444,7 +497,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
     try {
       const request = tab.scopedByCiType && !formState.row ? { ...payload, ci_type: ciType } : payload;
       if (formState.row) {
-        await itinventReferencesAPI.update(tab.kind, formState.row.id, request, { dbId, ciType: ciScope });
+        await itinventReferencesAPI.update(tab.kind, formState.row.id, request, { dbId, ciType: ciScope, revision: formState.row.revision });
         onNotify?.(`Изменения сохранены: ${payload.name}`);
       } else {
         await itinventReferencesAPI.create(tab.kind, request, { dbId });
@@ -494,7 +547,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
     setDeleting(true);
     setDeleteError('');
     try {
-      await itinventReferencesAPI.remove(tab.kind, deleteTarget.id, { dbId, ciType: ciScope });
+      await itinventReferencesAPI.remove(tab.kind, deleteTarget.id, { dbId, ciType: ciScope, revision: deleteTarget.revision });
       onNotify?.(`Удалено: ${deleteTarget.name}`);
       setDeleteTarget(null);
       setUsage(null);
@@ -507,51 +560,50 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
     }
   };
 
-  const columnCount = tab.kind === 'models' ? 4 : (tab.kind === 'locations' ? 3 : 2);
-  const hasActiveFilter = Boolean(searchInput.trim() || filters.type || filters.vendor || filters.branch);
+  const columnCount = tab.kind === 'models' ? 6 : (tab.kind === 'locations' ? 5 : 4);
+  const hasActiveFilter = Boolean(searchInput.trim() || filters.type || filters.vendor || filters.branch || filters.mode !== 'all');
 
   return (
-    <Paper variant="outlined" sx={{ ...getOfficePanelSx(ui), p: { xs: 1.5, md: 2 } }}>
+    <Paper variant="outlined" sx={{ ...getOfficePanelSx(ui), p: { xs: 1.25, md: 1.5 } }}>
       <Stack spacing={1.5}>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }} justifyContent="space-between">
-          {!isPhone && <Typography variant="h6">Справочники ITINVENT</Typography>}
+        <Box sx={{ display: 'grid', alignItems: 'center', gap: 1, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(180px, 26%) minmax(0, 1fr)' } }}>
           <Autocomplete
             size="small"
             disableClearable
             autoHighlight
             options={databases}
             value={selectedDb}
-            onChange={(_, next) => { setDbId(String(next.id)); resetView(); }}
+            onChange={(_, next) => { setDbId(String(next.id)); setAllRows([]); setLookups(emptyLookups); resetView(); }}
             getOptionLabel={(item) => String(item?.name || item?.id || '')}
             isOptionEqualToValue={(a, b) => String(a?.id) === String(b?.id)}
             noOptionsText={noOptionsText}
             renderInput={(params) => <TextField {...params} label="База" />}
-            sx={{ minWidth: 260 }}
+            sx={{ minWidth: 0 }}
           />
-        </Stack>
+          {isPhone ? (
+            <Select
+              native fullWidth size="small"
+              inputProps={{ 'aria-label': 'Вид справочника' }}
+              value={kindIndex}
+              onChange={(event) => changeKind(Number(event.target.value))}
+            >
+              {KIND_TABS.map((item, index) => <option key={item.kind} value={index}>{item.label}</option>)}
+            </Select>
+          ) : (
+            <Tabs value={kindIndex} onChange={(_, value) => changeKind(value)} variant="scrollable" scrollButtons="auto">
+              {KIND_TABS.map((item) => <Tab key={item.kind} label={item.label} />)}
+            </Tabs>
+          )}
+        </Box>
 
-        {isPhone ? (
-          <Select
-            native fullWidth size="small"
-            inputProps={{ 'aria-label': 'Вид справочника' }}
-            value={kindIndex}
-            onChange={(event) => changeKind(Number(event.target.value))}
-          >
-            {KIND_TABS.map((item, index) => <option key={item.kind} value={index}>{item.label}</option>)}
-          </Select>
-        ) : (
-          <Tabs value={kindIndex} onChange={(_, value) => changeKind(value)} variant="scrollable" scrollButtons="auto">
-            {KIND_TABS.map((item) => <Tab key={item.kind} label={item.label} />)}
-          </Tabs>
-        )}
-
-        <Box sx={{ display: 'flex', flexDirection: { xs: 'column', sm: 'row' }, gap: 1.5 }}>
+        <Box sx={adminActionsSx}>
           <TextField
             size="small"
             placeholder="Поиск по названию"
+            inputProps={{ 'aria-label': 'Поиск по названию' }}
             value={searchInput}
             onChange={(event) => { setSearchInput(event.target.value); setPage(0); }}
-            sx={{ flex: 1, minWidth: 0 }}
+            sx={{ flex: '1 1 220px', minWidth: 0 }}
             InputProps={{
               startAdornment: (
                 <InputAdornment position="start"><SearchOutlinedIcon fontSize="small" /></InputAdornment>
@@ -566,11 +618,19 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
             }}
           />
           <Button
+            variant="outlined" startIcon={<DownloadOutlinedIcon />}
+            disabled={loading || !filteredRows.length || searchInput !== search}
+            onClick={() => exportReferences(dbId, tab, ciScope, filteredRows, branchNameById)}
+            sx={{ whiteSpace: 'nowrap' }}
+          >
+            Экспорт CSV
+          </Button>
+          <Button
             variant="contained"
             startIcon={<AddOutlinedIcon />}
             onClick={openCreate}
-            disabled={!dbId}
-            sx={{ height: 40, minWidth: 170, flexShrink: 0, whiteSpace: 'nowrap' }}
+            disabled={!dbId || !writable || Boolean(loadError)}
+            sx={{ minHeight: 40, whiteSpace: 'nowrap' }}
           >
             Добавить
           </Button>
@@ -592,7 +652,7 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
                 autoHighlight
                 options={CI_TYPE_OPTIONS}
                 value={CI_TYPE_OPTIONS.find((item) => item.value === ciType)}
-                onChange={(_, next) => { setCiType(next.value); setFilters(NO_FILTER); setPage(0); }}
+                onChange={(_, next) => { setCiType(next.value); setAllRows([]); setFilters(NO_FILTER); setPage(0); }}
                 getOptionLabel={(item) => item.label}
                 isOptionEqualToValue={(a, b) => a.value === b.value}
                 renderInput={(params) => (
@@ -630,9 +690,30 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
           </Box>
         ) : null}
 
-        {loadError ? <Alert severity="error">{loadError}</Alert> : null}
+        {loadError ? (
+          <Alert severity="error" action={<Button onClick={loadRows}>Повторить</Button>}>{loadError}</Alert>
+        ) : null}
+        {!writable && <Alert severity="info">Доступен только просмотр справочников.</Alert>}
+        {allRows.some((row) => row.usage_total != null) && (
+          <Stack direction="row" gap={1} flexWrap="wrap" aria-label="Фильтр записей">
+            {[
+              ['all', 'Все', matchingRows.length],
+              ['unused', 'Не используются', unused.length],
+              ['duplicates', 'Возможные дубли', duplicates.length],
+            ].map(([mode, label, count]) => (
+              <Chip key={mode} label={`${label} · ${count}`} onClick={() => changeFilter('mode', mode)}
+                aria-pressed={filters.mode === mode} color={filters.mode === mode ? 'primary' : 'default'}
+                variant={filters.mode === mode ? 'filled' : 'outlined'} />
+            ))}
+          </Stack>
+        )}
 
-        <TableContainer sx={{ maxHeight: { md: 'calc(100vh - 380px)' }, minHeight: 200 }}>
+        <TableContainer sx={{
+          ...adminTableSx(['', ...(tab.kind === 'models' ? ['Тип', 'Производитель'] : []),
+            ...(tab.kind === 'locations' ? ['Филиалы'] : []), 'Карточки', 'Связи', ''], 760,
+            tab.kind === 'locations' ? [1, 2, 5] : [1, columnCount]),
+          maxHeight: { md: 'max(260px, calc(100dvh - 340px))' }, minHeight: 140,
+        }}>
           <Table size="small" stickyHeader>
             <TableHead>
               <TableRow>
@@ -640,6 +721,8 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
                 {tab.kind === 'models' ? <TableCell>Тип</TableCell> : null}
                 {tab.kind === 'models' ? <TableCell>Производитель</TableCell> : null}
                 {tab.kind === 'locations' ? <TableCell>Филиалы</TableCell> : null}
+                <TableCell align="right">Карточки</TableCell>
+                <TableCell align="center">Связи</TableCell>
                 <TableCell align="right" sx={{ width: 100 }}>Действия</TableCell>
               </TableRow>
             </TableHead>
@@ -665,6 +748,9 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
                   branchNameById={branchNameById}
                   onEdit={openEdit}
                   onDelete={openDelete}
+                  onUsage={setDetail}
+                  onMerge={setMergeRow}
+                  writable={writable}
                 />
               )) : null}
             </TableBody>
@@ -678,13 +764,41 @@ export default function ItinventReferencesTab({ dbOptions = [], defaultDbId = ''
           rowsPerPage={pageSize}
           onRowsPerPageChange={(event) => { setPageSize(Number(event.target.value)); setPage(0); }}
           rowsPerPageOptions={PAGE_SIZES}
+          sx={adminPaginationSx}
           labelRowsPerPage="На странице"
           labelDisplayedRows={({ from, to, count }) => `${from}–${to} из ${count}${allRows.length !== count ? ` (всего ${allRows.length})` : ''}`}
         />
         <Typography variant="caption" color="text.secondary">
-          Изменения сразу видны в формах оборудования; удалить можно только то, что нигде не используется.
+          Выберите число в столбце «Связи», чтобы увидеть зависимости. Удалять можно только свободные записи.
         </Typography>
       </Stack>
+
+      <Dialog open={Boolean(detail)} onClose={() => setDetail(null)} fullWidth maxWidth="xs">
+        <DialogTitle>Связи записи</DialogTitle>
+        <DialogContent>
+          <Typography variant="subtitle1">{detail?.name} · Код {detail?.id}</Typography>
+          <Typography color="text.secondary" sx={{ mb: 2 }}>Активных карточек — {detail?.card_count}</Typography>
+          {detail?.usage?.map((item) => (
+            <Stack key={item.table} direction="row" justifyContent="space-between" gap={1} py={0.75}>
+              <Typography>{item.label}</Typography><strong>{item.count}</strong>
+            </Stack>
+          ))}
+          {!detail?.usage_total && <Typography>Запись нигде не используется.</Typography>}
+        </DialogContent>
+        <DialogActions><Button onClick={() => setDetail(null)}>Закрыть</Button></DialogActions>
+      </Dialog>
+
+      {mergeRow && (
+        <ReferenceModelMergeDialog
+          row={mergeRow} rows={allRows} dbId={dbId} ciType={ciType}
+          onClose={() => setMergeRow(null)}
+          onMerged={({ moved }) => {
+            setMergeRow(null);
+            onNotify(`Модели объединены. Перенесено карточек — ${moved}.`);
+            void loadRows();
+          }}
+        />
+      )}
 
       <ReferenceFormDialog
         open={formState.open}

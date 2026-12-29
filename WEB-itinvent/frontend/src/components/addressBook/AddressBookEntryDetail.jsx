@@ -17,6 +17,7 @@ import AddressBookAbsenceMarks from './AddressBookAbsenceMarks';
 import {
   formatAge,
   formatDate,
+  getEntryIdentity,
   getInitials,
   pickPrimaryEmail,
   pickPrimaryPhone,
@@ -126,6 +127,7 @@ export default function AddressBookEntryDetail({
     );
   }
 
+  const personKey = getEntryIdentity(item);
   const primaryPhone = pickPrimaryPhone(item);
   const primaryEmail = pickPrimaryEmail(item);
   const ageLabel = formatAge(item?.age);
@@ -173,8 +175,13 @@ export default function AddressBookEntryDetail({
         <Stack spacing={1.5}>
           <Stack direction="row" spacing={1.5} alignItems="center">
             <Avatar
+              key={personKey}
               src={item?.photo_url || undefined}
               sx={{
+                '@media (prefers-reduced-motion: no-preference)': {
+                  '@keyframes hub-contact-photo': { from: { transform: 'scale(.9)', opacity: 0.6 }, to: { transform: 'none', opacity: 1 } },
+                  animation: 'hub-contact-photo 200ms cubic-bezier(.2,.8,.2,1)',
+                },
                 width: compact ? 40 : 48,
                 height: compact ? 40 : 48,
                 fontSize: compact ? '0.8rem' : '0.95rem',
@@ -188,10 +195,15 @@ export default function AddressBookEntryDetail({
             </Avatar>
             <Box sx={{ minWidth: 0, flex: 1 }}>
               <Typography
+                key={personKey}
                 id={titleId}
                 variant={compact ? 'subtitle1' : 'h6'}
                 fontWeight={800}
-                sx={{ lineHeight: 1.25, overflowWrap: 'anywhere' }}
+                sx={{ lineHeight: 1.25, overflowWrap: 'anywhere',
+                  '@media (prefers-reduced-motion: no-preference)': {
+                    '@keyframes hub-contact-name': { from: { transform: 'translateX(-4px)', opacity: 0.6 }, to: { transform: 'none', opacity: 1 } },
+                    animation: 'hub-contact-name 175ms ease-out',
+                  } }}
               >
                 <HighlightText value={item.full_name} query={query} />
               </Typography>

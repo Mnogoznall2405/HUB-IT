@@ -1,5 +1,6 @@
 import {
   Alert,
+  Box,
   Button,
   Dialog,
   DialogActions,
@@ -8,9 +9,10 @@ import {
   Divider,
   Stack,
   Typography,
-  useMediaQuery,
 } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
+import { Link } from 'react-router-dom';
+import { TourButton } from '../../components/tours/TourProvider';
 import MainLayout from '../../components/layout/MainLayout';
 import PageShell from '../../components/layout/PageShell';
 import PageTopBar from '../../components/layout/PageTopBar';
@@ -33,6 +35,7 @@ import SessionsTab from './admin/SessionsTab';
 import SystemSettingsSection from './admin/SystemSettingsSection';
 import UsersTab from './admin/UsersTab';
 import { useAccountSectionData } from './hooks/useAccountSectionData';
+import { personalGridSx, personalPanelsSx } from './shared/personalLayout';
 import { ProfileTab } from './profile/ProfileTab';
 import AiAssistantSettingsTab from './settings/AiAssistantSettingsTab';
 import AppearanceTab from './settings/AppearanceTab';
@@ -48,8 +51,6 @@ import SectionCard from './shared/SectionCard';
 
 function AccountWorkspace({ area = 'settings' }) {
   const data = useAccountSectionData(area);
-  const theme = useTheme();
-  const isPhone = useMediaQuery(theme.breakpoints.down('sm'));
   const nativeShell = isNativeShellRuntime();
   const mobileApp = isMobileAppWebViewRuntime();
 
@@ -103,12 +104,20 @@ function AccountWorkspace({ area = 'settings' }) {
           sx={{
             minHeight: 0,
             maxWidth: 1100,
+            px: { xs: 1, sm: 0 },
             mx: 'auto',
             width: '100%',
             pb: { xs: 'calc(var(--app-shell-mobile-bottom-nav-height, 64px) + 10px)', md: 2 },
           }}
         >
-          {isPhone ? null : <PageTopBar title="Профиль" />}
+          <PageTopBar title="Профиль" sx={{ mb: 0 }} actions={(
+            <Stack direction="row" spacing={0.75} alignItems="center">
+              <Button component={Link} to="/settings" startIcon={<SettingsOutlinedIcon />} sx={{ minHeight: 40 }}>
+                Настройки
+              </Button>
+              <TourButton placement="header" />
+            </Stack>
+          )} />
           <Stack spacing={1.1}>
             {blockingErrorNode}
             <ProfileTab user={data.user} dbOptions={data.dbOptions} canAccessMail={data.canAccessMail} />
@@ -242,7 +251,7 @@ function AccountWorkspace({ area = 'settings' }) {
       settingsContent = (
         <SectionCard
           title="Уведомления"
-          description="Единое место для уведомлений в личных чатах, беседах, диалогах задач и других разделах HUB."
+          description="Настройки сохраняются для учётной записи и одинаково действуют в браузере и HUB Desktop."
           contentSx={{ p: 0 }}
         >
           <Stack divider={<Divider flexItem />}>
@@ -257,11 +266,27 @@ function AccountWorkspace({ area = 'settings' }) {
       settingsContent = securityContent;
     } else if (data.activeSection === 'app') {
       settingsContent = (
-        <Stack spacing={1.1}>
-          {mobileApp ? <MobileNativeAppSettingsCard /> : <MobileInstallerDownload variant="settings" />}
-          <DesktopInstallerDownload variant="settings" />
-          {nativeShell ? <MailDeviceSettingsCard /> : null}
-          <HubItPwaSettingsCard />
+        <Stack spacing={1.25} sx={personalPanelsSx}>
+          <Box sx={{
+            ...personalGridSx,
+            '& .desktop-installer-download--settings': {
+              background: 'none', bgcolor: 'background.paper', color: 'text.primary', borderColor: 'divider',
+              borderRadius: '14px', boxShadow: 'none', p: 1.25, minHeight: 82, gap: 1,
+              '& .desktop-installer-download__icon': { color: 'primary.main', bgcolor: 'action.selected' },
+              '& .desktop-installer-download__copy': { flexBasis: '12rem' },
+              '& .desktop-installer-download__title': { color: 'text.primary' },
+              '& .desktop-installer-download__meta': { color: 'text.secondary', flexBasis: '12rem' },
+              '& .desktop-installer-download__button': {
+                bgcolor: 'action.selected', color: 'text.primary', borderColor: 'divider', borderRadius: '10px',
+                '&:hover': { borderColor: 'primary.main' },
+              },
+              '& .desktop-installer-download__status--error': { color: 'error.main' },
+            },
+          }}>
+            {mobileApp ? <MobileNativeAppSettingsCard /> : <MobileInstallerDownload variant="settings" />}
+            <DesktopInstallerDownload variant="settings" />
+          </Box>
+          {nativeShell ? <MailDeviceSettingsCard /> : <HubItPwaSettingsCard />}
         </Stack>
       );
     } else if (data.activeSection === 'about') {

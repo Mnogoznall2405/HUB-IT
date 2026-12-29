@@ -1,29 +1,29 @@
 import { Link as RouterLink } from 'react-router-dom';
 import {
   Box,
-  Chip,
   Link,
   Paper,
   Skeleton,
   Stack,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { useTheme } from '@mui/material/styles';
+import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import { constructionDirectionPath } from './constructionShared';
 
 
-function CounterChip({ label, value, tone = 'default' }) {
+function ProjectCount({ label, value, tone = 'default' }) {
   if (value == null) return null;
   return (
-    <Chip
-      size="small"
-      color={tone === 'warning' && value > 0 ? 'warning' : 'default'}
-      variant="outlined"
-      label={`${label}: ${value}`}
-      sx={{ height: 24 }}
-    />
+    <Typography
+      variant="body2"
+      color={tone === 'warning' && value > 0 ? 'warning.main' : 'text.secondary'}
+      sx={{ fontVariantNumeric: 'tabular-nums' }}
+    >
+      {`${label}: ${value}`}
+    </Typography>
   );
 }
 
@@ -35,6 +35,7 @@ export function ConstructionDirectionCards({
   loading = false,
   statsUnavailable = false,
 }) {
+  const ui = buildOfficeUiTokens(useTheme());
   const statsByRef = new Map(
     (directionStats || []).map((item) => [String(item.group_ref || '').toLowerCase(), item]),
   );
@@ -50,8 +51,8 @@ export function ConstructionDirectionCards({
   if (!groups.length) {
     return (
       <Paper variant="outlined" sx={{ p: 3, borderRadius: 3, textAlign: 'center' }}>
-        <Typography variant="h6" fontWeight={850}>Направления не привязаны</Typography>
-        <Typography color="text.secondary">Добавьте номенклатурные группы 1С в настройках объекта.</Typography>
+        <Typography variant="h6" fontWeight={850}>Проектов пока нет</Typography>
+        <Typography color="text.secondary">Проекты появятся после первой заявки в 1С 3.0.</Typography>
       </Paper>
     );
   }
@@ -59,7 +60,7 @@ export function ConstructionDirectionCards({
   return (
     <Box
       component="ul"
-      aria-label="Направления объекта"
+      aria-label="Проекты площадки"
       sx={{
         display: 'grid',
         gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' },
@@ -70,6 +71,7 @@ export function ConstructionDirectionCards({
       }}
     >
       {groups.map((group) => {
+        const title = group.group_name?.replace(/^Проект "(.+)"$/u, '$1') || group.group_ref;
         const href = constructionDirectionPath(objectId, group.group_ref);
         const stats = statsByRef.get(String(group.group_ref || '').toLowerCase());
         const active = statsUnavailable ? null : (stats?.active ?? null);
@@ -81,17 +83,10 @@ export function ConstructionDirectionCards({
             variant="outlined"
             sx={{
               minWidth: 0,
-              borderRadius: 3,
-              overflow: 'hidden',
-              transition: 'border-color 120ms ease, box-shadow 120ms ease',
-              '&:hover': {
-                borderColor: 'primary.main',
-                boxShadow: (theme) => `0 0 0 1px ${alpha(theme.palette.primary.main, 0.25)}`,
-              },
-              '&:focus-within': {
-                borderColor: 'primary.main',
-                boxShadow: (theme) => `0 0 0 3px ${alpha(theme.palette.primary.main, 0.28)}`,
-              },
+              boxShadow: 'none',
+              transition: 'border-color 120ms ease',
+              '&:hover': { borderColor: ui.borderStrong },
+              '&:focus-within': { outline: '2px solid', outlineColor: ui.brand, outlineOffset: -2 },
             }}
           >
             <Link
@@ -99,11 +94,12 @@ export function ConstructionDirectionCards({
               to={href}
               underline="none"
               color="inherit"
-              aria-label={`Направление ${group.group_name || group.group_ref}`}
+              aria-label={`Проект ${title}`}
               sx={{
                 display: 'block',
                 p: 1.75,
-                minHeight: 100,
+                height: '100%',
+                '&:hover': { bgcolor: ui.actionHover },
                 '&, &:hover, &:focus, &:active': { textDecoration: 'none' },
                 '&:focus-visible': { outline: 'none' },
               }}
@@ -114,30 +110,31 @@ export function ConstructionDirectionCards({
                   sx={{
                     width: 40,
                     height: 40,
-                    borderRadius: 2.5,
+                    borderRadius: '10px',
                     display: 'grid',
                     placeItems: 'center',
-                    bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.08),
-                    color: 'primary.main',
+                    bgcolor: ui.panelBg,
+                    color: ui.iconMuted,
                     flexShrink: 0,
                   }}
                 >
                   <AccountTreeOutlinedIcon fontSize="small" />
                 </Box>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Typography component="h3" variant="subtitle1" fontWeight={900} sx={{ overflowWrap: 'anywhere' }}>
-                    {group.group_name || group.group_ref}
+                  <Typography component="h3" variant="subtitle1" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
+                    {title}
                   </Typography>
-                  <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.75} sx={{ mt: 1 }}>
-                    <CounterChip label="Активных" value={active} />
-                    <CounterChip label="Просрочено" value={overdue} tone="warning" />
+                  <Stack direction="row" useFlexGap flexWrap="wrap" columnGap={2} rowGap={0.5} sx={{ mt: 0.75 }}>
+                    <ProjectCount label="Заявок" value={statsUnavailable ? null : group.request_count} />
+                    <ProjectCount label="Активных" value={active} />
+                    <ProjectCount label="Просрочено" value={overdue} tone="warning" />
                     {statsUnavailable ? (
                       <Typography variant="caption" color="text.secondary">Счётчики заявок временно недоступны</Typography>
                     ) : null}
                   </Stack>
                 </Box>
+                <ArrowForwardRoundedIcon sx={{ color: ui.iconMuted, fontSize: 18, mt: 0.5 }} />
               </Stack>
-              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mt: 2, color: 'primary.main' }}><Typography variant="body2" fontWeight={600}>Открыть направление</Typography><ArrowForwardRoundedIcon sx={{ fontSize: 17 }} /></Stack>
             </Link>
           </Paper>
         );

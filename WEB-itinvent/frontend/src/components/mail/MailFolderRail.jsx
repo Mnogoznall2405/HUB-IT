@@ -111,6 +111,7 @@ function RailRow({
   return (
     <ListItemButton
       data-testid={testId}
+      className="hub-choice"
       data-active={active ? 'true' : 'false'}
       data-drop-active={dropActive ? 'true' : 'false'}
       onClick={onClick}

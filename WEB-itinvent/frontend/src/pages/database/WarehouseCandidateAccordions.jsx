@@ -11,6 +11,8 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableContainer,
+  TableHead,
   TableRow,
   Tooltip,
   Typography,
@@ -19,7 +21,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { LoadingSpinner } from '../../components/common';
 import { compareQtyBreakdown, isBalancesMetaIncomplete, resolve1cRowStatus } from './employeeCompareModel';
-import { comparisonRowSx } from './employeeComparisonStyles';
+import { comparisonRowSx, comparisonTableSx } from './employeeComparisonStyles';
 import { CompareQtyNote } from './HubEquipmentList';
 import { filterBalancesByText, formatWarehouseQty, sortBalancesByNomenclature } from './warehouse1cShared';
 
@@ -58,11 +60,21 @@ function CandidateBalances({ candidate, state, filterText, compareMaps = null, o
       {rows.length === 0 ? (
         <Typography variant="body2" color="text.secondary">По фильтру в 1С ничего не найдено.</Typography>
       ) : (
-        <Table size="small" aria-label={`Остатки склада ${candidate.name}`} sx={{ tableLayout: 'fixed' }}>
-          <colgroup><col style={{ width: 96 }} /><col /><col style={{ width: 64 }} /><col style={{ width: 38 }} /></colgroup>
+        <TableContainer>
+        <Table size="small" aria-label={`Остатки склада ${candidate.name}`} sx={{ ...comparisonTableSx, minWidth: 500 }}>
+          <colgroup><col style={{ width: 100 }} /><col /><col style={{ width: 130 }} /><col style={{ width: 64 }} /><col style={{ width: 38 }} /></colgroup>
+          <TableHead>
+            <TableRow>
+              <TableCell>Код</TableCell>
+              <TableCell>Номенклатура</TableCell>
+              <TableCell>Серийный номер</TableCell>
+              <TableCell align="right">Кол-во</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
           <TableBody>
             {rows.map((row, index) => {
-              const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+              const rowStatus = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
               return (
               <TableRow
                 key={`${row.nomenclature_ref || row.nomenclature_name}|${index}`}
@@ -81,6 +93,7 @@ function CandidateBalances({ candidate, state, filterText, compareMaps = null, o
                     <CompareQtyNote breakdown={compareQtyBreakdown(row?.nomenclature_code, compareMaps)} />
                   ) : null}
                 </TableCell>
+                <TableCell sx={{ overflowWrap: 'anywhere' }}>{row.series_number || '—'}</TableCell>
                 <TableCell align="right">
                   <Box title={formatWarehouseQty(row.qty_balance)} sx={identifierSx}>{formatWarehouseQty(row.qty_balance)}</Box>
                 </TableCell>
@@ -102,6 +115,7 @@ function CandidateBalances({ candidate, state, filterText, compareMaps = null, o
             })}
           </TableBody>
         </Table>
+        </TableContainer>
       )}
     </>
   );

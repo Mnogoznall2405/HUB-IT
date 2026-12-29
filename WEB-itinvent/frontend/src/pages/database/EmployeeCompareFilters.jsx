@@ -28,6 +28,7 @@ export default function EmployeeCompareFilters({
   onStatusFilterChange,
   equipmentTypes,
   statusCounts,
+  projectComparison = false,
   noActFilter,
   onToggleNoAct,
   noActCount,
@@ -35,6 +36,7 @@ export default function EmployeeCompareFilters({
   groupByType,
   onToggleGroupByType,
 }) {
+  const diffLabel = projectComparison ? 'Расхождение' : COMPARE_STATUS_LABEL.diff;
   return (
     <>
       {isMobile ? (
@@ -101,7 +103,7 @@ export default function EmployeeCompareFilters({
           >
             <MenuItem value="">Все статусы</MenuItem>
             <MenuItem value="match">{COMPARE_STATUS_LABEL.match}</MenuItem>
-            <MenuItem value="diff">{COMPARE_STATUS_LABEL.diff}</MenuItem>
+            <MenuItem value="diff">{diffLabel}</MenuItem>
             <MenuItem value="only_hub">{COMPARE_STATUS_LABEL.only_hub}</MenuItem>
             <MenuItem value="only_1c">{COMPARE_STATUS_LABEL.only_1c}</MenuItem>
             <MenuItem value="none">Без парт. № / кода</MenuItem>
@@ -119,7 +121,7 @@ export default function EmployeeCompareFilters({
         >
           {statusCounts ? [
             ['match', COMPARE_STATUS_LABEL.match, 'success'],
-            ['diff', COMPARE_STATUS_LABEL.diff, 'warning'],
+            ['diff', diffLabel, 'warning'],
             ['only_hub', COMPARE_STATUS_LABEL.only_hub, 'error'],
             ['only_1c', COMPARE_STATUS_LABEL.only_1c, 'info'],
             ['none', 'Без парт. №', 'default'],

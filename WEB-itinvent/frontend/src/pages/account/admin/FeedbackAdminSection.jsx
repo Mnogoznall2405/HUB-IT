@@ -1,3 +1,4 @@
+import { adminPanelSx } from './adminLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
@@ -200,42 +201,40 @@ export function FeedbackAdminSection() {
 
   return (
     <Stack spacing={1.5} data-testid="feedback-admin-section">
-      <Box>
-        <Typography variant="h6">Предложения по улучшению HUB</Typography>
-        <Typography variant="body2" color="text.secondary">
-          Идеи и замечания пользователей по порталу. Статус и комментарий видит автор предложения.
-        </Typography>
-      </Box>
-
-      <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap" alignItems="center">
-        <Chip
-          label={`Все (${totalAll})`}
-          clickable
-          aria-pressed={statusFilter === ''}
-          color={statusFilter === '' ? 'primary' : 'default'}
-          variant={statusFilter === '' ? 'filled' : 'outlined'}
-          onClick={() => setStatusFilter('')}
-          sx={{ minHeight: 36 }}
-        />
-        {FEEDBACK_STATUS_ORDER.map((key) => {
-          const active = statusFilter === key;
-          return (
-            <Chip
-              key={key}
-              label={`${FEEDBACK_STATUS_META[key].label} (${Number(counts[key]) || 0})`}
-              clickable
-              aria-pressed={active}
-              color={active ? 'primary' : 'default'}
-              variant={active ? 'filled' : 'outlined'}
-              onClick={() => setStatusFilter(key)}
-              sx={{ minHeight: 36 }}
-            />
-          );
-        })}
-        <IconButton aria-label="Обновить список" onClick={() => void reload(statusFilter)} sx={{ width: 44, height: 44 }}>
-          <RefreshRoundedIcon />
-        </IconButton>
-      </Stack>
+      <Paper variant="outlined" sx={adminPanelSx}>
+        <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} sx={{ mb: 0.75 }}>
+          <Typography variant="body2" color="text.secondary">Автор предложения видит статус и комментарий.</Typography>
+          <IconButton aria-label="Обновить список" onClick={() => void reload(statusFilter)}>
+            <RefreshRoundedIcon />
+          </IconButton>
+        </Stack>
+        <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap" alignItems="center">
+          <Chip
+            label={`Все (${totalAll})`}
+            clickable
+            aria-pressed={statusFilter === ''}
+            color={statusFilter === '' ? 'primary' : 'default'}
+            variant={statusFilter === '' ? 'filled' : 'outlined'}
+            onClick={() => setStatusFilter('')}
+            sx={{ minHeight: { xs: 40, sm: 32 }, borderRadius: '10px' }}
+          />
+          {FEEDBACK_STATUS_ORDER.map((key) => {
+            const active = statusFilter === key;
+            return (
+              <Chip
+                key={key}
+                label={`${FEEDBACK_STATUS_META[key].label} (${Number(counts[key]) || 0})`}
+                clickable
+                aria-pressed={active}
+                color={active ? 'primary' : 'default'}
+                variant={active ? 'filled' : 'outlined'}
+                onClick={() => setStatusFilter(key)}
+                sx={{ minHeight: { xs: 40, sm: 32 }, borderRadius: '10px' }}
+              />
+            );
+          })}
+        </Stack>
+      </Paper>
 
       {loadState === 'loading' ? (
         <Box sx={{ py: 3, display: 'flex', justifyContent: 'center' }}>

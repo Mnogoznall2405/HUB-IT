@@ -1,4 +1,8 @@
 import { createContext, lazy, Suspense, useContext, useLayoutEffect, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+import { Alert, IconButton, Menu, MenuItem, Snackbar, Tooltip } from '@mui/material';
+import FolderOutlined from '@mui/icons-material/FolderOutlined';
+import PostAddRounded from '@mui/icons-material/PostAddRounded';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Box, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
@@ -7,7 +11,6 @@ import { useAuth } from '../contexts/AuthContext';
 import { takeMailAttachment } from '../api/assistantMailAttachment';
 import { apiClient } from '../api/http';
 import { createAssistantHistoryApi } from '../api/assistantHistory';
-import { chatDirectoryAPI } from '../api/chatDirectory';
 import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
@@ -22,26 +25,66 @@ import {
   useAssistantStartupDraft,
 } from '../lib/assistantStartupDraft';
 import AssistantStartupSurface, { PackageDownloadButton, STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
+import ServerWork from '../components/aiAgent/ServerWork';
 import SavedDocumentTransfer from '../components/aiAgent/SavedDocumentTransfer';
 import { AssistantButton as Button, AssistantPanel } from '../components/aiAgent/AssistantControls';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession, getStoredUserKey } from '../lib/browserAccountSession';
-import { invalidateSWRCacheByPrefix, setSWRCache } from '../lib/swrCache';
-import { buildChatAiBotsCacheKeyParts } from './chat/chatCacheKeys';
-import { canUseWebAssistant, isOpenCodePwa } from '../lib/assistantAccess';
+import { isOpenCodePwa } from '../lib/assistantAccess';
 import { createSharedOpenCodeChannel } from '../lib/sharedOpenCodeChannel';
 import { DESKTOP_CAPABILITIES_CHANGED_EVENT, DESKTOP_SHARED_ASSISTANT_CAPABILITY, DESKTOP_WORKSPACE_CHROME_CAPABILITY, isDesktopCapabilityAvailable } from '../lib/desktopBridge';
 
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
+const suggestionScopes = [
+  ['warehouse_1c.read', 'stock'],
+  ['warehouse_1c.it_requests.read', 'orders'],
+  ['docflow.read', 'docflow'],
+  ['tasks.read', 'tasks'],
+  ['chat.read', 'chat'],
+  ['voice.read', 'voice'],
+  ['address_book.read', 'people'],
+  ['company_structure.read', 'org'],
+  ['kb.read', 'kb'],
+  ['my_files.read', 'files'],
+  ['announcements.read', 'news'],
+  ['mail.quotas.read', 'quotas'],
+  ['mfu.read', 'printers'],
+  ['networks.read', 'network'],
+  ['ad_users.read', 'accounts'],
+  ['database.read', 'equipment'],
+  ['computers.read', 'computers'],
+  ['address_book.dismissed.read', 'dismissed'],
+];
+
 const DesktopActions = lazy(() => import('../components/aiAgent/DesktopActions'));
 const DesktopMailSource = lazy(() => import('../components/aiAgent/DesktopMailSource'));
 const DesktopTemplateSource = lazy(() => import('../components/aiAgent/DesktopTemplateSource'));
 const DesktopHistoryDialog = lazy(() => import('../components/aiAgent/DesktopHistoryDialog'));
 const SharedDocuments = lazy(() => import('../components/aiAgent/SharedDocuments'));
 const SharedDocflowTasks = lazy(() => import('../components/aiAgent/SharedDocflowTasks'));
-const loadAssistantConversation = () => import('./chat/ChatPageContent');
-const AssistantConversation = lazy(() => loadAssistantConversation().then(({ ChatPageContent }) => ({
-  default: ChatPageContent,
-})));
+function SessionFiles({ onHistory, onDocuments }) {
+  const [anchor, setAnchor] = useState(null);
+  const close = () => setAnchor(null);
+  return (
+    <>
+      <Tooltip title="Файлы и история" placement="left">
+        <IconButton aria-label="Файлы и история" aria-haspopup="menu" aria-expanded={Boolean(anchor)}
+          onClick={(event) => setAnchor(event.currentTarget)}
+          sx={{ position: 'absolute', right: 8, top: '48%', zIndex: 1, borderRadius: '6px',
+            color: 'text.secondary', bgcolor: 'background.paper', border: 1, borderColor: 'divider',
+            width: { xs: 36, sm: 30 }, height: { xs: 36, sm: 30 },
+            '&:hover': { bgcolor: 'background.paper', color: 'text.primary' } }}>
+          <FolderOutlined sx={{ fontSize: 18 }} />
+        </IconButton>
+      </Tooltip>
+      <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={close}
+        anchorOrigin={{ vertical: 'center', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'center', horizontal: 'right' }}>
+        {onDocuments && <MenuItem onClick={(event) => { onDocuments(event); close(); }}>Документы диалога</MenuItem>}
+        {onHistory && <MenuItem onClick={() => { close(); onHistory(); }}>История на этом компьютере</MenuItem>}
+      </Menu>
+    </>
+  );
+}
 
 const userIdentityKey = (user) => {
   const id = user?.id;
@@ -281,10 +324,66 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
 
 const Foreground = createContext(true);
 
-function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, desktopHistory = false, mobileEmbedded = false, syncHistory = false }) {
+function TaskReplyButton({ destination, controllerRef, sessionId }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [preview, setPreview] = useState(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  function transfer(text) {
+    if (!destination.insert(text)) setError('Обсуждение сейчас недоступно. Вернитесь в карточку и проверьте чат.');
+  }
+  async function insert(event) {
+    if (busy || !event.nativeEvent.isTrusted) return;
+    const controller = controllerRef.current;
+    const account = captureBrowserAccountSession();
+    if (!controller || !account.isCurrent()) return;
+    setBusy(true);
+    setError('');
+    try {
+      const reply = await controller.readTaskReply(sessionId, destination.id);
+      if (!mounted.current || controller !== controllerRef.current || !account.isCurrent()) return;
+      if (!reply) {
+        setError('Нет готового ответа по этой задаче. Проверьте диалог или дождитесь ответа.');
+      } else if (reply.preview) {
+        setPreview({ text: reply.text, account, controller });
+      } else transfer(reply.text);
+    } catch {
+      setError('Не удалось получить ответ. Попробуйте ещё раз.');
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+  return createPortal(<>
+    <Button size="small" variant="contained" disabled={busy || !sessionId} onClick={insert}
+      title={`Добавить последний ответ в черновик обсуждения «${destination.title}»`}
+      startIcon={<PostAddRounded />} sx={{ whiteSpace: 'nowrap' }}>
+      {busy ? 'Вставляем…' : 'Вставить ответ'}
+    </Button>
+    {preview && <Dialog open onClose={() => setPreview(null)} aria-labelledby="task-reply-preview" fullWidth maxWidth="sm">
+      <DialogTitle id="task-reply-preview">Добавить в черновик «{destination.title}»?</DialogTitle>
+      <DialogContent dividers sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview.text}</DialogContent>
+      <DialogActions>
+        <Button onClick={() => setPreview(null)}>Отмена</Button>
+        <Button variant="contained" onClick={event => {
+          if (event.nativeEvent.isTrusted && preview.account.isCurrent() && preview.controller === controllerRef.current) transfer(preview.text);
+          setPreview(null);
+        }}>Вставить в черновик</Button>
+      </DialogActions>
+    </Dialog>}
+    <Snackbar open={Boolean(error)} autoHideDuration={6500} onClose={() => setError('')}>
+      <Alert severity="warning" onClose={() => setError('')}>{error}</Alert>
+    </Snackbar>
+  </>, destination.slot);
+}
+
+function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, shared = false, serverWork = false, desktopHistory = false, mobileEmbedded = false, syncHistory = false }) {
   const iframeRef = useRef(null);
   const foreground = useContext(Foreground);
-  const { register } = useAssistantRoute();
+  const { register, inline, toolsOpen, taskReply } = useAssistantRoute();
   const foregroundRef = useRef(foreground);
   useLayoutEffect(() => { foregroundRef.current = foreground; }, [foreground]);
   const approvalPanelRef = useRef(null);
@@ -292,6 +391,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const approvalOwnedFocus = useRef(false);
   const approvalId = useId();
   const [inlineFrame, setInlineFrame] = useState(null);
+  const [suggestionGrant, setSuggestionGrant] = useState(null);
   const [sourceRequest, setSourceRequest] = useState(null);
   const [templateRequest, setTemplateRequest] = useState(null);
   const [preparedMail, setPreparedMail] = useState(null);
@@ -308,7 +408,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const [stagedHistory, setStagedHistory] = useState(null);
   const [attachmentError, setAttachmentError] = useState('');
   const [readingMail, setReadingMail] = useState(false);
-  const incomingMail = useLocation().state?.mailAttachment;
+  const navigation = useLocation();
+  const incomingMail = inline ? undefined : navigation.state?.mailAttachment;
   const lastMail = useRef(null);
   const stagedHistoryRef = useRef(null);
   const activeSessionRef = useRef(undefined);
@@ -363,7 +464,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   const visibleInTab = (item) => (!shared && activeSessionId === undefined) || (typeof activeSessionId === 'string' && item?.sessionId === activeSessionId);
   const preparedMailId = visibleInTab(preparedMail) ? preparedMail?.id ?? null : null;
   const [cancelled, setCancelled] = useState(false);
-  const [orphanDraft, setOrphanDraft] = useState('');
+  // Keep the portal draft until the editor confirms. A failed transfer can be
+  // retried on an explicit reopen, never by a background tab change.
+  const [failedDraft, setFailedDraft] = useState('');
+  useEffect(() => {
+    if (!foreground || draft !== failedDraft) setFailedDraft('');
+  }, [foreground, draft, failedDraft]);
   const controllerRef = useRef(null);
   // Live shared-channel send slot for web consent replies: the reply must travel
   // the same authenticated websocket the request arrived on, never the native host
@@ -391,6 +497,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   }, [userId]);
 
   const reloadFrame = useCallback((nextColorScheme, installPackage = null, retryBudget = null) => {
+    setFailedDraft('');
     frameLoadCountsRef.current.clear();
     handoffRef.current = null;
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
@@ -411,7 +518,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     if (handoff) {
       handoffRef.current = null;
       if (handoff.text && !readAssistantStartupDraft(userId)) setDraft(handoff.text);
-      setOrphanDraft('');
+      setFailedDraft('');
     }
     setStartup((current) => ({ ...current, reveal: 'covered', packageProgress }));
   }, [userId, setDraft]);
@@ -452,6 +559,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     let mailDraftEnabled = false;
     let sourceEnabled = false;
     let mailSendEnabled = false;
+    let documentDraftEnabled = false;
     // Web consent is a v4 shared capability: native frames keep their existing host
     // pipeline, a shared frame processes web state only while the grant advertises it.
     let webAllowed = !shared;
@@ -661,6 +769,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       onFrameStartup: handleFrameStartup,
       onActiveSession: (activeSessionId) => {
         if (!grantRequest.signal.aborted) {
+          activeSessionRef.current = activeSessionId;
           setStartup((current) => current.activeSessionId === activeSessionId ? current : { ...current, activeSessionId });
         }
       },
@@ -687,6 +796,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       // Mail-send automation (composer-upload pickup) lives only while this exact
       // account holds an unaborted grant: anything less must never even scan.
       isMailSendEnabled: () => mailSendEnabled && !grantRequest.signal.aborted && frameAccount.isCurrent() && frameAccount.userKey === String(userId),
+      isDocumentDraftEnabled: () => documentDraftEnabled && !grantRequest.signal.aborted && frameAccount.isCurrent() && frameAccount.userKey === String(userId),
       onMailSourceRequest: (request) => {
         if (grantRequest.signal.aborted) return;
         setSourceRequest(sourceEnabled && request ? request : null);
@@ -711,6 +821,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
             // server runtime never mints a mailbox intent, its mail cards arrive through
             // the draft-only shared-actions channel and stay portal-confirmable only.
             const inlineAllowed = shared ? data.shared_inline_actions === true : data.inline_actions === true;
+            documentDraftEnabled = inlineAllowed;
             mailDraftEnabled = shared ? inlineAllowed && data.shared_mail_actions === true : data.mail_draft_intent === true;
             mailSendEnabled = mailDraftEnabled && (shared || data.mail_send_preview === true);
             sourceEnabled = mailSendEnabled && inlineAllowed && !(shared && data.shared_mail_thread_drafts === true);
@@ -721,6 +832,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               setPreparedMail(null);
             }
             setInlineFrame(inlineAllowed ? frameSession.token : null);
+            setSuggestionGrant({
+              token: frameSession.token,
+              mail: mailSendEnabled,
+              thread: shared && mailSendEnabled && data.shared_mail_thread_drafts === true,
+            });
           }
           return {
             grant: data.grant,
@@ -851,15 +967,40 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
   // The startup surface exists only where a real runtime can start: inside HUB Desktop with a frame token.
   const covering = hostAvailable && Boolean(frameSession.token) && startup.reveal !== 'revealed';
   const reveal = startup.reveal;
-
-  const canRemember = !mobileEmbedded && !covering && (effectiveBridgeStatus === 'ready' || reconnecting);
+  // Only short presentation flags cross the opaque frame boundary. The grant,
+  // identity and permission list stay in the portal. Execution still uses MCP.
   useEffect(() => {
+    const target = iframeRef.current?.contentWindow;
+    const token = frameSession.token;
+    if (!target || !token || suggestionGrant?.token !== token) return;
+    const flags = [];
+    if (foreground && !covering && !cancelled && effectiveBridgeStatus === 'ready'
+        && hasPermission('chat.ai.use')) {
+      flags.push('active');
+      for (const [permission, flag] of suggestionScopes) {
+        if (hasPermission(permission)) flags.push(flag);
+      }
+      if (hasPermission('mail.access')) {
+        flags.push('mailRead');
+        if (suggestionGrant.mail) flags.push('mail');
+        if (suggestionGrant.thread) flags.push('thread');
+      }
+      if (inlineFrame === token) {
+        if (hasPermission('tasks.create') || hasPermission('tasks.write')) flags.push('task');
+        if (hasPermission('tasks.write')) flags.push('comment');
+      }
+    }
+    target.postMessage({ type: 'opencode.suggestions', version: 1, token, flags }, '*');
+  }, [suggestionGrant, frameSession.token, foreground, covering, cancelled, effectiveBridgeStatus, hasPermission, inlineFrame]);
+
+  const canRemember = !mobileEmbedded && (!covering || startup.shell) && (effectiveBridgeStatus === 'ready' || reconnecting);
+  useLayoutEffect(() => {
     if (!register || !canRemember) return undefined;
     return register(() => controllerRef.current?.hasRunningTurn() ?? null, !shared);
   }, [register, canRemember, shared]);
 
-  const leaveWithOrphan = useCallback((text) => {
-    if (text) setOrphanDraft(text);
+  const revealWithDraft = useCallback((text) => {
+    if (text) setFailedDraft(text);
     setStartup((current) => (current.reveal === 'covered' || current.reveal === 'handoff'
       ? { ...current, reveal: 'leaving' } : current));
   }, []);
@@ -877,10 +1018,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     setStartup((current) => ({ ...current, reveal: 'handoff' }));
     if (!controllerRef.current?.sendStartupHandoff({ handoffId: handoff.id, text, focus })) {
       handoff.settled = true;
-      leaveWithOrphan(text);
+      revealWithDraft(text);
     }
     return undefined;
-  }, [covering, reveal, startup.shell, agentMissing, packageProgress, cancelled, composing, effectiveBridgeStatus, userId, leaveWithOrphan]);
+  }, [covering, reveal, startup.shell, agentMissing, packageProgress, cancelled, composing, effectiveBridgeStatus, userId, revealWithDraft]);
 
   useEffect(() => {
     if (reveal !== 'handoff') return undefined;
@@ -888,18 +1029,39 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
       const handoff = handoffRef.current;
       if (!handoff || handoff.settled) return;
       handoff.settled = true;
-      leaveWithOrphan(handoff.text);
+      revealWithDraft(handoff.text);
     }, HANDOFF_ACK_MS);
     return () => window.clearTimeout(timer);
-  }, [reveal, leaveWithOrphan]);
+  }, [reveal, revealWithDraft]);
 
-  // A frame that never reports its shell still gets revealed, keeping any startup draft visible to copy.
+  // A retained GUI has already passed the startup phase. Reuse its handoff
+  // protocol only after the account has been revalidated on return.
+  useEffect(() => {
+    if (!inline || !foreground || covering || !draft || draft === failedDraft || effectiveBridgeStatus !== 'ready') return;
+    if (handoffRef.current && !handoffRef.current.settled) return;
+    const handoff = { id: createStartupHandoffId(), text: draft, focus: true, settled: false };
+    handoffRef.current = handoff;
+    const failed = () => {
+      if (handoffRef.current !== handoff || handoff.settled) return;
+      handoff.settled = true;
+      setFailedDraft(handoff.text);
+    };
+    // Give the sandbox focus before it positions the caret in the active editor.
+    if (!approvalOwnedFocus.current) iframeRef.current?.focus({ preventScroll: true });
+    if (!controllerRef.current?.sendStartupHandoff({ handoffId: handoff.id, text: draft, focus: !approvalOwnedFocus.current })) {
+      failed();
+      return;
+    }
+    window.setTimeout(failed, HANDOFF_ACK_MS);
+  }, [inline, foreground, covering, draft, failedDraft, effectiveBridgeStatus]);
+
+  // A frame that never reports its shell still gets revealed, retaining the draft for retry.
   useEffect(() => {
     if (!covering || reveal !== 'covered' || cancelled || composing || effectiveBridgeStatus !== 'ready') return undefined;
     const delay = !startup.booting && startup.frameLoaded ? LEGACY_REVEAL_MS : HYDRATION_REVEAL_MS;
-    const timer = window.setTimeout(() => leaveWithOrphan(readAssistantStartupDraft(userId)), delay);
+    const timer = window.setTimeout(() => revealWithDraft(readAssistantStartupDraft(userId)), delay);
     return () => window.clearTimeout(timer);
-  }, [covering, reveal, cancelled, composing, effectiveBridgeStatus, startup.booting, startup.frameLoaded, userId, leaveWithOrphan]);
+  }, [covering, reveal, cancelled, composing, effectiveBridgeStatus, startup.booting, startup.frameLoaded, userId, revealWithDraft]);
 
   const finishReveal = useCallback(() => {
     setStartup((current) => {
@@ -932,21 +1094,6 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     setCancelled(false);
     reloadFrame();
   }, [reloadFrame]);
-
-  const copyOrphanDraft = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(orphanDraft);
-      clearAssistantStartupDraft(userId, orphanDraft);
-      setOrphanDraft('');
-    } catch {
-      // Keep the notice: the text is still selectable in place.
-    }
-  }, [orphanDraft, userId]);
-
-  const dismissOrphanDraft = useCallback(() => {
-    clearAssistantStartupDraft(userId, orphanDraft);
-    setOrphanDraft('');
-  }, [orphanDraft, userId]);
 
   const visiblePermissions = permissionState.pending.filter(visibleInTab);
   const pending = effectiveBridgeStatus === 'ready' ? visiblePermissions[0] : null;
@@ -1294,7 +1441,16 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
     >
       {frameSrc ? (
         <Box sx={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column' }}>
-          {syncHistory && !shared ? (
+          {taskReply && foreground && !covering && effectiveBridgeStatus === 'ready' && (
+            <TaskReplyButton key={JSON.stringify([frameSession.token, activeSessionId, taskReply.id])}
+              destination={taskReply} controllerRef={controllerRef} sessionId={activeSessionId} />
+          )}
+          {serverWork && shared && typeof activeSessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(activeSessionId) && (
+            <ServerWork key={JSON.stringify([bindingId, frameSession.token, activeSessionId])}
+              userId={userId} bindingId={bindingId} sessionId={activeSessionId}
+              foreground={foreground} activity={sessionActivity} />
+          )}
+          {syncHistory && !shared && (!inline || toolsOpen) ? (
             <Typography variant="caption" color="text.secondary" sx={{
               flexShrink: 0, px: 1.5, py: 0.25, bgcolor: 'background.paper',
               borderBottom: 1, borderColor: 'divider', textAlign: 'right',
@@ -1302,7 +1458,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               На этом ПК · Общая история
             </Typography>
           ) : null}
-          {offerOcr && (
+          {offerOcr && (!inline || toolsOpen || ocrBusy || ocrInstall?.stage === 'failed') && (
             <Box sx={{
               flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
               gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
@@ -1323,61 +1479,36 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated, sha
               ) : !['ready', 'unsupported'].includes(ocrInstall?.stage) && ocrButton}
             </Box>
           )}
-          {orphanDraft && !covering ? (
-            <Box role="status" data-testid="assistant-startup-orphan"
-              sx={{ flex: '0 0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, px: 2, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', color: 'text.primary' }}>
-              <Typography component="span" variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>
-                Текст, набранный во время запуска, не удалось перенести в чат автоматически.
-              </Typography>
-              <Button size="small" onClick={copyOrphanDraft}>Скопировать текст</Button>
-              <Button size="small" color="inherit" onClick={dismissOrphanDraft}>Скрыть</Button>
-              <Box component="pre" tabIndex={0} aria-label="Текст, набранный во время запуска"
-                sx={{ flexBasis: '100%', m: 0, maxHeight: '6.5em', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit', fontSize: 13, color: 'text.secondary' }}>
-                {orphanDraft}
-              </Box>
-            </Box>
-          ) : null}
-          {foreground && !mobileEmbedded && (shared || stagedHistory?.file.fromMail) && !covering && effectiveBridgeStatus === 'ready'
-            && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
-            <Box sx={{
-              flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end',
-              gap: 1, px: 1, py: 0.5, bgcolor: 'background.paper', color: 'text.secondary', borderBottom: 1, borderColor: 'divider',
-            }}>
-              {foreground && !mobileEmbedded && (shared || stagedHistory?.file.fromMail) && !covering && effectiveBridgeStatus === 'ready'
-                && (desktopHistory || stagedHistory || sharedDocumentsAvailable) ? (
-                <>
-                  {stagedHistory ? (
-                    <Box sx={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
-                        {stagedHistory.file.fromMail ? (
-                          <>Вложение из почты «{stagedHistory.file.name}»<br />{stagedHistory.file.label}</>
-                        )
-                          : `К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
-                      </Typography>
-                      <Button size="small" color="inherit" onClick={() => {
-                        cancelStagedTemplate();
-                        setStagedHistory(null);
-                        setAttachmentError('');
-                      }}>Убрать</Button>
-                    </Box>
-                  ) : <Box sx={{ flex: '1 1 200px' }} />}
-                  {desktopHistory ? (
-                    <Button size="small" onClick={() => setHistoryOpen(true)}>История на этом компьютере</Button>
-                  ) : null}
-                  {sharedDocumentsAvailable ? (
-                    <Suspense fallback={null}>
-                      <SharedDocuments
-                        key={`${frameSession.token}:${activeSessionId}`}
-                        getController={() => controllerRef.current}
-                        sessionId={activeSessionId}
-                        userId={userId}
-                      />
-                    </Suspense>
-                  ) : null}
-                </>
-              ) : <Box sx={{ flex: '1 1 200px' }} />}
-            </Box>
-          ) : null}
+          {foreground && !mobileEmbedded && !covering && !reconnecting && effectiveBridgeStatus === 'ready'
+            && (shared || stagedHistory?.file.fromMail) && (
+              <>
+                {stagedHistory && (
+                  <Box sx={{ flexShrink: 0, px: 1.5, py: 0.5, minWidth: 0, display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Typography component="span" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+                      {stagedHistory.file.fromMail ? (
+                        <>Вложение из почты «{stagedHistory.file.name}»<br />{stagedHistory.file.label}</>
+                      )
+                        : `К следующему сообщению приложен файл: ${stagedHistory.file.name}`}
+                    </Typography>
+                    <Button size="small" color="inherit" onClick={() => {
+                      cancelStagedTemplate();
+                      setStagedHistory(null);
+                      setAttachmentError('');
+                    }}>Убрать</Button>
+                  </Box>
+                )}
+                {sharedDocumentsAvailable ? (
+                  <Suspense fallback={null}>
+                    <SharedDocuments key={JSON.stringify([frameSession.token, activeSessionId])}
+                      getController={() => controllerRef.current} sessionId={activeSessionId} userId={userId}
+                      reuseAssistantCopy={inlineFrame === frameSession.token && hasPermission('my_files.read')}
+                      renderTrigger={(open) => (
+                        <SessionFiles onDocuments={open} onHistory={desktopHistory ? () => setHistoryOpen(true) : null} />
+                      )} />
+                  </Suspense>
+                ) : desktopHistory && <SessionFiles onHistory={() => setHistoryOpen(true)} />}
+              </>
+            )}
           <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
             {cancelled || agentMissing || frameSession.installPackage || sharedTerminal ? null : (
               <iframe
@@ -1576,11 +1707,13 @@ function AiAgentBoundSession({ userId, onBindingInvalidated, renderBound, primar
         setRechecking(false);
         const sharedOpenCode = data.sharedOpenCode === true;
         const openCodeHistory = data.openCodeHistory === true;
+        const serverWork = sharedOpenCode && data.serverWork === true;
         setEvidence((previous) => (
           previous?.bindingId === data.bindingId && previous.binding.hubUsername === binding.hubUsername
             && previous.sharedOpenCode === sharedOpenCode && previous.openCodeHistory === openCodeHistory
+            && previous.serverWork === serverWork
             ? previous
-            : { binding, bindingId: data.bindingId, sharedOpenCode, openCodeHistory }
+            : { binding, bindingId: data.bindingId, sharedOpenCode, openCodeHistory, serverWork }
         ));
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -1717,136 +1850,6 @@ function AiAgentCheckingSession({ userId = null }) {
   );
 }
 
-function WebAssistant({ userId, allowed, desktopHistory = false }) {
-  const navigate = useNavigate();
-  const { search, key: navigationKey } = useLocation();
-  const [failedNavigation, setFailedNavigation] = useState(null);
-  const handleUnavailableReply = useCallback(() => setFailedNavigation(navigationKey), [navigationKey]);
-  const params = new URLSearchParams(search);
-  const replyConversation = params.get('replyConversation') || '';
-  const replyMessage = params.get('replyMessage') || '';
-  const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState(null);
-  const [conversationId, setConversationId] = useState('');
-  const [history, setHistory] = useState(null);
-  const closeHistory = useCallback(() => setHistory(null), []);
-  useEffect(() => {
-    if (!desktopHistory) setHistory(null);
-  }, [desktopHistory]);
-  // StrictMode replays the mount effect while the first catalog request is still
-  // in flight. The replay joins this ref instead of firing a second request.
-  const catalogRequestRef = useRef(null);
-  useEffect(() => {
-    if (!allowed) return undefined;
-    let active = true;
-    const account = captureBrowserAccountSession();
-    const current = () => {
-      if (!active) return false;
-      if (account.userKey === String(userId) && account.isCurrent()) return true;
-      setError('access');
-      return false;
-    };
-    const open = async () => {
-      try {
-        if (!current()) return;
-        // Load the thread UI in parallel, but only the server can select the conversation.
-        void loadAssistantConversation().catch(() => {});
-        const catalogKey = buildChatAiBotsCacheKeyParts(userId);
-        if (!catalogRequestRef.current) {
-          catalogRequestRef.current = chatDirectoryAPI.listAiBots()
-            .finally(() => { catalogRequestRef.current = null; });
-        }
-        const catalog = await catalogRequestRef.current;
-        const { items } = catalog;
-        if (!current()) return;
-        const bot = items?.find((item) => item.slug === 'corp-assistant' && item.is_enabled !== false && item.placement !== 'hidden');
-        if (!bot?.id) {
-          setError('unavailable');
-          return;
-        }
-        // Open rechecks access and skips archived conversations; never create a new
-        // general chat just because the current list has no conversation id.
-        const conversation = await chatDirectoryAPI.openAiBotConversation(bot.id);
-        if (!current()) return;
-        if (conversation?.kind !== 'ai' || !conversation.id) throw new Error('Missing assistant conversation');
-        // Opening can create a replacement for an archived chat. In that case the embedded
-        // thread needs a new catalog, not the one that preceded the open request.
-        invalidateSWRCacheByPrefix(...catalogKey);
-        if (bot.conversation_id === conversation.id
-          || (Array.isArray(bot.conversation_ids) && bot.conversation_ids.includes(conversation.id))) {
-          setSWRCache(catalogKey, catalog);
-        }
-        setConversationId(conversation.id);
-      } catch (cause) {
-        if (current()) setError([401, 403].includes(cause?.response?.status) ? 'access' : 'network');
-      }
-    };
-    void open();
-    return () => { active = false; };
-  }, [allowed, attempt, userId]);
-
-  const denied = !allowed || error === 'access';
-  if (!denied && conversationId) {
-    // A notification may focus one message, never choose a conversation or prefill the composer.
-    const hasReplyLink = params.has('replyConversation') || params.has('replyMessage');
-    const mismatch = replyConversation !== conversationId;
-    if (hasReplyLink && (mismatch || !/^[A-Za-z0-9_-]{1,128}$/.test(replyMessage) || failedNavigation === navigationKey)) {
-      return (
-        <Stack alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
-          <Typography role="alert">
-            {mismatch ? 'Этот ответ не относится к текущей беседе ассистента.' : 'Не удалось открыть ответ по ссылке.'}
-          </Typography>
-          <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть текущую беседу</Button>
-        </Stack>
-      );
-    }
-    return (
-      <>
-        <Suspense fallback={<LinearProgress aria-label="Загрузка беседы" />}>
-          <AssistantConversation
-            embedded
-            embeddedAssistant
-            embeddedConversationId={conversationId}
-            embeddedMessageId={replyMessage}
-            onEmbeddedMessageUnavailable={handleUnavailableReply}
-            embeddedBackLabel="К чатам"
-            onEmbeddedBack={() => navigate('/chat')}
-            onOpenDesktopHistory={desktopHistory ? (attach) => setHistory({ attach }) : undefined}
-          />
-        </Suspense>
-        {history && desktopHistory ? (
-          <Suspense fallback={null}>
-            <DesktopHistoryDialog
-              key={conversationId}
-              userId={userId}
-              onAttach={history.attach}
-              onClose={closeHistory}
-              postToHost={postOpenCodeHostMessage}
-              renderBinding={(renderBound) => (
-                <AiAgentBoundSession userId={userId} renderBound={renderBound} />
-              )}
-            />
-          </Suspense>
-        ) : null}
-      </>
-    );
-  }
-  return (
-    <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
-      <Typography variant="h6" component="h1">HUB Ассистент</Typography>
-      <Typography role={denied || error ? 'alert' : 'status'} color="text.secondary">
-        {!allowed ? 'Веб-ассистент недоступен. Откройте раздел «HUB Assistant» в приложении HUB Desktop.'
-          : denied ? 'Нет доступа к веб-ассистенту. Обратитесь к администратору HUB.'
-            : error === 'unavailable' ? 'HUB Ассистент недоступен в каталоге. Повторите попытку или обратитесь к администратору.'
-              : error ? 'Не удалось открыть беседу. Проверьте подключение.' : 'Открываем беседу…'}
-      </Typography>
-      {!denied && error && (
-        <Button onClick={() => { setError(null); setAttempt((value) => value + 1); }}>Повторить</Button>
-      )}
-    </Stack>
-  );
-}
-
 // Only a pre-sharing Desktop (0.1.59) secondary window is legacy: it advertises native
 // editor chrome but no shared local assistant relay. Since 0.1.60 both windows share one
 // local runtime, so the modern secondary is a full participant, not a reduced surface.
@@ -1860,9 +1863,9 @@ const subscribeToCapabilities = (notify) => {
 
 export default function AiAgent({ mobileEmbedded = false } = {}) {
   const { user, loading, hasPermission } = useAuth();
-  const { active, retainedNative } = useAssistantRoute();
+  const { active, retainedNative, inline } = useAssistantRoute();
   const location = useLocation();
-  const search = active ? location.search : '';
+  const search = active && !inline ? location.search : '';
   const navigate = useNavigate();
   const userKey = userIdentityKey(user);
   const userId = Number(user?.id);
@@ -1918,45 +1921,27 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
     );
   }
 
-  const allowed = canUseWebAssistant(hasPermission);
   const sandbox = hasPermission('chat.ai.sandbox');
   const nativeHost = isWebView2OpenCodeHostAvailable();
   const desktop = nativeHost && sandbox;
-  // Native fallback without the server hint is not for every WebView2: a window needs the
-  // explicit shared-assistant capability or the primary role. A 0.1.59 secondary window
-  // lacks both and keeps the corporate #255 fallback it had before sharing existed.
-  const sharedAssistantCapable = nativeHost && sharedCapable;
-  // Without the server hint the native default is narrow: the modern shared-local
-  // capability always qualifies, and a pre-sharing primary qualifies only when the
-  // user has no corporate thread to fall back to. A corporate-access 0.1.59 primary
-  // keeps the #255 corporate fallback it had before sharing existed.
-  const nativeDefault = desktop && (sharedAssistantCapable || (!allowed && !workspaceWindow));
+  const nativeDefault = desktop && (sharedCapable || !workspaceWindow);
   const params = new URLSearchParams(search);
   const hasReplyLink = !mobileEmbedded && (params.has('replyConversation') || params.has('replyMessage'));
   const openCodeOnly = mobileEmbedded || isOpenCodePwa() || (params.get('mode') === 'opencode' && !hasReplyLink);
   // ?mode=local stays the explicit native-only compatibility path, never a chooser.
   const explicitLocal = !openCodeOnly && params.get('mode') === 'local' && !hasReplyLink;
-  // Legacy reply links cannot switch an OpenCode-only client to the former chat.
-  const corporateLink = !openCodeOnly && (params.get('mode') === 'shared' || hasReplyLink);
   const archiveHistory = !retainedNative && !mobileEmbedded && desktop && !workspaceWindow && hasPermission('chat.write');
-  const fallbackSurface = openCodeOnly ? (
+  const fallbackSurface = (
     <AiAgentMessage
       presentation={{ chip: 'OpenCode', description: 'Для этой вкладки нужен доступ к общему OpenCode.' }}
       title="OpenCode недоступен"
       detail={sandbox ? 'Общий OpenCode отключён на сервере.' : 'У текущей учётной записи нет доступа к OpenCode.'}
     />
-  ) : (
-    <WebAssistant
-      key={`${userId}:${authEpoch}:${allowed}:${workspaceWindow}`}
-      userId={userId}
-      allowed={allowed}
-      desktopHistory={archiveHistory}
-    />
   );
   const legacyWorkspaceWarning = (
     <Stack component="main" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
       <Typography variant="h6" component="h1">Локальные инструменты доступны в главном окне HUB Desktop</Typography>
-      {allowed && <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть общий чат</Button>}
+      {explicitLocal && <Button onClick={() => navigate('/ai-agent', { replace: true })}>Открыть общий OpenCode</Button>}
     </Stack>
   );
   if (desktop && workspaceWindow && explicitLocal) {
@@ -1968,8 +1953,6 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
   if (!sandbox) {
     // Users without sandbox access never request a grant.
     surface = fallbackSurface;
-  } else if (corporateLink) {
-    surface = fallbackSurface;
   } else if (explicitLocal && !desktop) {
     // Explicit local in a plain browser has no native host to offer.
     surface = fallbackSurface;
@@ -1977,10 +1960,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
     local = true;
     surface = <AiAgentBoundSession key={boundKey} userId={userId} onBindingInvalidated={invalidateBinding} />;
   } else {
-    // Default route: one server-attested binding decides the surface. A shared runtime
-    // hint wins in every client; without it only a capable desktop window defaults to
-    // native OpenCode, and ordinary web plus pre-sharing secondary windows keep the
-    // corporate fallback. A failed shared bind never reroutes into another history.
+    // Server evidence selects the shared session or a supported native host.
     surface = (
       <AiAgentBoundSession
         primary
@@ -1988,11 +1968,9 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
         userId={userId}
         onBindingInvalidated={invalidateBinding}
         renderBound={(evidence) => {
-          // Hybrid transcript participant: with the server history hint a capable
-          // primary desktop window runs its own native OpenCode but writes into the
-          // one common ordered transcript. Explicit local mode stays private, and
-          // mobile or explicit OpenCode-only surfaces are always shared-only.
-          if (evidence.openCodeHistory && desktop && !workspaceWindow && !openCodeOnly) {
+          // A server-work binding opts the default desktop into the same server
+          // as the web. A history-only hint keeps the existing hybrid routing.
+          if (!evidence.serverWork && evidence.openCodeHistory && desktop && !workspaceWindow && !openCodeOnly) {
             return (
               <AiAgentFrameSession
                 key={`native:${evidence.bindingId}`}
@@ -2013,6 +1991,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
                 shared
                 desktopHistory={archiveHistory}
                 mobileEmbedded={mobileEmbedded}
+                serverWork={evidence.serverWork}
                 syncHistory={evidence.openCodeHistory}
               />
             );
@@ -2028,9 +2007,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
               />
             );
           }
-          // A pre-sharing secondary whose user has no corporate thread would otherwise
-          // land on a dead fallback: keep the explicit main-window warning instead.
-          if (desktop && workspaceWindow && !allowed) return legacyWorkspaceWarning;
+          if (desktop && workspaceWindow) return legacyWorkspaceWarning;
           return fallbackSurface;
         }}
       />
@@ -2038,7 +2015,7 @@ export default function AiAgent({ mobileEmbedded = false } = {}) {
   }
   // One conversation everywhere: no mode chooser. The explicit local deep link stays as
   // an advanced compatibility path, with a single way back to the shared thread.
-  if (!local || !allowed) return surface;
+  if (!local) return surface;
   return (
     <Stack sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
       <Box sx={{ px: 1, py: 0.5, bgcolor: 'background.paper', borderBottom: 1, borderColor: 'divider' }}>

@@ -67,6 +67,12 @@ export const normalizeWarehouse1cListResponse = (payload) => {
       truncated: toOptionalBoolean(readFirstDefined(sources, ['truncated'])),
       asOf: readFirstDefined(sources, ['as_of', 'asOf']),
       source: readFirstDefined(sources, ['source']),
+      ...(Array.isArray(body.aggregates) ? { availability: body.aggregates.map((row) => ({
+        name: row?.nomenclature_name,
+        warehouse: row?.warehouse_name,
+        reserved: row?.qty_reserved,
+        available: row?.qty_available,
+      })) } : {}),
       ...(incompleteReason !== undefined ? { incompleteReason } : {}),
       ...(ambiguousWarehouses !== undefined ? { ambiguousWarehouses } : {}),
     },
@@ -84,10 +90,12 @@ export const isWarehouse1cListIncomplete = (meta = {}) => {
   );
 };
 
+const branchParams = (branchNo) => Number(branchNo) > 0 ? { branch_no: Number(branchNo) } : {};
+
 export const warehouse1cAPI = {
-  searchNomenclature: async (q, limit = 50) => {
+  searchNomenclature: async (q, limit = 50, branchNo) => {
     const { data } = await apiClient.get('/warehouse-1c/nomenclature/search', {
-      params: { q, limit },
+      params: { ...branchParams(branchNo), q, limit },
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -97,15 +105,16 @@ export const warehouse1cAPI = {
   // warehouse per employee/location sharing a city/project substring), so a
   // higher page than nomenclature reduces the chance the wanted item is cut
   // off by the autocomplete cap.
-  searchWarehouses: async (q, limit = 50) => {
+  searchWarehouses: async (q, limit = 50, branchNo) => {
     const { data } = await apiClient.get('/warehouse-1c/warehouses/search', {
-      params: { q, limit },
+      params: { ...branchParams(branchNo), q, limit },
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
   },
 
   getBalances: async ({
+    branchNo,
     nomenclatureRef = '',
     warehouseRef = '',
     q = '',
@@ -114,6 +123,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/balances', {
       params: {
+        ...branchParams(branchNo),
         nomenclature_ref: normalize1cRef(nomenclatureRef),
         warehouse_ref: normalize1cRef(warehouseRef),
         q,
@@ -131,6 +141,7 @@ export const warehouse1cAPI = {
    * metadata, so callers must not treat an incomplete result as zero stock.
    */
   getBalancesBatch: async ({
+    branchNo,
     nomenclatureRefs = [],
     warehouseRef = '',
     limitPerNomenclature = 50,
@@ -148,12 +159,14 @@ export const warehouse1cAPI = {
       warehouse_ref: normalize1cRef(warehouseRef),
       limit_per_nomenclature: limitPerNomenclature,
     }, {
+      ...(branchNo ? { params: branchParams(branchNo) } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
   },
 
   getBalancesWithHub: async ({
+    branchNo,
     nomenclatureRef = '',
     partNo = '',
     nomenclatureCode = '',
@@ -164,6 +177,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/balances-with-hub', {
       params: {
+        ...branchParams(branchNo),
         nomenclature_ref: normalize1cRef(nomenclatureRef),
         part_no: partNo,
         nomenclature_code: nomenclatureCode,
@@ -178,6 +192,7 @@ export const warehouse1cAPI = {
   },
 
   getMovements: async ({
+    branchNo,
     nomenclatureRef,
     warehouseRef = '',
     seriesRef = '',
@@ -189,6 +204,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/movements', {
       params: {
+        ...branchParams(branchNo),
         nomenclature_ref: normalize1cRef(nomenclatureRef),
         warehouse_ref: normalize1cRef(warehouseRef),
         series_ref: normalize1cRef(seriesRef),
@@ -204,6 +220,7 @@ export const warehouse1cAPI = {
   },
 
   getWarehouseMovements: async ({
+    branchNo,
     warehouseRef,
     dateFrom = '',
     dateTo = '',
@@ -212,6 +229,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/warehouse-movements', {
       params: {
+        ...branchParams(branchNo),
         warehouse_ref: normalize1cRef(warehouseRef),
         date_from: dateFrom,
         date_to: dateTo,
@@ -244,28 +262,28 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  getMovementDetail: async (registrarRef) => {
+  getMovementDetail: async (registrarRef, branchNo) => {
     const { data } = await apiClient.get('/warehouse-1c/movements/detail', {
-      params: { registrar_ref: normalize1cRef(registrarRef) },
+      params: { ...branchParams(branchNo), registrar_ref: normalize1cRef(registrarRef) },
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
   },
 
-  downloadMovementFile: async (registrarRef, fileRef) => {
+  downloadMovementFile: async (registrarRef, fileRef, branchNo) => {
     const response = await apiClient.get(`/warehouse-1c/movements/files/${encodeURIComponent(normalize1cRef(fileRef))}`, {
-      params: { registrar_ref: normalize1cRef(registrarRef) },
+      params: { ...branchParams(branchNo), registrar_ref: normalize1cRef(registrarRef) },
       responseType: 'blob',
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return response;
   },
 
-  getMovementFilePreview: async (registrarRef, fileRef, { signal } = {}) => {
+  getMovementFilePreview: async (registrarRef, fileRef, { signal, branchNo } = {}) => {
     const { data } = await apiClient.get(
       `/warehouse-1c/movements/files/${encodeURIComponent(normalize1cRef(fileRef))}/preview`,
       {
-        params: { registrar_ref: normalize1cRef(registrarRef) },
+        params: { ...branchParams(branchNo), registrar_ref: normalize1cRef(registrarRef) },
         signal,
         timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
       },
@@ -273,11 +291,11 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  downloadMovementFilePreviewPdf: (registrarRef, fileRef) => (
+  downloadMovementFilePreviewPdf: (registrarRef, fileRef, branchNo) => (
     apiClient.get(
       `/warehouse-1c/movements/files/${encodeURIComponent(normalize1cRef(fileRef))}/preview/pdf`,
       {
-        params: { registrar_ref: normalize1cRef(registrarRef) },
+        params: { ...branchParams(branchNo), registrar_ref: normalize1cRef(registrarRef) },
         responseType: 'blob',
         timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
       },
@@ -293,6 +311,7 @@ export const warehouse1cAPI = {
   },
 
   getEmployeeWarehouse: async ({
+    branchNo,
     employeeName = '',
     warehouseRef = '',
     loadBalances = true,
@@ -301,6 +320,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/employee-warehouse', {
       params: {
+        ...branchParams(branchNo),
         employee_name: employeeName,
         warehouse_ref: normalize1cRef(warehouseRef),
         load_balances: loadBalances,
@@ -320,9 +340,10 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  getMissingWarehouseHints: async ({ codes = [], invNos = [], employeeName = '', signal } = {}) => {
+  getMissingWarehouseHints: async ({ branchNo, codes = [], invNos = [], employeeName = '', signal } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/missing-warehouse-hints', {
       params: {
+        ...branchParams(branchNo),
         codes: (Array.isArray(codes) ? codes : []).join(','),
         inv_nos: (Array.isArray(invNos) ? invNos : []).join(','),
         employee_name: employeeName,
@@ -334,6 +355,7 @@ export const warehouse1cAPI = {
   },
 
   matchNomenclatureToHub: async ({
+    branchNo,
     nomenclatureCode = '',
     nomenclatureName = '',
     nomenclatureRef = '',
@@ -345,6 +367,7 @@ export const warehouse1cAPI = {
   } = {}) => {
     const { data } = await apiClient.get('/warehouse-1c/nomenclature/match-to-hub', {
       params: {
+        ...branchParams(branchNo),
         nomenclature_code: nomenclatureCode,
         nomenclature_name: nomenclatureName,
         nomenclature_ref: normalize1cRef(nomenclatureRef),
@@ -359,9 +382,9 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  suggestNomenclature: async (text, limit = 20) => {
+  suggestNomenclature: async (text, limit = 20, branchNo) => {
     const { data } = await apiClient.get('/warehouse-1c/nomenclature/suggest', {
-      params: { text, limit },
+      params: { ...branchParams(branchNo), text, limit },
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;

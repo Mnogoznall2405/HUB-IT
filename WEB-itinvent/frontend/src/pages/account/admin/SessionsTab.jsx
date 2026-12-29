@@ -1,11 +1,13 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { adminActionsSx, adminTableSx } from './adminLayout';
 import {
+  Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
   Grid,
-  Paper,
+  TextField,
   Stack,
   Table,
   TableBody,
@@ -33,66 +35,78 @@ export default function SessionsTab({ sessions, loading, cleanupResult, cleaning
   const metrics = useMemo(() => ({
     active: sessions.filter((item) => item.status === 'active').length,
   }), [sessions]);
-  const visibleSessions = sessions;
+  const [query, setQuery] = useState('');
+  const [onlyActive, setOnlyActive] = useState(false);
+  const [maintenance, setMaintenance] = useState(false);
+  const visibleSessions = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return sessions.filter(item => (!onlyActive || item.status === 'active') &&
+      (!term || [item.username, item.device_label, item.ip_address]
+        .some(value => String(value || '').toLowerCase().includes(term))));
+  }, [sessions, query, onlyActive]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.1, minHeight: 0, height: '100%' }}>
-      <SectionCard
-        description="Живые и недавно закрытые сессии с единым lifecycle cleanup."
-        action={(
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-          <Button
-            variant="outlined"
-            startIcon={cleaning ? <CircularProgress size={18} color="inherit" /> : <BuildCircleOutlinedIcon />}
-            onClick={onCleanup}
-            disabled={cleaning || purging || normalizing}
-          >
-            {cleaning ? 'Очистка...' : 'Очистить устаревшие'}
-          </Button>
-          <Button
-            variant="outlined"
-            color="error"
-            startIcon={purging ? <CircularProgress size={18} color="inherit" /> : <DeleteOutlineOutlinedIcon />}
-            onClick={onPurge}
-            disabled={purging || cleaning || normalizing}
-          >
-            {purging ? 'Удаление...' : 'Удалить неактивные'}
-          </Button>
-          <Button
-            variant="outlined"
-            color="warning"
-            startIcon={normalizing ? <CircularProgress size={18} color="inherit" /> : <CheckCircleOutlineOutlinedIcon />}
-            onClick={onNormalize}
-            disabled={normalizing || purging || cleaning}
-          >
-            {normalizing ? 'Нормализация...' : 'Нормализовать лимит'}
-          </Button>
+      <SectionCard contentSx={{ p: 1.1 }}>
+        <Stack sx={adminActionsSx}>
+          <TextField size="small" type="search" label="Поиск сессии" placeholder="Логин, устройство или IP"
+            value={query} onChange={event => setQuery(event.target.value)} sx={{ flex: '1 1 250px', minWidth: 0 }} />
+          <Button aria-pressed={onlyActive} variant={onlyActive ? 'contained' : 'outlined'}
+            onClick={() => setOnlyActive(value => !value)}>Только активные</Button>
+          <Button aria-expanded={maintenance} startIcon={<BuildCircleOutlinedIcon />}
+            onClick={() => setMaintenance(value => !value)}>Обслуживание</Button>
+        </Stack>
+        {maintenance && (
+          <Stack sx={{ ...adminActionsSx, mt: 1.25 }}>
+            <Alert severity="warning" sx={{ width: '100%', py: 0.25 }}>
+              Команды действуют для всех пользователей. Фильтры списка не учитываются.
+            </Alert>
+            <Button
+              variant="outlined"
+              startIcon={cleaning ? <CircularProgress size={18} color="inherit" /> : <BuildCircleOutlinedIcon />}
+              onClick={onCleanup}
+              disabled={cleaning || purging || normalizing}
+            >
+              {cleaning ? 'Очистка...' : 'Очистить устаревшие'}
+            </Button>
+            <Button
+              variant="outlined"
+              color="error"
+              startIcon={purging ? <CircularProgress size={18} color="inherit" /> : <DeleteOutlineOutlinedIcon />}
+              onClick={onPurge}
+              disabled={purging || cleaning || normalizing}
+            >
+              {purging ? 'Удаление...' : 'Удалить неактивные'}
+            </Button>
+            <Button
+              variant="outlined"
+              color="warning"
+              startIcon={normalizing ? <CircularProgress size={18} color="inherit" /> : <CheckCircleOutlineOutlinedIcon />}
+              onClick={onNormalize}
+              disabled={normalizing || purging || cleaning}
+            >
+              {normalizing ? 'Нормализация...' : 'Нормализовать лимит'}
+            </Button>
           </Stack>
         )}
-        sx={{ flexShrink: 0 }}
-        contentSx={{ p: 1.05 }}
-      >
-        <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-          Основные действия вынесены в компактное меню, чтобы таблица оставалась уже и чище.
-        </Typography>
       </SectionCard>
 
       <Grid container spacing={0.85} sx={{ flexShrink: 0 }}>
-        <Grid item xs={12} sm={6} lg={6}>
+        <Grid item xs={6}>
           <MetricTile compact icon={<CheckCircleOutlineOutlinedIcon fontSize="small" />} label="Активные" value={metrics.active} caption="Доступны прямо сейчас" />
         </Grid>
-        <Grid item xs={12} sm={6} lg={6}>
-          <MetricTile compact icon={<BuildCircleOutlinedIcon fontSize="small" />} label="Cleanup" value={cleanupResult.deleted} caption={`Удалено: ${cleanupResult.deleted}, деактивировано: ${cleanupResult.deactivated}`} />
+        <Grid item xs={6}>
+          <MetricTile compact icon={<BuildCircleOutlinedIcon fontSize="small" />} label="Последняя очистка" value={cleanupResult.deleted} caption={`Удалено: ${cleanupResult.deleted}, деактивировано: ${cleanupResult.deactivated}`} />
         </Grid>
       </Grid>
 
-      <SectionCard title="Список входов" action={<Chip size="small" label={`${visibleSessions.length} записей`} />} sx={{ minHeight: 0 }} contentSx={{ p: 0 }}>
-        <TableContainer sx={{ minHeight: 0, height: '100%', overflowY: 'auto' }}>
+      <SectionCard title="Список входов" action={<Chip size="small" label={`Найдено ${visibleSessions.length}`} />} sx={{ minHeight: 0 }} contentSx={{ p: 0 }}>
+        <TableContainer sx={adminTableSx(['', 'Устройство', 'IP', 'Создана', 'Активность', 'Истекает', 'Статус', 'Действия'], 980, [1, 2])}>
           <Table
             stickyHeader
             size="small"
             sx={{
-              minWidth: 980,
+              width: '100%',
               '& .MuiTableCell-head': {
                 py: 0.55,
                 backgroundColor: ui.headerBandBg,
@@ -113,7 +127,7 @@ export default function SessionsTab({ sessions, loading, cleanupResult, cleaning
                 <TableCell>Активность</TableCell>
                 <TableCell>Истекает</TableCell>
                 <TableCell>Статус</TableCell>
-                <TableCell align="right">...</TableCell>
+                <TableCell align="right">Действия</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -133,7 +147,7 @@ export default function SessionsTab({ sessions, loading, cleanupResult, cleaning
                     </TableCell>
                     <TableCell sx={{ overflowWrap: 'anywhere' }}>
                       <Typography variant="body2" sx={{ fontWeight: 700 }}>{session.device_label || 'Устройство'}</Typography>
-                      <Typography variant="caption" color="text.secondary">{session.user_agent || '—'}</Typography>
+                      {session.user_agent && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', maxWidth: '34ch' }}>{session.user_agent}</Typography>}
                     </TableCell>
                     <TableCell>{session.ip_address || '—'}</TableCell>
                     <TableCell>{formatDateTime(session.created_at)}</TableCell>

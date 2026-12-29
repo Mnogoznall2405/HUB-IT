@@ -1,0 +1,48 @@
+.hub-chat-choice {
+  isolation: isolate;
+}
+
+.hub-chat-choice:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+/* Keep unread backgrounds and the active text colour in sync, even on a
+   fast switch. Only the hover layer and the selection mark are animated. */
+.hub-chat-choice::before,
+.hub-chat-choice::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.hub-chat-choice::before {
+  z-index: -1;
+  inset: 0;
+  background: var(--chat-sidebar-row-hover);
+}
+
+.hub-chat-choice::after {
+  inset: 24% auto 24% 0;
+  width: 3px;
+  background: currentColor;
+  border-radius: 0 3px 3px 0;
+  transform: scaleY(.35);
+}
+
+.hub-chat-choice[aria-current="page"]::after {
+  opacity: .9;
+  transform: scaleY(1);
+}
+
+@media (hover: hover) {
+  .hub-chat-choice:not([aria-current]):enabled:hover::before { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hub-chat-choice:not([data-disable-motion]) { transition: scale 110ms ease-out; }
+  .hub-chat-choice:not([data-disable-motion]):enabled:active { scale: .99; }
+  .hub-chat-choice:not([data-disable-motion])::before { transition: opacity 115ms ease-out; }
+  .hub-chat-choice:not([data-disable-motion])::after { transition: opacity 100ms, transform 170ms cubic-bezier(.2,.8,.2,1); }
+}

@@ -1,6 +1,8 @@
 import { readFirst } from './databaseRecordModel';
 import {
   compareQtyBreakdown,
+  projectDescription,
+  projectResult,
   resolve1cRowStatus,
   resolveHubRowStatus,
 } from './employeeCompareModel';
@@ -8,17 +10,22 @@ import { formatWarehouseQty } from './warehouse1cShared';
 
 export const COLUMN_HEADER_MIN_HEIGHT = 72;
 
+export function employeePartNo(item) {
+  return String(readFirst(item, ['PART_NO', 'part_no'], '') ?? '').trim().replace(/[+\s]+$/, '');
+}
+
 export const HUB_SORT_GETTERS = {
   inv: (item) => readFirst(item, ['INV_NO', 'inv_no'], ''),
   model: (item) => readFirst(item, ['MODEL_NAME', 'model_name'], ''),
   type: (item) => readFirst(item, ['TYPE_NAME', 'type_name'], ''),
   serial: (item) => readFirst(item, ['SERIAL_NO', 'serial_no', 'HW_SERIAL_NO', 'hw_serial_no'], ''),
-  part: (item) => readFirst(item, ['PART_NO', 'part_no'], ''),
+  part: employeePartNo,
 };
 
 export const WH_SORT_GETTERS = {
   code: (row) => row?.nomenclature_code || '',
   name: (row) => row?.nomenclature_name || '',
+  serial: (row) => row?.series_number || '',
   qty: (row) => row?.qty_balance ?? '',
 };
 
@@ -134,12 +141,16 @@ export function buildDiscrepanciesText({ employeeName, comparisonComplete, hubIt
   }
   for (const item of Array.isArray(hubItems) ? hubItems : []) {
     const partNo = readFirst(item, ['PART_NO', 'part_no'], '');
-    const status = resolveHubRowStatus(partNo, compareMaps);
-    if (status !== 'diff' && status !== 'only_hub') continue;
+    const status = resolveHubRowStatus(partNo, compareMaps, item);
+    const result = projectResult(compareMaps?.project, item);
+    if (!compareMaps?.project && status !== 'diff' && status !== 'only_hub') continue;
+    if (result?.status === 'match' && !result.code_changed && result.owner_match !== false) continue;
     const invNo = readFirst(item, ['INV_NO', 'inv_no'], '-');
     const model = readFirst(item, ['MODEL_NAME', 'model_name'], '');
     const breakdown = compareQtyBreakdown(partNo, compareMaps);
-    const tail = status === 'diff' && breakdown
+    const tail = compareMaps?.project
+      ? projectDescription(result) || 'Сверка не завершена'
+      : status === 'diff' && breakdown
       ? `Хаб: ${breakdown.hubCount} / 1С: ${formatWarehouseQty(breakdown.qty1c)}`
       : 'только в Хабе';
     const href = typeof makeInvLink === 'function' ? makeInvLink(item, invNo) : '';
@@ -147,7 +158,11 @@ export function buildDiscrepanciesText({ employeeName, comparisonComplete, hubIt
     lines.push(`• ${invLabel} · ${model} — ${tail}`);
   }
   for (const row of Array.isArray(warehouseBalances) ? warehouseBalances : []) {
-    if (resolve1cRowStatus(row?.nomenclature_code, compareMaps) !== 'only_1c') continue;
+    const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
+    if (compareMaps?.project && (!status || status === 'diff')) {
+      lines.push(`• ${row?.nomenclature_code || '—'} ${row?.nomenclature_name || ''} — проверьте остаток 1С`);
+    }
+    if (status !== 'only_1c') continue;
     lines.push(`• ${row?.nomenclature_code || '—'} ${row?.nomenclature_name || ''} — только в 1С (${formatWarehouseQty(row?.qty_balance)})`);
   }
   if (lines.length === 1) lines.push('Расхождений нет.');

@@ -27,6 +27,7 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import DownloadIcon from '@mui/icons-material/Download';
+import { usePanelReveal } from '../components/brand/FlowMotion';
 import MainLayout from '../components/layout/MainLayout';
 import MobileShellPageHeader from '../components/layout/MobileShellPageHeader';
 import PageShell from '../components/layout/PageShell';
@@ -168,7 +169,7 @@ function MetricCard({ title, value, color }) {
     <Card>
       <CardContent>
         <Typography variant="body2" color="text.secondary">{title}</Typography>
-        <Typography variant="h4" color={color || 'inherit'}>{value}</Typography>
+        <Typography variant="h4" sx={{ fontVariantNumeric: 'tabular-nums' }} color={color || 'inherit'}>{value}</Typography>
       </CardContent>
     </Card>
   );
@@ -223,6 +224,9 @@ function Statistics() {
   const [periodDays, setPeriodDays] = useState(90);
   const [searchText, setSearchText] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadedSection, setLoadedSection] = useState('');
+  const section = `${tab}:${periodDays}`;
+  const metricsRef = usePanelReveal(section, section === loadedSection && !loading);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
@@ -284,6 +288,7 @@ function Statistics() {
       if (tab === 'mfu' && canViewMfu) await loadMfuStats(isCurrent);
       if (tab === 'battery') await loadBatteryStats(isCurrent);
       if (tab === 'pc_components') await loadPcComponentsStats(isCurrent);
+      if (isCurrent()) setLoadedSection(section);
     } catch (requestError) {
       if (!isCurrent()) return;
       console.error('Error loading statistics:', requestError);
@@ -297,7 +302,7 @@ function Statistics() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [tab, canViewMfu, loadPcStats, loadMfuStats, loadBatteryStats, loadPcComponentsStats]);
+  }, [section, tab, canViewMfu, loadPcStats, loadMfuStats, loadBatteryStats, loadPcComponentsStats]);
 
   useEffect(() => {
     if (tab === 'mfu' && !canViewMfu) {
@@ -442,7 +447,7 @@ function Statistics() {
 
   return (
     <MainLayout showDatabaseSelector headerMode="integrated">
-      <PageShell>
+      <PageShell sx={{ position: 'relative' }}>
         {isMobile ? <MobileShellPageHeader title="Статистика" showDatabaseSelector /> : null}
         {!isMobile ? (
           <>
@@ -551,8 +556,13 @@ function Statistics() {
         </Stack>
         ) : null}
 
-
-        {loading && <LinearProgress sx={{ mb: 2 }} />}
+        {loading && (
+          <LinearProgress
+            className="hub-progress"
+            aria-label="Обновление статистики"
+            sx={{ position: 'absolute', insetInline: 0, top: 0, height: 3, zIndex: 1, pointerEvents: 'none' }}
+          />
+        )}
 
         {error && (
           <Alert severity="error" sx={{ mb: 2 }}>
@@ -562,7 +572,7 @@ function Statistics() {
 
         {tab === 'pc' && (
           <>
-            <Grid container spacing={2} sx={{ mb: 2 }}>
+            <Grid ref={metricsRef} container spacing={2} sx={{ mb: 2 }}>
               <Grid item xs={12} sm={6} md={4} lg={2}><MetricCard title="ПК всего" value={pcStats.totals?.total_pc ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4} lg={2}><MetricCard title="Почищено" value={pcStats.totals?.cleaned_pc ?? 0} color="success.main" /></Grid>
               <Grid item xs={12} sm={6} md={4} lg={2}><MetricCard title="Осталось" value={pcStats.totals?.remaining_pc ?? 0} color="error.main" /></Grid>
@@ -640,7 +650,7 @@ function Statistics() {
 
         {tab === 'mfu' && (
           <>
-            <Grid container spacing={2} sx={{ mb: 2 }}>
+            <Grid ref={metricsRef} container spacing={2} sx={{ mb: 2 }}>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Операций за период" value={mfuStats.totals?.total_operations ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Филиалов" value={mfuStats.totals?.unique_branches ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Локаций" value={mfuStats.totals?.unique_locations ?? 0} /></Grid>
@@ -763,7 +773,7 @@ function Statistics() {
 
         {tab === 'battery' && (
           <>
-            <Grid container spacing={2} sx={{ mb: 2 }}>
+            <Grid ref={metricsRef} container spacing={2} sx={{ mb: 2 }}>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Замен за период" value={batteryStats.totals?.total_operations ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Филиалов" value={batteryStats.totals?.unique_branches ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Локаций" value={batteryStats.totals?.unique_locations ?? 0} /></Grid>
@@ -882,7 +892,7 @@ function Statistics() {
 
         {tab === 'pc_components' && (
           <>
-            <Grid container spacing={2} sx={{ mb: 2 }}>
+            <Grid ref={metricsRef} container spacing={2} sx={{ mb: 2 }}>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Операций за период" value={pcComponentsStats.totals?.total_operations ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Филиалов" value={pcComponentsStats.totals?.unique_branches ?? 0} /></Grid>
               <Grid item xs={12} sm={6} md={4}><MetricCard title="Локаций" value={pcComponentsStats.totals?.unique_locations ?? 0} /></Grid>

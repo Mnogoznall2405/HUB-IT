@@ -24,7 +24,6 @@ import CreateNewFolderOutlinedIcon from '@mui/icons-material/CreateNewFolderOutl
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import DriveFolderUploadOutlinedIcon from '@mui/icons-material/DriveFolderUploadOutlined';
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined';
 import FolderSharedOutlinedIcon from '@mui/icons-material/FolderSharedOutlined';
 import GroupOutlinedIcon from '@mui/icons-material/GroupOutlined';
@@ -56,7 +55,7 @@ const navButtonSx = (theme, active, collapsed) => ({
   fontWeight: 600,
   color: active ? 'primary.main' : 'text.primary',
   bgcolor: active ? 'action.selected' : 'transparent',
-  boxShadow: active ? `inset 3px 0 ${theme.palette.primary.main}` : 'none',
+  position: 'relative',
   '&:hover': { bgcolor: active ? 'action.selected' : 'action.hover' },
   '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
 });
@@ -71,6 +70,7 @@ function NavButton({ item, collapsed, theme, onNavigate }) {
         item.onClick();
         onNavigate?.();
       }}
+      className="hub-choice"
       aria-current={item.active ? 'page' : undefined}
       data-testid={item.testId}
       aria-label={collapsed ? item.label : undefined}
@@ -134,9 +134,7 @@ function LibraryFolderTree({ folders, currentFolderId, expandedIds, onToggle, on
               onClick={() => onToggle(String(folder.id))}
               sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25, flex: '0 0 auto' }}
             >
-              {expanded
-                ? <ExpandMoreRoundedIcon sx={{ fontSize: 16 }} />
-                : <ChevronRightRoundedIcon sx={{ fontSize: 16 }} />}
+              <ChevronRightRoundedIcon className="hub-disclosure" sx={{ fontSize: 16 }} />
             </IconButton>
           ) : (
             <Box sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25, flex: '0 0 auto' }} />
@@ -351,9 +349,7 @@ export default memo(function MyFilesSidebar({
             onClick={toggleLibrariesExpanded}
             sx={{ width: { xs: 44, lg: 36 }, height: { xs: 44, lg: 36 }, mr: 0.25 }}
           >
-            {librariesExpanded
-              ? <ExpandMoreRoundedIcon sx={{ fontSize: 17 }} />
-              : <ChevronRightRoundedIcon sx={{ fontSize: 17 }} />}
+            <ChevronRightRoundedIcon className="hub-disclosure" sx={{ fontSize: 17 }} />
           </IconButton>
         </Tooltip>
         <Typography

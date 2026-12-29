@@ -224,7 +224,7 @@ export default function ConstructionWorkPanel({ objectId, groupRef, initialSecti
   return (
     <Stack spacing={1} sx={{ minWidth: 0, maxWidth: '100%', '& .MuiButton-root': { textTransform: 'none', fontWeight: 600, borderRadius: 2 }, '& .MuiAlert-root': { borderRadius: 2 } }}>
       <Stack direction="row" spacing={1} alignItems="center">
-        <Box sx={(theme) => ({ p: 0.75, display: 'flex', borderRadius: 2, color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, 0.08) })}><AssignmentOutlinedIcon /></Box>
+        <Box sx={{ p: 0.75, display: 'flex', borderRadius: '8px', color: 'text.secondary', bgcolor: 'action.hover' }}><AssignmentOutlinedIcon /></Box>
         <Box sx={{ minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
           <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
             <Typography component="h2" variant="h6" sx={{ fontWeight: 750, letterSpacing: '-0.02em' }}>Ход работ</Typography>
@@ -284,8 +284,8 @@ export default function ConstructionWorkPanel({ objectId, groupRef, initialSecti
                 {calendar ? <TableCell colSpan={12} align="center">Календарь по неделям</TableCell> : null}
               </TableRow>
               <TableRow sx={{ '& th': { top: 32, whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.25 } }}>
-                {['По проекту', 'Выполнено всего', 'За смену', 'Остаток', '% выполнения', 'ИТР', 'Монтажники', 'План', 'Корректировка', 'Факт', 'План', 'Корректировка', 'Факт', 'Поставка ТМЦ', 'Производство', 'За смену'].map((label, index) => <TableCell key={`${index}-${label}`}
-                  sx={(theme) => ({ ...(index === 2 || index === 5 || index === 6 || index === 15 ? { color: `${theme.palette.primary.main} !important`, boxShadow: `inset 0 -2px ${alpha(theme.palette.primary.main, 0.4)}` } : {}) })}>{label}</TableCell>)}
+                {['По проекту', 'Выполнено всего', 'За смену', 'Остаток', '% выполнения', 'ИТР', 'Монтажники', 'План', 'Уточнение', 'Факт', 'План', 'Уточнение', 'Факт', 'Поставка ТМЦ', 'Производство', 'За смену'].map((label, index) => <TableCell key={`${index}-${label}`}
+                  sx={(theme) => ({ ...(index === 2 || index === 5 || index === 6 || index === 15 ? { color: `${theme.palette.text.primary} !important`, boxShadow: `inset 0 -2px ${theme.palette.divider}` } : {}) })}>{label}</TableCell>)}
                 {calendar ? weeks.map((week) => <TableCell key={week.start} align="center">{week.label}</TableCell>) : null}
               </TableRow>
             </TableHead>
@@ -346,7 +346,7 @@ export default function ConstructionWorkPanel({ objectId, groupRef, initialSecti
 function WorkSection({ name, items, collapsed, setCollapsed, columns, calendar, weeks, draft, changeDay, disabled, canWrite, setEditor, setHistory, setArchiveTarget, hasDraft, defaultCollapsed = false }) {
   const isCollapsed = collapsed[name] ?? defaultCollapsed;
   return <>
-    <TableRow><TableCell colSpan={columns} sx={(theme) => ({ bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.12 : 0.055), py: '2px !important' })}>
+    <TableRow><TableCell colSpan={columns} sx={(theme) => ({ bgcolor: theme.customAdmin?.panelInset || theme.palette.action.hover, py: '2px !important' })}>
       <Button size="small" color="inherit" startIcon={<ExpandMoreRoundedIcon sx={{ transform: isCollapsed ? 'rotate(-90deg)' : 'none' }} />}
         onClick={() => setCollapsed((prev) => ({ ...prev, [name]: !isCollapsed }))} aria-expanded={!isCollapsed} sx={{ textTransform: 'none', fontWeight: 700, textAlign: 'left', lineHeight: 1.4 }}>
         {name}<Chip component="span" size="small" label={workCountLabel(items.length)} sx={{ ml: 1.5, height: 21, fontSize: 11, bgcolor: 'background.paper', color: 'text.secondary' }} />

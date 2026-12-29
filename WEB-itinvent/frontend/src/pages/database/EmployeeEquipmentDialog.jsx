@@ -19,6 +19,7 @@ import { useTheme } from '@mui/material/styles';
 import { equipmentRecordsAPI } from '../../api/equipmentRecords';
 import { equipmentComputersAPI } from '../../api/equipmentComputers';
 import { readFirst } from './databaseRecordModel';
+import { useEmployeeCompare } from './employeeCompareContext';
 import { useEquipmentActFilePreview } from './useEquipmentActFilePreview';
 import { useMovementDetail } from './warehouse1cMovementDetail';
 import {
@@ -26,7 +27,10 @@ import {
   buildCompareMaps,
   buildEmployeeCompareSummary,
   isBalancesMetaIncomplete,
+  isEmployeeCompareSnapshotFresh,
   normalizeCompareKey,
+  projectResult,
+  projectBalanceState,
   resolve1cRowStatus,
   resolveHubRowStatus,
 } from './employeeCompareModel';
@@ -40,6 +44,7 @@ import {
   HUB_SORT_GETTERS,
   WH_SORT_GETTERS,
   filterHubItemsByText,
+  employeePartNo,
   hubItemDatabaseMeta,
   sortRowsBy,
   toggleSortState,
@@ -61,6 +66,8 @@ export default function EmployeeEquipmentDialog({
   ownerNo,
   employeeName,
   warehouseRef = '',
+  branchNo,
+  resolveInventoryBranch = false,
   canViewWarehouse1C = false,
   allowCrossDatabase = false,
   stackAboveParent = false,
@@ -105,7 +112,7 @@ export default function EmployeeEquipmentDialog({
     error: '',
     rows: [],
   });
-  const movementDetail = useMovementDetail();
+
   const [inventoryTaskOpen, setInventoryTaskOpen] = useState(false);
   const [activeUseByInvNo, setActiveUseByInvNo] = useState(null);
 
@@ -117,6 +124,7 @@ export default function EmployeeEquipmentDialog({
   }, []);
 
   const {
+    route,
     hubItems,
     hubLoading,
     hubError,
@@ -148,6 +156,8 @@ export default function EmployeeEquipmentDialog({
     handleMovementsDatesChange,
     handleLoadMoreMovements,
   } = useEmployeeEquipmentData({
+    branchNo,
+    resolveInventoryBranch,
     open,
     ownerNo,
     employeeName,
@@ -156,6 +166,8 @@ export default function EmployeeEquipmentDialog({
     allowCrossDatabase,
     resetView,
   });
+
+  const movementDetail = useMovementDetail(route?.branchNo);
 
   // «В работе»: live agent computers matched to the employee's inventory
   // numbers (same MAC/hostname join as the Computers page). Fail-soft —
@@ -205,8 +217,13 @@ export default function EmployeeEquipmentDialog({
   // One matched warehouse, or the sum of several candidate warehouses of the same person.
   const compareBalances = warehouseStatus === 'matched' ? warehouseBalances : summedCandidateBalances;
   const compareBalancesMeta = warehouseStatus === 'matched' ? warehouseBalancesMeta : summedCandidateMeta;
-  const comparisonComplete = Boolean(
+  const summary = useEmployeeCompare(ownerNo, route?.branchNo);
+  const usesProject = route?.source === 'bsbf' && !allowCrossDatabase;
+  const project = usesProject && isEmployeeCompareSnapshotFresh(summary?.as_of)
+    && summary?.item_results && Object.keys(summary.item_results).length ? summary : null;
+  const balancesComplete = Boolean(
     canViewWarehouse1C
+    && (!usesProject || project)
     && !hubLoading
     && !hubError
     && !hubWarning
@@ -218,13 +235,21 @@ export default function EmployeeEquipmentDialog({
     && !isBalancesMetaIncomplete(compareBalancesMeta)
     && areBalanceQuantitiesValid(compareBalances)
   );
+  const statuses = useMemo(() => (
+    project && balancesComplete ? projectBalanceState(project, compareBalances) : null
+  ), [project, balancesComplete, compareBalances]);
+  const changedBalances = Boolean(project && balancesComplete && !statuses);
+  const comparisonComplete = balancesComplete && !changedBalances;
   const compareMaps = useMemo(
-    () => (comparisonComplete ? buildCompareMaps({ hubItems, balances: compareBalances }) : null),
-    [comparisonComplete, hubItems, compareBalances],
+    () => {
+      if (usesProject) return project && canViewWarehouse1C && !changedBalances ? { project, statuses } : null;
+      return comparisonComplete ? buildCompareMaps({ hubItems, balances: compareBalances }) : null;
+    },
+    [usesProject, project, statuses, changedBalances, canViewWarehouse1C, comparisonComplete, hubItems, compareBalances],
   );
 
   useEffect(() => {
-    if (!open || allowCrossDatabase || typeof onComparisonChange !== 'function') return;
+    if (!open || usesProject || route?.mixed || allowCrossDatabase || typeof onComparisonChange !== 'function') return;
     const owner = Number(ownerNo);
     if (!Number.isInteger(owner) || owner <= 0) return;
     if (!comparisonComplete) {
@@ -247,6 +272,8 @@ export default function EmployeeEquipmentDialog({
   }, [
     open,
     allowCrossDatabase,
+    route?.mixed,
+    usesProject,
     onComparisonChange,
     ownerNo,
     employeeName,
@@ -273,11 +300,13 @@ export default function EmployeeEquipmentDialog({
     for (const item of Array.isArray(hubItems) ? hubItems : []) {
       const type = String(readFirst(item, ['TYPE_NAME', 'type_name'], '') || '').trim();
       if (type !== typeFilter) continue;
-      const key = normalizeCompareKey(readFirst(item, ['PART_NO', 'part_no'], ''));
+      const actual = projectResult(project, item)?.code_1c;
+      if (actual) codes.add(normalizeCompareKey(actual));
+      const key = normalizeCompareKey(usesProject ? employeePartNo(item) : readFirst(item, ['PART_NO', 'part_no'], ''));
       if (key) codes.add(key);
     }
     return codes;
-  }, [hubItems, typeFilter]);
+  }, [hubItems, typeFilter, project, usesProject]);
   const noActCount = useMemo(
     () => (Array.isArray(hubItems) ? hubItems : []).filter(
       (item) => !readFirst(item, ['current_act_available', 'CURRENT_ACT_AVAILABLE'], false),
@@ -287,12 +316,12 @@ export default function EmployeeEquipmentDialog({
   const typeByPartKey = useMemo(() => {
     const map = new Map();
     for (const item of Array.isArray(hubItems) ? hubItems : []) {
-      const key = normalizeCompareKey(readFirst(item, ['PART_NO', 'part_no'], ''));
+      const key = normalizeCompareKey(usesProject ? employeePartNo(item) : readFirst(item, ['PART_NO', 'part_no'], ''));
       const type = String(readFirst(item, ['TYPE_NAME', 'type_name'], '') || '').trim();
       if (key && type && !map.has(key)) map.set(key, type);
     }
     return map;
-  }, [hubItems]);
+  }, [hubItems, usesProject]);
   const visibleHubItems = useMemo(() => {
     let items = filterHubItemsByText(hubItems, sharedFilter);
     if (typeFilter) {
@@ -307,7 +336,7 @@ export default function EmployeeEquipmentDialog({
     }
     if (statusFilterActive) {
       items = items.filter((item) => {
-        const status = resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps);
+        const status = resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps, item);
         return statusFilter === 'none' ? !status : status === statusFilter;
       });
     }
@@ -317,11 +346,11 @@ export default function EmployeeEquipmentDialog({
     if (!canViewWarehouse1C || !compareMaps) return null;
     const counts = { match: 0, diff: 0, only_hub: 0, only_1c: 0, none: 0 };
     for (const item of Array.isArray(hubItems) ? hubItems : []) {
-      const status = resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps);
+      const status = resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps, item);
       counts[status || 'none'] += 1;
     }
     for (const row of Array.isArray(compareBalances) ? compareBalances : []) {
-      const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+      const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
       counts[status || 'none'] += 1;
     }
     return counts;
@@ -333,21 +362,22 @@ export default function EmployeeEquipmentDialog({
     }
     if (statusFilterActive) {
       rows = rows.filter((row) => {
-        const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps);
+        const status = resolve1cRowStatus(row?.nomenclature_code, compareMaps, row);
         return statusFilter === 'none' ? !status : status === statusFilter;
       });
     }
     return sortRowsBy(rows, WH_SORT_GETTERS, warehouseSort.key, warehouseSort.dir);
   }, [compareBalances, warehouseBalances, sharedFilter, allowed1cCodes, statusFilter, statusFilterActive, compareMaps, warehouseSort]);
   const { handleOpenWarehousePage, handleOpenBalanceInWarehouse1C } = useEmployeeWarehouseNavigation({
+    branchNo: route?.branchNo,
     ownerNo,
     employeeName,
-    warehouseRef,
     warehouseInfo,
     buildWarehouseReturnContext,
   });
 
   const { exporting, exportError, exportDisabled, handleExportExcel } = useEmployeeEquipmentExport({
+    branchNo: route?.branchNo,
     canViewWarehouse1C,
     compareMaps,
     employeeName,
@@ -425,6 +455,7 @@ export default function EmployeeEquipmentDialog({
     taskText: missingWarehouseTaskText,
     loading: missingWarehouseHintsLoading,
   } = useMissingWarehouseTaskText({
+    branchNo: route?.branchNo,
     active: inventoryTaskOpen && canViewWarehouse1C && !comparisonComplete,
     employeeName,
     hubItems,
@@ -482,6 +513,9 @@ export default function EmployeeEquipmentDialog({
             · {employeeTab === 'history'
               ? 'История ITinvent: текущая база'
               : allowCrossDatabase ? 'Оборудование Хаба: все базы' : 'Оборудование Хаба: текущая база'}
+            {canViewWarehouse1C && employeeTab !== 'history' && route?.source
+              ? ` · 1С ${route.source === 'bsbf' ? '3.0' : '2.0'}`
+              : ''}
           </Typography>
         </Stack>
         <IconButton
@@ -529,6 +563,7 @@ export default function EmployeeEquipmentDialog({
           onStatusFilterChange={setStatusFilter}
           equipmentTypes={equipmentTypes}
           statusCounts={statusCounts}
+          projectComparison={usesProject}
           noActFilter={noActFilter}
           onToggleNoAct={() => setNoActFilter((prev) => !prev)}
           noActCount={noActCount}
@@ -578,6 +613,18 @@ export default function EmployeeEquipmentDialog({
               </Typography>
             </Stack>
             {canViewWarehouse1C && !singlePanel ? <Box sx={{ height: 32, flexShrink: 0 }} /> : null}
+            {route?.mixed && (
+              <Alert severity="info" sx={{ mb: 1 }}>
+                Показано оборудование для сверки с 1С {route.source === 'bsbf' ? '3.0' : '2.0'}.
+                Оборудование других филиалов или баз исключено.
+              </Alert>
+            )}
+            {changedBalances && (
+              <Alert severity="warning" sx={{ mb: 1 }}>Остатки изменились. Дождитесь обновления сводки 1С.</Alert>
+            )}
+            {usesProject && !project && canViewWarehouse1C && (
+              <Alert severity="info" sx={{ mb: 1 }}>Сверка по серийным номерам проекта пока недоступна.</Alert>
+            )}
             {hubWarning ? (
               <Alert severity="warning" sx={{ mb: 1 }}>{hubWarning}</Alert>
             ) : null}
@@ -610,6 +657,7 @@ export default function EmployeeEquipmentDialog({
             >
               <Warehouse1CBalancesPanel
                 visible
+                source={route?.source}
                 loading={warehouseLoading}
                 balancesLoading={warehouseBalancesLoading}
                 error={warehouseError}
@@ -698,7 +746,7 @@ export default function EmployeeEquipmentDialog({
               onClick={() => setInventoryTaskOpen(true)}
               aria-label="Задача на инвентаризацию"
               title="Задача на инвентаризацию"
-              disabled={!comparisonComplete && !(warehouseLoaded && warehouseStatus !== 'matched' && Array.isArray(hubItems) && hubItems.length)}
+              disabled={!comparisonComplete && !(warehouseLoaded && !warehouseError && warehouseStatus !== 'matched' && Array.isArray(hubItems) && hubItems.length)}
             >
               {isMobile ? 'Задача' : 'Задача на инвентаризацию'}
             </Button>
@@ -709,6 +757,7 @@ export default function EmployeeEquipmentDialog({
     </Dialog>
 
     <EmployeeEquipmentSubDialogs
+      branchNo={route?.branchNo}
       isMobile={isMobile}
       stackAboveParent={stackAboveParent}
       ownerNo={ownerNo}

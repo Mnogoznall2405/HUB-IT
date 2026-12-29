@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { TourProvider } from '../components/tours/TourProvider';
 import MyFilesEditorWorkspace from '../components/myFiles/MyFilesEditorWorkspace';
 import { buildEditorRoute } from '../lib/myFilesEditorLink';
 import { useNotification } from '../contexts/NotificationContext';
@@ -29,7 +30,11 @@ export default function MyFilesEditor() {
     if (!window.closed) navigate('/my-files', { replace: true });
   }, [navigate]);
 
-  return <MyFilesEditorWorkspace fileId={fileId} compareVersion={compareVersion} requestKey={location.key} onTitle={setTitle} onCloseLast={handleClose}
-    onActiveDocumentChange={id => { if (id !== fileId) navigate(buildEditorRoute(id), { replace: true }); }}
-    onDownload={id => downloadFile({ id })} />;
+  return (
+    <TourProvider>
+      <MyFilesEditorWorkspace fileId={fileId} compareVersion={compareVersion} requestKey={location.key} onTitle={setTitle} onCloseLast={handleClose}
+        onActiveDocumentChange={id => { if (id !== fileId) navigate(buildEditorRoute(id), { replace: true }); }}
+        onDownload={id => downloadFile({ id })} />
+    </TourProvider>
+  );
 }

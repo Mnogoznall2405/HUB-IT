@@ -93,7 +93,17 @@ function AddressBookEntryRow({
         py: 1,
         minHeight: 72,
         borderBottom: `1px solid ${ui.borderSoft}`,
+        position: 'relative',
         bgcolor: selected ? alpha(theme.palette.primary.main, 0.08) : 'transparent',
+        '&::before': {
+          content: '""', position: 'absolute', left: 0, top: '15%', bottom: '15%', width: 3,
+          pointerEvents: 'none', borderRadius: '0 3px 3px 0', bgcolor: 'primary.main',
+          opacity: selected ? 1 : 0, transform: selected ? 'scaleY(1)' : 'scaleY(.25)',
+        },
+        '@media (prefers-reduced-motion: no-preference)': {
+          transition: 'background-color 140ms ease-out',
+          '&::before': { transition: 'transform 180ms cubic-bezier(.2,.8,.2,1), opacity 120ms' },
+        },
         '&:last-child': { borderBottom: 'none' },
         '&:hover': {
           bgcolor: selected

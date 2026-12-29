@@ -42,6 +42,7 @@ import ChatFolderTabs from './ChatFolderTabs';
 import ChatGroupCreateFlow from './ChatGroupCreateFlow';
 import ChatNewMessagePicker from './ChatNewMessagePicker';
 import ChatSidebarDesktopHeader from './ChatSidebarDesktopHeader';
+import { TourButton } from '../tours/TourProvider';
 import ChatSidebarList from './ChatSidebarList';
 import { useChatSidebarSizing } from './ChatSidebarSizingContext';
 import { buildChatFolderTabList, getConversationFolderIds } from './chatFolderUtils';
@@ -76,22 +77,11 @@ import { useMainLayoutShell } from '../layout/MainLayoutShellContext';
 export const CHAT_SIDEBAR_ROW_USES_LAYOUT_ANIMATION = false;
 
 export const getChatFolderPanelMotionProps = (reducedMotion = false, direction = 0) => {
-  if (reducedMotion || !direction) {
-    return {
-      initial: reducedMotion ? false : { opacity: 0, y: 10 },
-      animate: { opacity: 1, y: 0 },
-      exit: reducedMotion ? undefined : { opacity: 0, y: -8 },
-      transition: { duration: reducedMotion ? 0 : 0.24, ease: 'easeOut' },
-    };
-  }
-
-  const enterX = direction > 0 ? -24 : 24;
-  const exitX = direction > 0 ? 24 : -24;
+  // The folder changes immediately. Only the incoming panel animates.
   return {
-    initial: { opacity: 0, x: enterX },
+    initial: reducedMotion ? false : { opacity: 0.65, x: direction ? -Math.sign(direction) * 10 : 0 },
     animate: { opacity: 1, x: 0 },
-    exit: { opacity: 0, x: exitX },
-    transition: { duration: 0.24, ease: 'easeOut' },
+    transition: { duration: reducedMotion ? 0 : 0.16, ease: [0.2, 0.8, 0.2, 1] },
   };
 };
 
@@ -122,7 +112,7 @@ const FALLBACK_DENSITY = {
 };
 const getDensity = (ui) => ui?.density || FALLBACK_DENSITY;
 
-const RETIRED_AI_AGENT_SLUGS = new Set(['it-helper']);
+const RETIRED_AI_AGENT_SLUGS = new Set(['it-helper', 'corp-assistant']);
 
 const isAiAgentAvailableForNewChat = (agent) => {
   const slug = String(agent?.slug || '').trim().toLowerCase();
@@ -745,6 +735,7 @@ function ChatSidebar({
           </div>
 
           <div className="flex items-center gap-1">
+            <TourButton />
             <AnimatePresence initial={false}>
               {compactMobile && isSearchCollapsed && !showPeopleSearch ? (
                 <motion.div
@@ -1175,7 +1166,7 @@ function ChatSidebar({
         <div
           style={{
             transform: folderSwipeOffset ? `translateX(${folderSwipeOffset}px)` : undefined,
-            transition: folderSwipeOffset ? 'none' : 'transform 170ms ease-out',
+            transition: reducedMotion || folderSwipeOffset ? 'none' : 'transform 170ms ease-out',
           }}
         >
         {collapsed ? (
@@ -1260,16 +1251,15 @@ function ChatSidebar({
           </>
         ) : (
           <>
-          {showSupportEntry ? (
-            <SupportEntryRow
-              title={supportEntry.title}
-              opening={supportEntry.opening}
-              onOpen={supportEntry.onOpen}
-              compactMobile={compactMobile}
-              ui={ui}
-            />
-          ) : null}
-          <AnimatePresence mode="wait" initial={!reducedMotion}>
+            {showSupportEntry ? (
+              <SupportEntryRow
+                title={supportEntry.title}
+                opening={supportEntry.opening}
+                onOpen={supportEntry.onOpen}
+                compactMobile={compactMobile}
+                ui={ui}
+              />
+            ) : null}
             {conversationsLoading ? (
               <motion.div
                 key="sidebar-loading"
@@ -1377,7 +1367,6 @@ function ChatSidebar({
                 )}
               </motion.div>
             )}
-          </AnimatePresence>
           </>
         )}
         </div>

@@ -22,9 +22,13 @@ import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 // Personal memory of the assistant, managed as in ChatGPT: the switch, the list of remembered facts,
 // edit / delete one, clear all. Used in the AI conversation panel and in the user's settings.
 // `memory` is the result of useAiPersonalMemory.
-export default function AiPersonalMemoryManager({ memory, available = true, unavailableText = '' }) {
+export default function AiPersonalMemoryManager({ memory, available = true, unavailableText = '', settings = false }) {
   const [editingMemory, setEditingMemory] = useState(null);
   const [editingMemoryContent, setEditingMemoryContent] = useState('');
+  const [query, setQuery] = useState('');
+  const term = settings && query.trim().toLowerCase().replaceAll('ё', 'е');
+  const facts = term ? memory.items.filter(item => [item.content, item.category].some(value =>
+    String(value || '').toLowerCase().replaceAll('ё', 'е').includes(term))) : memory.items;
   const [clearMemoryOpen, setClearMemoryOpen] = useState(false);
 
   const beginEditMemory = (item) => {
@@ -49,9 +53,10 @@ export default function AiPersonalMemoryManager({ memory, available = true, unav
 
   return (
     <>
-      <Stack spacing={1} sx={{ mt: 0.5, mb: 2 }}>
+      <Stack spacing={1} sx={settings ? { minWidth: 0 } : { mt: 0.5, mb: 2 }}>
         <Typography variant="body2" color="text.secondary">
-          Сохранённые предпочтения используются между диалогами HUB Ассистента и десктопного ассистента OpenCode. Их видите только вы.
+          {settings ? 'Личная память общая для HUB Ассистента и OpenCode. Записи видны только вам.'
+            : 'Сохранённые предпочтения используются между диалогами HUB Ассистента и десктопного ассистента OpenCode. Их видите только вы.'}
         </Typography>
         <FormControlLabel
           control={(
@@ -83,15 +88,22 @@ export default function AiPersonalMemoryManager({ memory, available = true, unav
             Сохранённых предпочтений и рабочих фактов пока нет.
           </Typography>
         ) : null}
-        {memory.items.map((item) => (
+        {settings && (memory.items.length > 0 || query) && (
+          <TextField type="search" size="small" label="Найти факт" value={query} onChange={event => setQuery(event.target.value)}
+            sx={{ maxWidth: 440, '& input': { boxSizing: 'border-box', height: { xs: 44, sm: 36 } } }} />
+        )}
+        {term && !facts.length && memory.items.length > 0 && (
+          <Typography role="status" variant="body2" color="text.secondary">Совпадений нет</Typography>
+        )}
+        {facts.map((item) => (
           <Box
             key={item.id}
-            sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, p: 1, border: 1, borderColor: 'divider', borderRadius: 2 }}
+            sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, p: 1, border: 1, borderColor: 'divider', borderRadius: settings ? '10px' : 2 }}
           >
             <MemoryRoundedIcon color="action" fontSize="small" sx={{ mt: 1.25 }} />
             <Box sx={{ minWidth: 0, flex: 1, py: 0.75 }}>
               <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.content}</Typography>
-              {item.category ? <Typography variant="caption" color="text.secondary">{item.category}</Typography> : null}
+              {item.category ? <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{item.category}</Typography> : null}
             </Box>
             <IconButton
               aria-label="Изменить факт памяти"
@@ -111,7 +123,7 @@ export default function AiPersonalMemoryManager({ memory, available = true, unav
             </IconButton>
           </Box>
         ))}
-        {memory.items.length > 0 ? (
+        {memory.items.length > 0 && !term ? (
           <Button
             color="error"
             startIcon={<DeleteOutlineRoundedIcon />}

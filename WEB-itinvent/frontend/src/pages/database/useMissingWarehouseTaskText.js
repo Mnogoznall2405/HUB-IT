@@ -18,6 +18,7 @@ const makeInventoryItemLink = (item, invNo) => {
 // других сотрудников + прежние владельцы из истории. Текст собирается сразу
 // по приходу ответа — диалог показывает черновик, который можно править.
 export default function useMissingWarehouseTaskText({
+  branchNo,
   active,
   employeeName,
   hubItems,
@@ -57,6 +58,7 @@ export default function useMissingWarehouseTaskText({
     setLoading(true);
     setError('');
     warehouse1cAPI.getMissingWarehouseHints({
+      ...(branchNo ? { branchNo } : {}),
       codes,
       invNos,
       employeeName,
@@ -76,7 +78,7 @@ export default function useMissingWarehouseTaskText({
         if (seqRef.current === seq) setLoading(false);
       });
     return () => controller.abort();
-  }, [active, codes, invNos, employeeName]);
+  }, [active, branchNo, codes, invNos, employeeName]);
 
   const taskText = useMemo(
     () => buildMissingWarehouseTaskText({

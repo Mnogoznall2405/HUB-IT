@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { personalPanelsSx } from '../shared/personalLayout';
 import MyDevices from './MyDevices';
 import {
   Alert,
@@ -11,7 +12,6 @@ import {
   DialogContent,
   DialogContentText,
   DialogTitle,
-  Grid,
   Paper,
   Stack,
   TextField,
@@ -89,10 +89,9 @@ export default function SecurityTab({
     : 'Этот браузер или приложение не поддерживает привязку passkey. Откройте портал по HTTPS в браузере с поддержкой WebAuthn.';
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.1, minHeight: 0 }}>
+    <Box sx={{ ...personalPanelsSx, display: 'flex', flexDirection: 'column', gap: 1.25, minHeight: 0 }}>
       <SectionCard
         title="Безопасность входа"
-        description="Состояние 2FA, backup-коды и доверенные устройства текущей учётной записи."
         action={(
           <Button size="small" startIcon={<RefreshOutlinedIcon />} onClick={onReload} disabled={loading}>
             Обновить
@@ -100,13 +99,13 @@ export default function SecurityTab({
         )}
         contentSx={{ p: 1.5 }}
       >
-        <Grid container spacing={1.25}>
-          <Grid item xs={12} sm={6} xl={3}><ProfileField label="2FA" value={user?.is_2fa_enabled ? 'Включен' : 'Не включен'} /></Grid>
-          <Grid item xs={12} sm={6} xl={3}><ProfileField label="Политика 2FA" value={twofaPolicyLabel} /></Grid>
-          <Grid item xs={12} sm={6} xl={3}><ProfileField label="Текущий вход" value={networkZoneLabel} /></Grid>
-          <Grid item xs={12} sm={6} xl={3}><ProfileField label="2FA нужен сейчас" value={twofaRequestLabel} /></Grid>
-        </Grid>
-        <Stack direction="row" useFlexGap flexWrap="wrap" gap={1} sx={{ mt: 1.5 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 1 }}>
+          <ProfileField label="2FA" value={user?.is_2fa_enabled ? 'Включен' : 'Не включен'} />
+          <ProfileField label="Политика 2FA" value={twofaPolicyLabel} />
+          <ProfileField label="Текущий вход" value={networkZoneLabel} />
+          <ProfileField label="2FA нужен сейчас" value={twofaRequestLabel} />
+        </Box>
+        <Stack direction="row" useFlexGap flexWrap="wrap" gap={1} sx={{ mt: 1.25, '& > button': { width: { xs: '100%', sm: 'auto' }, minHeight: { xs: 44, sm: 34 } } }}>
           <Button variant="contained" startIcon={<GetAppOutlinedIcon />} onClick={() => setStepUpAction('regenerate')}>
             Сгенерировать новые backup-коды
           </Button>
@@ -150,14 +149,14 @@ export default function SecurityTab({
               <Typography variant="body2" color="text.secondary">Загружаю список устройств...</Typography>
             </Stack>
           ) : activeKeys.length === 0 ? (
-            <Alert severity="info">Активных ключей входа нет.</Alert>
+            <Typography variant="body2" color="text.secondary">Активных ключей входа нет.</Typography>
           ) : activeKeys.map((device) => (
             <Paper
               key={device.id}
               variant="outlined"
               sx={{ p: 1.25, borderRadius: '6px', display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 1.2, alignItems: { md: 'center' }, justifyContent: 'space-between' }}
             >
-              <Stack spacing={0.35}>
+              <Stack spacing={0.35} sx={{ minWidth: 0 }}>
                 <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
                   <Typography sx={{ fontWeight: 700 }}>{device.label || 'Доверенное устройство'}</Typography>
                   {device.is_current_device ? <Chip size="small" color="primary" label="Текущее" /> : null}

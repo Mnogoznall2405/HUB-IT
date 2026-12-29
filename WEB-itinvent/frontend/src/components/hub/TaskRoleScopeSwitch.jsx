@@ -1,3 +1,4 @@
+import SelectionPill, { useSelectionPill } from '../SelectionPill';
 import { ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 
@@ -22,8 +23,10 @@ export default function TaskRoleScopeSwitch({
   const theme = useTheme();
   const personalValue = value === 'assignee' || value === 'creator' ? value : '';
 
+  const group = useSelectionPill(personalValue);
   return (
     <ToggleButtonGroup
+      ref={group}
       exclusive
       size="small"
       value={personalValue}
@@ -33,7 +36,7 @@ export default function TaskRoleScopeSwitch({
       data-testid="tasks-role-scope-switch"
       sx={{
         width: fullWidth ? '100%' : 'auto',
-        flexShrink: 0,
+        flexShrink: 0, isolation: 'isolate',
         bgcolor: alpha(theme.palette.primary.main, 0.06),
         borderRadius: '999px',
         p: 0.25,
@@ -52,14 +55,8 @@ export default function TaskRoleScopeSwitch({
           fontSize: compact ? '0.78rem' : '0.8rem',
           color: theme.palette.text.secondary,
           lineHeight: 1.2,
-          '&.Mui-selected': {
-            bgcolor: theme.palette.background.paper,
-            color: theme.palette.primary.main,
-            boxShadow: `0 1px 3px ${alpha(theme.palette.common.black, 0.12)}`,
-            '&:hover': {
-              bgcolor: theme.palette.background.paper,
-            },
-          },
+          '&.Mui-selected, &.Mui-selected:hover': { bgcolor: 'transparent', color: theme.palette.mode === 'dark' ? 'primary.light' : 'primary.dark' },
+          '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 },
         },
       }}
     >
@@ -70,6 +67,7 @@ export default function TaskRoleScopeSwitch({
           data-testid={option.testId}
           aria-label={option.label}
         >
+          <SelectionPill />
           {formatCountLabel(option.label, counts[option.value])}
         </ToggleButton>
       ))}

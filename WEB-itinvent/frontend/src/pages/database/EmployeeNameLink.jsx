@@ -3,6 +3,7 @@ import { Link, Typography } from '@mui/material';
 export default function EmployeeNameLink({
   name,
   ownerNo,
+  branchNo,
   onOpenEmployee,
   variant = 'body2',
   noWrap = false,
@@ -29,7 +30,7 @@ export default function EmployeeNameLink({
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onOpenEmployee({ ownerNo: normalizedOwnerNo, employeeName: displayName });
+        onOpenEmployee({ ownerNo: normalizedOwnerNo, employeeName: displayName, ...(branchNo ? { branchNo } : {}) });
       }}
       sx={{
         textAlign: 'left',

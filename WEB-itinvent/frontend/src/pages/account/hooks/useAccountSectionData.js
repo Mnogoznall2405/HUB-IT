@@ -786,7 +786,7 @@ const canDeployHubDesktop = isAdmin || hasPermission('scan.tasks');
 
   const handleCleanupSessions = useCallback(async () => {
     if (typeof window !== 'undefined' && !window.confirm(
-      'Очистить устаревшие сессии? Неактивные и просроченные сессии будут закрыты.',
+      'Очистить устаревшие сессии всех пользователей? Неактивные и просроченные сессии будут закрыты. Фильтры списка не учитываются.',
     )) {
       return;
     }
@@ -814,7 +814,7 @@ const canDeployHubDesktop = isAdmin || hasPermission('scan.tasks');
 
   const handlePurgeInactiveSessions = useCallback(async () => {
     if (typeof window !== 'undefined' && !window.confirm(
-      'Удалить все неактивные сессии пользователей? Это действие нельзя отменить.',
+      'Удалить все неактивные сессии пользователей? Фильтры списка не учитываются. Это действие нельзя отменить.',
     )) {
       return;
     }
@@ -843,7 +843,7 @@ const canDeployHubDesktop = isAdmin || hasPermission('scan.tasks');
 
   const handleNormalizeSessionLimit = useCallback(async () => {
     if (typeof window !== 'undefined' && !window.confirm(
-      'Закрыть самые старые активные сессии сверх установленного лимита? Это действие нельзя отменить.',
+      'Применить лимит ко всем пользователям и закрыть самые старые активные сессии сверх лимита? Фильтры списка не учитываются. Это действие нельзя отменить.',
     )) {
       return;
     }

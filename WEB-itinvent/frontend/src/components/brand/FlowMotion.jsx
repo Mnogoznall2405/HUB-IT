@@ -20,6 +20,31 @@ export function useSectionReveal(pathname) {
   return main;
 }
 
+// Reveal only a newly selected panel. A refresh of the current selection
+// must leave keyboard focus, sticky descendants and virtual rows untouched.
+export function usePanelReveal(key, ready = true, externalRef) {
+  const localRef = useRef(null);
+  const target = externalRef || localRef;
+  const shown = useRef(key);
+  useLayoutEffect(() => {
+    if (!ready || !target.current || shown.current === key) return;
+    shown.current = key;
+    const media = window.matchMedia?.('(prefers-reduced-motion: no-preference)');
+    if (!media?.matches) return;
+    const animation = target.current.animate?.([{ opacity: 0.62 }, { opacity: 1 }], {
+      id: 'hub-panel', duration: 180, easing: 'cubic-bezier(.2,.8,.2,1)',
+    });
+    if (!animation) return;
+    const cancel = () => animation.cancel();
+    media.addEventListener?.('change', cancel);
+    return () => {
+      media.removeEventListener?.('change', cancel);
+      cancel();
+    };
+  }, [key, ready, target]);
+  return target;
+}
+
 export function TypingLine({ text }) {
   return (
     <span className="hub-typing">

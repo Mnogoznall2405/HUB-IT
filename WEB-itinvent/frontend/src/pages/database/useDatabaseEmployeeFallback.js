@@ -43,6 +43,7 @@ const employeeResultKey = (employee) => String(
 ).trim();
 
 export function useDatabaseEmployeeFallback({
+  branchNo,
   enabled = false,
   searchQuery = '',
   appliedSearchQuery = '',
@@ -123,6 +124,7 @@ export function useDatabaseEmployeeFallback({
         const employeeWarehouseEntries = await Promise.all(employees.map(async (employee) => {
           try {
             const payload = await warehouse1cAPI.getEmployeeWarehouse({
+              ...(branchNo ? { branchNo } : {}),
               employeeName: String(employee?.name || '').trim(),
               warehouseRef: '',
               loadBalances: false,
@@ -179,6 +181,7 @@ export function useDatabaseEmployeeFallback({
 
       try {
         warehousePayload = await warehouse1cAPI.getEmployeeWarehouse({
+          ...(branchNo ? { branchNo } : {}),
           employeeName: warehouseQuery,
           warehouseRef: '',
           loadBalances: false,
@@ -219,7 +222,7 @@ export function useDatabaseEmployeeFallback({
         abortControllerRef.current = null;
       }
     };
-  }, [normalizedQuery, reset, retryToken, shouldSearch, reuseEmployeeSearch]);
+  }, [branchNo, normalizedQuery, reset, retryToken, shouldSearch, reuseEmployeeSearch]);
 
   useEffect(() => () => {
     requestIdRef.current += 1;

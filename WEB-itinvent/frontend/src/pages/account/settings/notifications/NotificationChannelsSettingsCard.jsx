@@ -122,8 +122,8 @@ export function NotificationChannelsSettingsCard({ embedded = false }) {
 
   return (
     <SectionCard
-      title={embedded ? 'Какие уведомления получать' : 'Уведомления'}
-      description="Настройки сохраняются для учётной записи и одинаково действуют в браузере и HUB Desktop."
+      title={embedded ? undefined : 'Уведомления'}
+      description={embedded ? undefined : 'Настройки сохраняются для учётной записи и одинаково действуют в браузере и HUB Desktop.'}
       sx={embedded ? { border: 0, borderRadius: 0, bgcolor: 'transparent' } : undefined}
       contentSx={{ p: 1.5 }}
     >
@@ -148,7 +148,7 @@ export function NotificationChannelsSettingsCard({ embedded = false }) {
             bgcolor: ui.panelInset,
           })}
         >
-          <Stack spacing={1.6}>
+          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 312px), 1fr))' }}>
             <Stack spacing={0.45}>
               <FormControlLabel
                 control={(
@@ -201,7 +201,7 @@ export function NotificationChannelsSettingsCard({ embedded = false }) {
             </Stack>
 
             <Stack spacing={0.35}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+              <Typography variant="subtitle2" sx={{ display: 'flex', alignItems: 'center', minHeight: 44, pl: 1, fontWeight: 800 }}>
                 Другие события
               </Typography>
               <FormGroup>
@@ -232,8 +232,8 @@ export function NotificationChannelsSettingsCard({ embedded = false }) {
                 ))}
               </FormGroup>
             </Stack>
-          </Stack>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.35, lineHeight: 1.45 }}>
+          </Box>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.25, lineHeight: 1.45 }}>
             Отключение уведомлений не скрывает диалоги и счётчики непрочитанных сообщений.
           </Typography>
         </Paper>

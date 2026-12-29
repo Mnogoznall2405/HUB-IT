@@ -21,9 +21,10 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { alpha, useTheme } from '@mui/material/styles';
+import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
-import ApartmentRoundedIcon from '@mui/icons-material/ApartmentRounded';
+import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
+import { buildOfficeUiTokens } from '../theme/officeUiTokens';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import AssignmentOutlinedIcon from '@mui/icons-material/AssignmentOutlined';
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded';
@@ -50,9 +51,8 @@ const SEARCH_DEBOUNCE_MS = 350;
 
 const KIND_OPTIONS = [
   { value: 'all', label: 'Все карточки' },
-  { value: 'project', label: 'Объекты' },
-  { value: 'general', label: 'Общие заявки' },
-  { value: 'unassigned', label: 'Без группы' },
+  { value: 'project', label: 'Площадки' },
+  { value: 'unassigned', label: 'Без площадки' },
 ];
 
 const formatDate = (value, withTime = false) => {
@@ -94,7 +94,7 @@ const getErrorMessage = (error) => {
   const detail = error?.response?.data?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (detail?.message) return String(detail.message);
-  return error?.message || 'Не удалось загрузить портфель объектов из 1С';
+  return error?.message || 'Не удалось загрузить портфель площадок из 1С';
 };
 
 const isCancelled = (error) => (
@@ -106,7 +106,7 @@ const isCancelled = (error) => (
 function Metric({ label, value, hint, pending }) {
   return (
     <Box sx={{ minWidth: 0 }}>
-      <Typography variant="h6" component="p" fontWeight={850} sx={{ lineHeight: 1.1 }}>
+      <Typography variant="h6" component="p" fontWeight={600} sx={{ fontVariantNumeric: 'tabular-nums', lineHeight: 1.25 }}>
         {pending ? <Skeleton variant="text" width={64} /> : value === undefined ? '—' : formatNumber(value)}
       </Typography>
       <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.25 }}>
@@ -124,10 +124,10 @@ function Metric({ label, value, hint, pending }) {
 function TeamPreview({ team = [] }) {
   const byRole = new Map(team.map((member) => [member.role_key, member]));
   return (
-    <Box component="section" aria-label="Команда объекта">
+    <Box component="section" aria-label="Команда площадки">
       <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mb: 0.5 }}>
-        <Groups2OutlinedIcon fontSize="small" color="action" />
-        <Typography variant="subtitle2" fontWeight={800}>Команда объекта</Typography>
+        <Groups2OutlinedIcon fontSize="small" sx={{ color: 'text.secondary' }} />
+        <Typography variant="subtitle2" fontWeight={600}>Команда площадки</Typography>
       </Stack>
       <Box
         sx={{
@@ -172,12 +172,10 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
   const [expanded, setExpanded] = useState(false);
   const isProject = item.kind === 'project';
   const isGeneral = item.kind === 'general';
-  const accent = isProject
-    ? theme.palette.primary.main
-    : isGeneral
-      ? theme.palette.info.main
-      : theme.palette.warning.main;
-  const kindLabel = isProject ? 'Объект' : isGeneral ? 'Общий контур' : 'Требует разбора';
+  const ui = buildOfficeUiTokens(theme);
+  const count = item.source_groups?.length || 0;
+  const unit = { one: 'проект', few: 'проекта' }[new Intl.PluralRules('ru').select(count)] || 'проектов';
+  const kindLabel = isProject ? `${count} ${unit}` : isGeneral ? 'Общий контур' : 'Требует разбора';
   const detailsId = `construction-object-${String(item.object_ref || '').replace(/[^a-zA-Z0-9_-]/g, '')}-details`;
 
   return (
@@ -189,28 +187,24 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        borderRadius: 2,
-        borderColor: alpha(accent, theme.palette.mode === 'dark' ? 0.44 : 0.28),
-        boxShadow: `0 10px 28px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? 0.18 : 0.055)}`,
+        borderColor: ui.borderSoft,
+        boxShadow: 'none',
+        '&:focus-within': { borderColor: ui.borderStrong },
       }}
     >
-      <Box sx={{ height: 3, bgcolor: accent }} />
-      <Stack spacing={1} sx={{ p: 1.25 }}>
+      <Stack spacing={1.5} sx={{ p: 2, height: '100%' }}>
         <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
-          <Box sx={{ minWidth: 0 }}>
-            <Chip
-              size="small"
-              icon={isProject ? <BusinessRoundedIcon /> : isGeneral ? <Inventory2OutlinedIcon /> : <WarningAmberRoundedIcon />}
-              label={kindLabel}
-              color={isProject ? 'primary' : isGeneral ? 'info' : 'warning'}
-              variant="outlined"
-              sx={{ mb: 0.5, fontWeight: 750, height: 22 }}
-            />
-            <Typography component="h2" variant="h6" fontWeight={750} sx={{ overflowWrap: 'anywhere', lineHeight: 1.3, fontSize: 18 }}>
-              {item.name}
-            </Typography>
-          </Box>
-          <ApartmentRoundedIcon sx={{ color: accent, flexShrink: 0 }} aria-hidden="true" />
+          <Typography component="h2" variant="h6" fontWeight={600} sx={{ minWidth: 0, overflowWrap: 'anywhere', lineHeight: 1.3, fontSize: 18 }}>
+            {item.name}
+          </Typography>
+          <Chip
+            size="small"
+            icon={isProject ? <BusinessRoundedIcon /> : isGeneral ? <Inventory2OutlinedIcon /> : <WarningAmberRoundedIcon />}
+            label={kindLabel}
+            color={isProject || isGeneral ? 'default' : 'warning'}
+            variant="outlined"
+            sx={{ flexShrink: 0, fontWeight: 500, height: 24, borderColor: ui.border }}
+          />
         </Stack>
 
         <Box
@@ -220,43 +214,32 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
             gap: 1,
             px: 1,
             py: 0.75,
-            borderRadius: 1.5,
-            bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.12 : 0.055),
+            borderRadius: '8px',
+            bgcolor: ui.panelBg,
           }}
         >
-          <Metric label="за 12 месяцев" value={item.request_count} />
+          <Metric label="заявок за год" value={item.request_count} />
           <Metric label="за 30 дней" value={item.requests_last_30_days} />
           <Metric label="проведено" value={item.posted_count} />
         </Box>
 
         {item.latest_request_number ? (
           <Stack direction="row" spacing={1} alignItems="flex-start">
-            <AssignmentOutlinedIcon fontSize="small" color="action" sx={{ mt: 0.15, flexShrink: 0 }} />
+            <AssignmentOutlinedIcon fontSize="small" color="inherit" sx={{ color: ui.iconMuted, mt: 0.15, flexShrink: 0 }} />
             <Box sx={{ minWidth: 0 }}>
               <Typography component="span" variant="caption" color="text.secondary" sx={{ mr: 0.75 }}>Последняя заявка</Typography>
-              <Typography component="span" variant="body2" fontWeight={750} sx={{ overflowWrap: 'anywhere' }}>
+              <Typography component="span" variant="body2" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                 {item.latest_request_number} · {formatDate(item.latest_request_at)}
               </Typography>
             </Box>
           </Stack>
         ) : null}
 
-        {item.department_names?.length ? (
-          <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.65} aria-label="Подразделения">
-            {item.department_names.slice(0, 2).map((name) => (
-              <Chip key={name} size="small" label={name} sx={{ maxWidth: '100%', height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25, lineHeight: 1.3 } }} />
-            ))}
-            {item.department_names.length > 2 ? (
-              <Chip size="small" variant="outlined" label={`ещё ${item.department_names.length - 2}`} />
-            ) : null}
-          </Stack>
-        ) : null}
-
-        {isProject ? <TeamPreview team={item.team} /> : (
+        {isProject ? (item.team?.length ? <TeamPreview team={item.team} /> : null) : (
           <Alert severity={isGeneral ? 'info' : 'warning'} icon={false} sx={{ py: 0.4 }}>
             {isGeneral
-              ? 'Заявки общего назначения не входят в карточку строительного объекта.'
-              : 'Для этих заявок в 1С не заполнена номенклатурная группа.'}
+              ? 'Заявки общего назначения не входят в карточку площадки.'
+              : 'Проверьте проект и группу склада в 1С 3.0.'}
           </Alert>
         )}
 
@@ -267,30 +250,33 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
               component={RouterLink}
               to={`/construction/objects/${encodeURIComponent(item.managed_object_id || item.object_ref)}`}
               fullWidth
-              variant="contained"
-              aria-label="Открыть карточку объекта"
-              startIcon={<ApartmentRoundedIcon />}
-              sx={{ minHeight: { xs: 44, sm: 36 }, px: 1, borderRadius: 1.5 }}
+              variant="outlined"
+              color="inherit"
+              aria-label="Открыть карточку площадки"
+              endIcon={<ArrowForwardRoundedIcon />}
+              sx={{ minHeight: { xs: 44, sm: 36 }, px: 1, borderColor: ui.actionBorder, bgcolor: ui.actionBg }}
             >
-              Открыть
+              Проекты
             </Button>
           ) : null}
           {isProject && canWrite ? (
             <Button
               fullWidth
-              variant={item.managed ? 'outlined' : 'contained'}
-              aria-label={item.managed ? 'Настроить объект' : 'Вести отдельно'}
+              variant="outlined"
+              color="inherit"
+              aria-label={item.managed ? 'Настроить площадку' : 'Команда'}
               startIcon={item.managed ? <EditOutlinedIcon /> : <AddRoundedIcon />}
               onClick={() => onConfigure(item)}
-              sx={{ minHeight: { xs: 44, sm: 36 }, px: 1, borderRadius: 1.5 }}
+              sx={{ minHeight: { xs: 44, sm: 36 }, px: 1, borderColor: ui.actionBorder, bgcolor: ui.actionBg }}
             >
-              {item.managed ? 'Настроить' : 'Вести отдельно'}
+              {item.managed ? 'Настроить' : 'Команда'}
             </Button>
           ) : null}
           </Box>
           <Button
             fullWidth
             variant="text"
+            color="inherit"
             onClick={() => setExpanded((current) => !current)}
             aria-expanded={expanded}
             aria-controls={detailsId}
@@ -304,12 +290,18 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
                 }}
               />
             )}
-            sx={{ minHeight: { xs: 44, sm: 36 }, justifyContent: 'space-between', mt: 0.25, px: 0.5 }}
+            sx={{ minHeight: { xs: 44, sm: 36 }, justifyContent: 'space-between', color: ui.textSecondary, mt: 0.5, px: 0.5 }}
           >
             {expanded ? 'Скрыть данные' : 'Последние заявки и склады'}
           </Button>
           <Collapse id={detailsId} in={expanded} timeout={prefersReducedMotion ? 0 : 'auto'} unmountOnExit>
             <Stack spacing={1.25} sx={{ pt: 1.25 }}>
+              {item.department_names?.length ? (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Подразделения</Typography>
+                  <Typography variant="body2">{item.department_names.join(', ')}</Typography>
+                </Box>
+              ) : null}
               <Box>
                 <Typography variant="caption" color="text.secondary">Склады из заявок</Typography>
                 <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
@@ -318,16 +310,16 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
               </Box>
               {item.source_groups?.length ? (
                 <Box>
-                  <Typography variant="caption" color="text.secondary">Номенклатурные группы 1С</Typography>
+                  <Typography variant="caption" color="text.secondary">Проекты 1С 3.0</Typography>
                   <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
                     {item.source_groups.map((group) => group.group_name || group.group_ref).join(', ')}
                   </Typography>
                 </Box>
               ) : null}
-              <Box component="ol" sx={{ m: 0, pl: 2.5 }} aria-label="Последние заявки объекта">
+              <Box component="ol" sx={{ m: 0, pl: 2.5 }} aria-label="Последние заявки площадки">
                 {(item.recent_requests || []).map((request) => (
                   <Box component="li" key={request.request_ref} sx={{ mb: 0.8, pl: 0.25 }}>
-                    <Typography variant="body2" fontWeight={750} sx={{ overflowWrap: 'anywhere' }}>
+                    <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                       {request.number || 'Без входящего номера'}
                     </Typography>
                     <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
@@ -348,7 +340,7 @@ function ObjectCard({ item, prefersReducedMotion = false, canWrite = false, onCo
 function PortfolioSkeleton() {
   return (
     <Box
-      aria-label="Загрузка карточек объектов"
+      aria-label="Загрузка карточек площадок"
       sx={{
         display: 'grid',
         gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
@@ -508,19 +500,21 @@ export default function ConstructionObjects() {
   ), [windowFrom]);
 
   return (
-    <MainLayout headerMode="integrated" pageTitle="Объекты строительства">
+    <MainLayout headerMode="integrated" pageTitle="Площадки строительства">
       <PageShell sx={{ minWidth: 0, p: { xs: 1, sm: 2, lg: 2.5 }, '& .MuiButton-root': { textTransform: 'none', fontWeight: 600 }, '& input': { fontSize: { xs: 16, sm: 14 } } }}>
         <Stack spacing={{ xs: 1.5, sm: 2 }}>
           <PageTopBar
-            title="Объекты строительства"
+            title="Площадки строительства"
             sx={{ mb: 0 }}
             actions={(
               <>
+                <Chip size="small" label="1С 3.0" variant="outlined" />
                 <Typography variant="caption" color="text.secondary" role="status" aria-live="polite" sx={{ display: { xs: 'none', md: 'block' } }}>
                   {asOf ? `Обновлено ${formatDate(asOf, true)} · ${shownPeriod}` : loading ? <Skeleton variant="text" width={190} /> : 'Данные ещё не загружены'}
                 </Typography>
                 <Button
                   size="small"
+                  color="inherit"
                   variant="outlined"
                   startIcon={<RefreshRoundedIcon />}
                   onClick={() => void loadObjects({ silent: true, forceRefresh: true })}
@@ -529,18 +523,6 @@ export default function ConstructionObjects() {
                 >
                   Обновить
                 </Button>
-                {canWrite ? (
-                  <Button
-                    size="small"
-                    variant="contained"
-                    startIcon={<AddRoundedIcon />}
-                    onClick={() => setSettingsItem(null)}
-                    disabled={!managementAvailable}
-                    sx={{ flexShrink: 0 }}
-                  >
-                    Создать объект
-                  </Button>
-                ) : null}
               </>
             )}
           />
@@ -554,39 +536,39 @@ export default function ConstructionObjects() {
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))',
               gap: 1.5,
               p: { xs: 1.5, sm: 2 },
-              borderRadius: 3.5,
+              boxShadow: 'none',
             }}
           >
-            <Metric label="строительных объектов" value={summary?.project_count} pending={loading && !summary} />
+            <Metric label="площадок" value={summary?.project_count} pending={loading && !summary} />
+            <Metric label="проектов" value={summary?.site_project_count} pending={loading && !summary} />
             <Metric label="заявок за 12 месяцев" value={summary?.request_count} pending={loading && !summary} />
             <Metric label="заявок за 30 дней" value={summary?.requests_last_30_days} pending={loading && !summary} />
-            <Metric label="общехозяйственных" value={summary?.general_request_count} pending={loading && !summary} />
-            <Metric label="без группы" value={summary?.unassigned_request_count} pending={loading && !summary} />
+            <Metric label="без площадки" value={summary?.unassigned_request_count} pending={loading && !summary} />
           </Paper>
 
           <Paper
             component="section"
-            aria-label="Поиск и фильтр объектов"
+            aria-label="Поиск и фильтр площадок"
             variant="outlined"
             sx={{
               display: 'grid',
               gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'minmax(0, 1fr) minmax(190px, 0.35fr)' },
               gap: 1.25,
               p: 1.25,
-              borderRadius: 3,
+              boxShadow: 'none',
             }}
           >
             <TextField
               fullWidth
               size="small"
               label="Поиск"
-              placeholder="Объект, номер заявки, подразделение, ответственный"
+              placeholder="Площадка, проект, номер заявки или ответственный"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
               InputProps={{
-                startAdornment: <InputAdornment position="start"><SearchRoundedIcon /></InputAdornment>,
+                startAdornment: <InputAdornment position="start"><SearchRoundedIcon sx={{ color: 'text.secondary' }} /></InputAdornment>,
               }}
-              sx={{ '& .MuiInputBase-root': { minHeight: 44, borderRadius: 2 } }}
+              sx={{ '& .MuiInputBase-root': { minHeight: 40 }, '& .MuiSelect-icon': { color: 'text.secondary' } }}
             />
             <TextField
               select
@@ -595,7 +577,7 @@ export default function ConstructionObjects() {
               label="Тип карточки"
               value={kind}
               onChange={(event) => setKind(event.target.value)}
-              sx={{ '& .MuiInputBase-root': { minHeight: 44, borderRadius: 2 } }}
+              sx={{ '& .MuiInputBase-root': { minHeight: 40 }, '& .MuiSelect-icon': { color: 'text.secondary' } }}
             >
               {KIND_OPTIONS.map((option) => (
                 <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
@@ -616,7 +598,7 @@ export default function ConstructionObjects() {
           ) : null}
           {canWrite && !managementAvailable ? (
             <Alert severity="warning">
-              Заявки из 1С доступны, но база карточек объектов сейчас недоступна. Настройка команды временно отключена.
+              Заявки из 1С доступны, но база карточек площадок сейчас недоступна. Настройка команды временно отключена.
             </Alert>
           ) : null}
           {scanTruncated ? (
@@ -628,12 +610,12 @@ export default function ConstructionObjects() {
           {loading && !items.length ? <PortfolioSkeleton /> : items.length ? (
             <Box
               component="section"
-              aria-label="Карточки объектов"
+              aria-label="Карточки площадок"
               sx={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))',
                 gap: { xs: 1.25, sm: 1.75 },
-                alignItems: 'start',
+                alignItems: 'stretch',
               }}
             >
               {items.map((item) => (
@@ -649,7 +631,7 @@ export default function ConstructionObjects() {
           ) : !loading ? (
             <Paper variant="outlined" sx={{ p: { xs: 2, sm: 4 }, borderRadius: 3.5, textAlign: 'center' }}>
               <BusinessRoundedIcon color="disabled" sx={{ fontSize: 44 }} />
-              <Typography variant="h6" fontWeight={800} sx={{ mt: 1 }}>Объекты не найдены</Typography>
+              <Typography variant="h6" fontWeight={600} sx={{ mt: 1 }}>Площадки не найдены</Typography>
               <Typography color="text.secondary">
                 Измените поиск или тип карточки.
               </Typography>

@@ -90,7 +90,7 @@ export const buildAiLiveDataNotice = ({
 
 export const AI_QUEUED_STATUS_TEXT = 'Запрос принят. Ставлю задачу в очередь.';
 
-const RETIRED_AI_ASSISTANT_SLUGS = new Set(['it-helper']);
+const RETIRED_AI_ASSISTANT_SLUGS = new Set(['it-helper', 'corp-assistant']);
 const RETIRED_AI_ASSISTANT_TITLES = new Set(['it-помощник', 'it помощник']);
 
 const isRetiredAiConversation = (conversation, bot) => {

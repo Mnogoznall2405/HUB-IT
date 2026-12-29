@@ -1,3 +1,4 @@
+import { adminPaginationSx, adminTableSx } from './adminLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle,
@@ -167,8 +168,8 @@ export default function MyFilesAdminBrowser({ initialOwner = null }) {
     {loading ? <LinearProgress aria-label="Загрузка файлов" /> : null}
     {error ? <Alert severity="error" action={<Button color="inherit" onClick={() => setTick(value => value + 1)}>Повторить</Button>}>{error}</Alert> : null}
     {activeModel ? <>
-      <TableContainer sx={{ maxWidth: '100%', overflowX: 'auto' }}>
-        <Table size="small" sx={{ minWidth: 700 }} aria-label="Все файлы пользователей">
+      <TableContainer sx={adminTableSx(['', 'Владелец', 'Автор загрузки', 'Состояние', 'Размер', 'Действия'], 820, [1, 6])}>
+        <Table size="small" aria-label="Все файлы пользователей">
           <TableHead><TableRow><TableCell>Файл</TableCell><TableCell>Владелец / общая папка</TableCell><TableCell>Автор загрузки</TableCell><TableCell>Состояние</TableCell><TableCell align="right">Размер</TableCell><TableCell align="right">Действия</TableCell></TableRow></TableHead>
           <TableBody>{model.items.map(file => <TableRow key={file.id} hover>
             <TableCell sx={{ maxWidth: 330 }}><Button variant="text" onClick={() => openFile(file)} disabled={busy || !file.can_open} sx={{ textTransform: 'none', justifyContent: 'flex-start', maxWidth: '100%' }}>
@@ -185,7 +186,7 @@ export default function MyFilesAdminBrowser({ initialOwner = null }) {
         </Table>
       </TableContainer>
       {model.items.length === 0 && !loading ? <Typography color="text.secondary">Файлы по выбранным условиям не найдены.</Typography> : null}
-      <TablePagination component="div" count={model.total} page={filters.page} rowsPerPage={filters.size} rowsPerPageOptions={[25, 50, 100]}
+      <TablePagination component="div" sx={adminPaginationSx} count={model.total} page={filters.page} rowsPerPage={filters.size} rowsPerPageOptions={[25, 50, 100]}
         onPageChange={(_, page) => setFilters(previous => ({ ...previous, page }))} onRowsPerPageChange={event => changeFilter('size', Number(event.target.value))}
         labelRowsPerPage="На странице" labelDisplayedRows={({ from, to, count }) => `${from}–${to} из ${count}`} />
     </> : null}

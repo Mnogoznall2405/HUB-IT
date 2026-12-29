@@ -725,8 +725,8 @@ function TaskWorkspacePanel({
         task={task}
         saving={busyAction === 'reopen'}
         onClose={() => setReopenOpen(false)}
-        onSubmit={({ due_at: dueAt }) => void runAction('reopen', async () => {
-          await hubAPI.reopenTask(task.id, { due_at: dueAt });
+        onSubmit={(payload) => void runAction('reopen', async () => {
+          await hubAPI.reopenTask(task.id, payload);
           setReopenOpen(false);
         })}
         ui={ui}

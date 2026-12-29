@@ -16,6 +16,7 @@ import {
 } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import ShellNotificationsButton from '../../layout/ShellNotificationsButton';
+import { TourButton } from '../../tours/TourProvider';
 import TaskRoleScopeSwitch from '../TaskRoleScopeSwitch';
 import { hideMobileScrollbarSx } from '../../../pages/tasks/taskFormatters';
 import { TASKS_MOBILE_COPY } from '../../../pages/tasks/tasksMobileCopy';
@@ -144,6 +145,7 @@ export default function TasksMobileHeader({
           </>
         )}
 
+        <TourButton />
         <Badge
           color="primary"
           badgeContent={activeFilterCount}

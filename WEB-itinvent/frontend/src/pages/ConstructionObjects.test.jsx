@@ -101,12 +101,12 @@ describe('ConstructionObjects', () => {
 
     expect(await screen.findByRole('heading', { name: 'ЕАСИ' })).toBeInTheDocument();
     expect(screen.getByText('ЕАСИ.-ОСУ/69 · 28.08.2026')).toBeInTheDocument();
-    expect(screen.getAllByText('Не назначен')).toHaveLength(4);
+    expect(screen.queryByText('Не назначен')).not.toBeInTheDocument();
     expect(screen.queryByText('Склад ЕАСИ · Петров П.П.')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Последние заявки и склады' }));
 
-    const recentRequests = screen.getByRole('list', { name: 'Последние заявки объекта' });
+    const recentRequests = screen.getByRole('list', { name: 'Последние заявки площадки' });
     expect(recentRequests).toHaveTextContent('Склад ЕАСИ');
     expect(recentRequests).toHaveTextContent('Петров П.П.');
     expect(mockGetObjects).toHaveBeenCalledTimes(1);
@@ -169,7 +169,7 @@ describe('ConstructionObjects', () => {
 
     fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: 'БГГ-287мех' } });
     fireEvent.mouseDown(screen.getByLabelText('Тип карточки'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Объекты' }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Площадки' }));
 
     await waitFor(() => {
       expect(mockGetObjects).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -197,7 +197,7 @@ describe('ConstructionObjects', () => {
   it('renders the portfolio in dark theme', async () => {
     renderPage('dark');
 
-    expect(await screen.findByRole('heading', { name: 'Объекты строительства', level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Площадки строительства', level: 1 })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'ЕАСИ' })).toBeInTheDocument();
   });
 
@@ -222,7 +222,7 @@ describe('ConstructionObjects', () => {
     renderPage();
 
     expect(await screen.findByText('Иванов Иван Иванович')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Настроить объект' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Создать объект' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Настроить площадку' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Создать объект' })).not.toBeInTheDocument();
   });
 });

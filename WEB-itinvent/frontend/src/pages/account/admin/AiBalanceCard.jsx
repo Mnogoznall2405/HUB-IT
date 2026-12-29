@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPanelSx } from './adminLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, TextField, Typography } from '@mui/material';
 import { aiBalanceAPI } from '../../../api/aiBalance';
@@ -21,7 +22,7 @@ export function describeBalanceState(state) {
       severity: 'info',
       text: state.check_enabled
         ? 'Провайдер не вернул остаток, проверьте формат ответа /credits.'
-        : 'Автопроверка баланса выключена (AI_BALANCE_CHECK_ENABLED). Можно проверить вручную.',
+        : 'Автопроверка баланса выключена. Можно проверить вручную.',
     };
   }
   if (state.low) {
@@ -70,15 +71,15 @@ export default function AiBalanceCard() {
   const line = describeBalanceState(state);
   const thresholdValid = threshold.trim() !== '' && Number(threshold) >= 0 && Number.isFinite(Number(threshold));
   return (
-    <Box data-testid="ai-balance-card" sx={{ mb: 1.5, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+    <Box data-testid="ai-balance-card" sx={{ ...adminPanelSx, mb: 1.25, border: 1, borderColor: 'divider', overflowWrap: 'anywhere' }}>
       <Typography variant="subtitle2" fontWeight={800}>Баланс провайдера ИИ</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Лимитов на сотрудников нет: при остатке ниже порога уведомление получают управляющие ИИ.
+        Если баланс ниже порога, управляющие ИИ получат уведомление. Индивидуальных лимитов нет.
       </Typography>
       {!state && !error ? <CircularProgress size={18} /> : null}
       {state ? <Alert severity={line.severity} sx={{ mb: 1 }}>{line.text}</Alert> : null}
       {error ? <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert> : null}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
+      <Stack sx={adminActionsSx}>
         <TextField
           size="small"
           type="number"
@@ -86,7 +87,7 @@ export default function AiBalanceCard() {
           value={threshold}
           onChange={(event) => setThreshold(event.target.value)}
           inputProps={{ min: 0, step: 'any', 'aria-label': 'Порог предупреждения о балансе' }}
-          sx={{ maxWidth: 240 }}
+          sx={{ flex: '1 1 200px', maxWidth: { sm: 300 }, minWidth: 0 }}
         />
         <Button
           variant="contained"

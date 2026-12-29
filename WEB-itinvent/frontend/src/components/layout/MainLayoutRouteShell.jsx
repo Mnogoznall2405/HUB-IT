@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { matchPath, useLocation, useOutlet } from 'react-router-dom';
 import { MainLayoutInner } from './MainLayout';
 import { MainLayoutRouteContext } from './MainLayoutShellContext';
+import { TourProvider } from '../tours/TourProvider';
 
 // Mirrors the `handle={{ hubBare: true }}` routes in App.jsx. If a new
 // self-chrome route is added there, add its path pattern here too — a missed
@@ -49,7 +50,7 @@ export default function MainLayoutRouteShell() {
   const bare = HUB_BARE_PATTERNS.some(
     (pattern) => matchPath({ path: pattern, end: true }, pathname),
   );
-  return (
+  const shell = (
     <MainLayoutRouteContext.Provider value={routeCtx}>
       {bare
         // Headless shell: same runtime/effects, but pages draw their own chrome.
@@ -57,4 +58,5 @@ export default function MainLayoutRouteShell() {
         : <MainLayoutInner routed {...(shellProps || {})}>{outlet}</MainLayoutInner>}
     </MainLayoutRouteContext.Provider>
   );
+  return <TourProvider>{shell}</TourProvider>;
 }

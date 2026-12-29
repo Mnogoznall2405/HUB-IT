@@ -13,7 +13,7 @@ function pick(source, keys) {
 export function TasksPageProvider({ controller, children }) {
   const value = useMemo(() => ({
     ui: pick(controller, [
-      'theme', 'isMobile', 'isAnalyticsMobile', 'ui',
+      'theme', 'isMobile', 'isAnalyticsMobile', 'ui', 'taskViewerId', 'canReadChat',
       'renderTaskUserOption', 'renderTaskUserOptionMultiple', 'renderTaskUserTags',
       'renderTaskObserverTags', 'taskUserAutocompleteSlotProps', 'assigneeAutocompleteProps',
       'observerAutocompleteProps',

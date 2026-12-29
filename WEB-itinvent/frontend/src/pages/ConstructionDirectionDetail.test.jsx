@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -230,6 +230,51 @@ describe('ConstructionDirectionDetail', () => {
     } finally {
       matchMedia.mockRestore();
     }
+  });
+
+  it('opens a completed request from the chosen warehouse instead of a previous active request', async () => {
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      matches: query.includes('min-width:1200px'), media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const warehouse = { ref: 'wh-history', name: 'База', count: 1, active_count: 0, history_count: 1 };
+    const completed = {
+      ...request, warehouse_ref: warehouse.ref, warehouse_name: warehouse.name, is_active: false,
+      request_ref: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', request_number: 'База-101',
+    };
+    mockGetDirectionRequests.mockImplementation(async (_id, _group, { view, warehouseRef }) => ({
+      ...listResponse, warehouse_facets: view === 'all' ? [warehouse] : [],
+      items: warehouseRef === warehouse.ref ? [completed] : [request],
+    }));
+    mockGetDirectionRequest.mockResolvedValue(completed);
+    try {
+      renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=supply`);
+      const destination = await screen.findByRole('button', { name: 'Открыть заявки склада База' });
+      expect(destination).toHaveTextContent('Активно: 0 · завершено: 1');
+      fireEvent.click(destination);
+      await waitFor(() => {
+        const location = screen.getByTestId('construction-location');
+        expect(location).toHaveTextContent('warehouse=wh-history');
+        expect(location).toHaveTextContent(`/requests/${completed.request_ref}?`);
+      });
+      expect(mockGetDirectionRequest.mock.calls.some((call) => call[2] === request.request_ref)).toBe(false);
+    } finally {
+      matchMedia.mockRestore();
+    }
+  });
+
+  it('keeps the warehouse filter if an earlier refresh finishes after navigation', async () => {
+    renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=supply`);
+    const open = await screen.findByRole('button', { name: 'Открыть заявки склада Склад ЕАСИ' });
+    let finish;
+    mockGetDirection.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить проект' }));
+    fireEvent.click(open);
+    expect(await screen.findByLabelText('Склад назначения')).toBeInTheDocument();
+    await act(async () => { finish(direction); });
+    expect(mockGetDirectionRequests.mock.calls.at(-1)[2].warehouseRef).toBe(request.warehouse_ref);
+    expect(screen.getByTestId('construction-location')).toHaveTextContent(`warehouse=${request.warehouse_ref}`);
   });
 
   it('opens the selected warehouse as a filtered list of requests', async () => {

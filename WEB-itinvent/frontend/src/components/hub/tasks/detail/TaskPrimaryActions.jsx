@@ -89,6 +89,7 @@ export function TaskPrimaryActions({
   onCopyLink,
   compactMobile = false,
   mobileRail = false,
+  inline = false,
 }) {
   const showSecondaryActions = !compactMobile && (canEditTask || canDeleteTask || onCopyLink);
   const workflowButtons = [];
@@ -191,11 +192,11 @@ export function TaskPrimaryActions({
   }
 
   return (
-    <Stack spacing={0.8}>
+    <Stack spacing={0.8} direction={inline ? 'row' : 'column'} useFlexGap sx={{ flexWrap: 'wrap' }}>
       {workflowButtons.map((action) => (
         <Button
           key={action.key}
-          fullWidth
+          fullWidth={!inline}
           variant={action.variant}
           color={action.color}
           onClick={action.onClick}

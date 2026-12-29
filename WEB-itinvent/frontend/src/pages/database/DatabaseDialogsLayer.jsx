@@ -141,6 +141,8 @@ export default function DatabaseDialogsLayer({
             ownerNo={employeeDialog.state.ownerNo}
             employeeName={employeeDialog.state.employeeName}
             warehouseRef={employeeDialog.state.warehouseRef}
+            branchNo={employeeDialog.state.branchNo}
+            resolveInventoryBranch
             stackAboveParent={employeeDialog.state.stackAboveParent}
             canViewWarehouse1C={canViewWarehouse1C}
             allowCrossDatabase={false}

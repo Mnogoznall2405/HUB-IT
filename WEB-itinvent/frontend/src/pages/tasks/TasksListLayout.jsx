@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, Box } from '@mui/material';
 import TasksDataModeRouter from '../../components/hub/tasks/TasksDataModeRouter';
 import TasksMobileHeader from '../../components/hub/tasks/TasksMobileHeader';
@@ -22,6 +22,7 @@ export default function TasksListLayout() {
   const detail = useTasksDetailSlice();
   const analytics = useTasksAnalyticsSlice();
   const analyticsViewProps = useTasksAnalyticsViewProps();
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   const handleToggleCompletedTasks = useCallback(
     () => filters.setCompletedTasksOpen((current) => !current),
@@ -30,6 +31,7 @@ export default function TasksListLayout() {
 
   const handleRefresh = useCallback(() => {
     if (filters.pageMode === 'analytics') {
+      setRefreshVersion(value => value + 1);
       void analytics.loadTaskAnalytics({ force: true });
     } else {
       void list.loadTasks();
@@ -103,7 +105,10 @@ export default function TasksListLayout() {
           showFilters={filters.showFilters}
           onToggleFilters={() => filters.setShowFilters((prev) => !prev)}
           activeFilterCount={filters.activeFilterCount}
-          filtersPanel={<TasksBoardFiltersContainer {...filters.boardFiltersPanelProps} />}
+          query={filters.q}
+          onQueryChange={filters.setQ}
+          searchInputRef={filters.searchInputRef}
+          filtersPanel={<TasksBoardFiltersContainer {...filters.boardFiltersPanelProps} searchInToolbar />}
         />
       ) : null}
 
@@ -114,6 +119,8 @@ export default function TasksListLayout() {
           </Alert>
         ) : null}
         <TasksDataModeRouter
+          viewerId={ui.taskViewerId}
+          canReadChat={ui.canReadChat}
           pageMode={filters.pageMode}
           isMobile={ui.isMobile}
           ui={ui.ui}
@@ -145,7 +152,7 @@ export default function TasksListLayout() {
           columnData={list.columnData}
           mobileBoardItems={list.mobileBoardItems}
           focusMode={filters.focusMode}
-          analyticsViewProps={analyticsViewProps}
+          analyticsViewProps={analyticsViewProps && { ...analyticsViewProps, refreshVersion }}
           hasMoreTasks={list.hasMoreTasks}
           onLoadMoreTasks={list.loadMoreTasks}
           tasksTotal={list.tasksTotal}

@@ -47,7 +47,14 @@ export default function useTaskDetails({
   const [detailsStatusLog, setDetailsStatusLog] = useState([]);
   const [detailsActivityLoading, setDetailsActivityLoading] = useState(false);
   const [detailsLoadNonce, setDetailsLoadNonce] = useState(0);
-  const [detailsCommentBody, setDetailsCommentBody] = useState('');
+  // Legacy comments have no conversation id. Do not carry their composer
+  // across tasks, including when a previous POST completes after navigation.
+  const [commentDrafts, setCommentDrafts] = useState({});
+  const commentKey = JSON.stringify([user?.id, detailsTask?.id]);
+  const detailsCommentBody = commentDrafts[commentKey] || '';
+  const setDetailsCommentBody = useCallback((value) => {
+    setCommentDrafts(prev => ({ ...prev, [commentKey]: value }));
+  }, [commentKey]);
   const [detailsCommentSaving, setDetailsCommentSaving] = useState(false);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [discussionOpening, setDiscussionOpening] = useState(false);
@@ -161,7 +168,7 @@ export default function useTaskDetails({
     if (isHistory ? ledger.history : ledger.comments) return;
     if (isHistory) ledger.history = true; else ledger.comments = true;
 
-    const stillCurrent = () => loadedActivityRef.current.taskId === normalizedId;
+    const stillCurrent = () => loadedActivityRef.current === ledger;
     setDetailsActivityLoading(true);
     try {
       if (isHistory) {
@@ -213,6 +220,10 @@ export default function useTaskDetails({
     const requestId = loadTaskDetailsRequestRef.current + 1;
     loadTaskDetailsRequestRef.current = requestId;
     const isStale = () => loadTaskDetailsRequestRef.current !== requestId;
+    if (loadedActivityRef.current.taskId !== normalizedId) {
+      setDetailsComments([]);
+      setDetailsStatusLog([]);
+    }
     loadedActivityRef.current = { taskId: normalizedId, comments: false, history: false };
     setResolvedTaskId('');
     setDetailsLoading(true);
@@ -259,13 +270,15 @@ export default function useTaskDetails({
 
   useEffect(() => {
     if (!selectedTaskId) {
+      loadTaskDetailsRequestRef.current += 1;
+      loadedActivityRef.current = { taskId: '', comments: false, history: false };
       taskDetailHistorySeededRef.current = false;
       mobileChecklistHistoryPushedRef.current = false;
       setDetailsTask(null);
       setDetailsComments([]);
       setDetailsStatusLog([]);
       setDetailsActivityLoading(false);
-      setDetailsCommentBody('');
+      setCommentDrafts({});
       setDiscussionError('');
       setSelectedDiscussionConversationId('');
       discussionAttemptedTaskRef.current = '';
@@ -324,7 +337,7 @@ export default function useTaskDetails({
     setDetailsTask(null);
     setDetailsComments([]);
     setDetailsStatusLog([]);
-    setDetailsCommentBody('');
+    setCommentDrafts({});
     setDiscussionError('');
     setSelectedDiscussionConversationId('');
     discussionAttemptedTaskRef.current = '';
@@ -407,7 +420,8 @@ export default function useTaskDetails({
   const setTaskDetailTab = useCallback((tab) => {
     const nextTab = normalizeTaskDetailTab(tab, taskDiscussionChatEnabled);
     updateSearch((params) => {
-      if (selectedTaskId) params.set('task_tab', nextTab);
+      if (tab === 'discussion') params.delete('task_tab');
+      else if (selectedTaskId) params.set('task_tab', nextTab);
     }, { replace: true });
   }, [selectedTaskId, taskDiscussionChatEnabled, updateSearch]);
 
@@ -492,7 +506,7 @@ export default function useTaskDetails({
       };
       patchTaskItem(taskId, patch);
       setDetailsTask((prev) => (prev && String(prev.id || '') === taskId ? { ...prev, ...patch } : prev));
-      if (String(createdComment?.id || '')) {
+      if (loadedActivityRef.current.taskId === taskId && String(createdComment?.id || '')) {
         setDetailsComments((prev) => ([
           ...(Array.isArray(prev) ? prev : []),
           createdComment,
@@ -504,7 +518,7 @@ export default function useTaskDetails({
     } finally {
       setDetailsCommentSaving(false);
     }
-  }, [detailsCommentBody, detailsTask?.comments_count, detailsTask?.id, patchTaskItem, setError]);
+  }, [detailsCommentBody, detailsTask?.comments_count, detailsTask?.id, patchTaskItem, setError, setDetailsCommentBody]);
 
   const ensureTaskDiscussion = useCallback(async (taskId, { replace = true } = {}) => {
     const normalizedTaskId = String(taskId || '').trim();

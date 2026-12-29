@@ -124,6 +124,8 @@ export function TaskEditDialog({
       object_id: String(task.object_id || ''),
       protocol_date: toDateInput(task.protocol_date),
       due_at: toDateTimeInput(task.due_at),
+      original_due_at: toDateTimeInput(task.due_at),
+      deadline_reason: '',
       priority: String(task.priority || 'normal'),
       email_deadline_remind_mode: emailRemind.mode,
       email_deadline_remind_hours: emailRemind.hours,
@@ -328,7 +330,9 @@ export function TaskEditDialog({
       project_id: String(draft.project_id || '').trim() || null,
       object_id: String(draft.object_id || '').trim() || null,
       protocol_date: String(draft.protocol_date || '').trim() || null,
-      due_at: dueAt,
+      ...(draft.due_at !== draft.original_due_at ? {
+        due_at: dueAt, deadline_reason: draft.deadline_reason || '',
+      } : {}),
       ...(dueAt ? {
         email_deadline_remind_hours: toApiEmailDeadlineRemindHours(
           draft.email_deadline_remind_mode,
@@ -596,6 +600,11 @@ export function TaskEditDialog({
                 fullWidth
                 size="small"
               />
+              {draft.original_due_at && draft.original_due_at !== draft.due_at && (
+                <TextField label="Причина изменения срока" size="small" fullWidth sx={{ mt: 1 }}
+                  inputProps={{ maxLength: 500 }} placeholder="Необязательно" value={draft.deadline_reason}
+                  onChange={e => setDraft(prev => ({ ...prev, deadline_reason: e.target.value }))} />
+              )}
             </Grid>
             <Grid item xs={12} md={6}>
               <FormControl fullWidth size="small">
@@ -747,12 +756,14 @@ export function TaskReopenDialog({
   const theme = useTheme();
   const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
   const [dueAt, setDueAt] = useState('');
+  const [reason, setReason] = useState('');
   const [customDueOpen, setCustomDueOpen] = useState(false);
   const duePresets = useMemo(() => buildCreateDuePresets(new Date()), [open, task?.id]);
 
   useEffect(() => {
     if (!open) return;
     setDueAt(toDateTimeInput(task?.due_at));
+    setReason('');
     setCustomDueOpen(false);
   }, [open, task?.id, task?.due_at]);
 
@@ -783,13 +794,20 @@ export function TaskReopenDialog({
             testIdPrefix="reopen-due"
             title="Новый крайний срок"
           />
+          {task?.due_at && dueAt !== toDateTimeInput(task.due_at) && (
+            <TextField sx={{ mx: 2, mb: 2 }} size="small" label="Причина изменения срока"
+              placeholder="Необязательно" value={reason} onChange={e => setReason(e.target.value)}
+              inputProps={{ maxLength: 500 }} />
+          )}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 2.2, py: 1.4, borderTop: '1px solid', borderColor: ui.borderSoft }}>
         <Button onClick={onClose} disabled={saving}>Отмена</Button>
         <Button
           variant="contained"
-          onClick={() => onSubmit?.({ due_at: String(dueAt || '').trim() || null })}
+          onClick={() => onSubmit?.(dueAt === toDateTimeInput(task?.due_at) ? {} : {
+            due_at: String(dueAt || '').trim() || null, ...(reason.trim() ? { deadline_reason: reason.trim() } : {}),
+          })}
           disabled={saving}
           sx={{ fontWeight: 800, boxShadow: 'none' }}
         >

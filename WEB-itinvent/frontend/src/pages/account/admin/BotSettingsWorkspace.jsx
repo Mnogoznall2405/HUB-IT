@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPanelSx } from './adminLayout';
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, Grid, Paper, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
@@ -52,16 +53,16 @@ export default function BotSettingsWorkspace({ bots = [], loading, savingBotId, 
   const change = (key, value) => creating ? setNewDraft((old) => ({ ...old, [key]: value })) : updateDraft(bot.id, key, value);
   const save = () => creating ? onCreate(pack(draft)) : onSave(bot.id, sandbox
     ? { title: draft.title, description: draft.description } : pack(draft));
-  return <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2.5 }, borderRadius: 3, minWidth: 0 }}>
-    <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1, justifyContent: 'space-between', mb: 2 }}>
+  return <Paper variant="outlined" sx={adminPanelSx}>
+    <Stack sx={{ ...adminActionsSx, justifyContent: 'space-between', mb: 1.5 }}>
       <Box><Typography variant="h6" fontWeight={700}>Настройки агентов</Typography>
         <Typography variant="body2" color="text.secondary">Выберите агента: кому он доступен, что умеет и как отвечает.</Typography></Box>
-      <Stack direction="row" spacing={1}>
+      <Stack sx={adminActionsSx}>
         <Button startIcon={<RefreshOutlinedIcon />} onClick={onRefresh} disabled={loading || Boolean(savingBotId)}>Обновить</Button>
-        <Button startIcon={<AddOutlinedIcon />} onClick={() => { setSelected('new'); setTab('settings'); }}>Создать бота</Button>
+        <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={() => { setSelected('new'); setTab('settings'); }}>Создать бота</Button>
       </Stack>
     </Stack>
-    <Grid container spacing={3}>
+    <Grid container spacing={1.5}>
       <Grid item xs={12} md={3}>
         <Stack spacing={1}>
           {loading && <CircularProgress size={22} aria-label="Загрузка агентов" />}

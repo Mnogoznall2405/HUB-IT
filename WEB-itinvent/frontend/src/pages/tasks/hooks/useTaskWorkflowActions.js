@@ -122,12 +122,12 @@ export default function useTaskWorkflowActions({
     setReopenTargetTask(task || { id: normalizedId, title: '' });
   };
 
-  const handleConfirmReopenTask = async ({ due_at: dueAt } = {}) => {
+  const handleConfirmReopenTask = async (payload = {}) => {
     const normalizedId = String(reopenTargetTask?.id || '').trim();
     if (!normalizedId || reopeningTaskId) return;
     setReopeningTaskId(normalizedId);
     try {
-      const updatedTask = await hubTasksAPI.reopenTask(normalizedId, { due_at: dueAt ?? null });
+      const updatedTask = await hubTasksAPI.reopenTask(normalizedId, payload);
       setReopenTargetTask(null);
       await applyTransitionUpdate(normalizedId, updatedTask);
       window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));

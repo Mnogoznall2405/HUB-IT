@@ -1,6 +1,42 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { DismissedWarehousesPanel } from './Warehouse1C';
+import { MemoryRouter, useLocation, Routes, Route } from 'react-router-dom';
+import { warehouse1cAPI } from '../api/warehouse1c';
+import Warehouse1C, { DismissedWarehousesPanel } from './Warehouse1C';
+
+vi.mock('../components/layout/MainLayout', () => ({ default: ({ children }) => children }));
+vi.mock('../components/layout/PageTopBar', () => ({ default: ({ actions }) => actions }));
+vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: {} }) }));
+
+function CurrentLocation() {
+  const { search, state } = useLocation();
+  return <output>{search || state?.reopenEmployee?.branchNo}</output>;
+}
+
+it('keeps the branch through dismissed warehouses and back to the employee', async () => {
+  vi.spyOn(warehouse1cAPI, 'getCatalogStatus').mockResolvedValue({});
+  vi.spyOn(warehouse1cAPI, 'getDismissedWarehouses').mockResolvedValue({ items: [] });
+  render(
+    <MemoryRouter initialEntries={[{
+      pathname: '/warehouse-1c',
+      search: '?tab=balances&branchNo=10',
+      state: { reopenEmployee: { ownerNo: 42, branchNo: 10 } },
+    }]}>
+      <Routes>
+        <Route path="/warehouse-1c" element={<Warehouse1C />} />
+        <Route path="/database" element={<div />} />
+      </Routes>
+      <CurrentLocation />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Склады уволенных' }));
+  expect(await screen.findByText(/tab=dismissed&branchNo=10/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Остатки' }));
+  expect(await screen.findByText(/tab=balances&branchNo=10/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Назад к сотруднику' }));
+  expect(await screen.findByText('10')).toBeInTheDocument();
+  vi.restoreAllMocks();
+});
 
 const row = {
   warehouse: { ref: 'wh-1', name: 'Склад Иванов И.И.' },

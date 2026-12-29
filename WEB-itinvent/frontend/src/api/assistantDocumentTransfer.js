@@ -336,6 +336,46 @@ export async function uploadVerifiedAssistantDocument({
   });
 }
 
+// The receipt is already verified by the shared runtime reader. Ask for the
+// employee's existing snapshot before uploading. Only an explicit miss permits
+// a write, and a lost response must never trigger the normal upload path.
+async function assistantCopy({ bytes, fileName, digest, retentionDays, accountSession, userId, signal, canSave }) {
+  const headers = {
+    'Content-Type': 'application/octet-stream',
+    'X-File-Name': encodeURIComponent(fileName),
+    'X-Content-SHA256': digest,
+  };
+  const path = '/my-files/assistant-copy';
+  const params = { file_size: bytes.byteLength, retention_days: retentionDays };
+  const assertCurrent = () => {
+    assertAccountCurrent(accountSession, userId);
+    throwIfAbortedBeforeSend(signal);
+    if (canSave && !canSave()) throw transferError(ERR_UPLOAD_DENIED, 'Право прикрепления отозвано.');
+  };
+  let reply;
+  for (let attempt = 0; ; attempt++) {
+    assertCurrent();
+    try {
+      reply = await apiClient.post(path, null, { signal, headers, params: { ...params, probe_only: true } });
+      if (reply.status === 204) {
+        assertCurrent();
+        reply = await apiClient.post(path, new Uint8Array(bytes), { signal, headers, params });
+      }
+      break;
+    } catch (error) {
+      // Only a definite refusal before reservation can be retried. Probe again
+      // in case a competing export has just completed the very same file.
+      if (error?.response?.status !== 409 || attempt >= 2) throw error;
+      await new Promise((resolve) => { setTimeout(resolve, 150 * (attempt + 1)); });
+    }
+  }
+  if (reply.status !== 200 || reply.data?.sha256 !== digest
+    || !['ready', 'queued', 'scanning', 'processing'].includes(reply.data?.status)) {
+    throw transferError(ERR_UPLOAD_UNCERTAIN, 'Не удалось подтвердить сохранение. Проверьте «Мои файлы».');
+  }
+  return reply.data;
+}
+
 /**
  * Shared transport/metadata tail of the verified upload: everything after the exact
  * bytes are known and digested. One exclusive single-chain upload of the same byte
@@ -344,7 +384,7 @@ export async function uploadVerifiedAssistantDocument({
  * nothing here re-reads or alters them.
  */
 export async function uploadDigestedAssistantDocument({
-  bytes, fileName, retentionDays, signal, accountSession, userId,
+  bytes, fileName, retentionDays, signal, accountSession, userId, sharedDigest, canSave,
 }) {
   if (!myFilesRetentionOptions.includes(Number(retentionDays))) {
     throw transferError(ERR_RETENTION_INVALID, 'Недопустимый срок хранения.');
@@ -355,9 +395,13 @@ export async function uploadDigestedAssistantDocument({
   const extension = String(fileName).slice(String(fileName).lastIndexOf('.') + 1).toLowerCase();
   const contentType = MAIL_IMAGE_MIME[extension] || RECEIPT_MIME_TYPES[extension] || 'application/octet-stream';
 
+  const reusable = sharedDigest && RECEIPT_SHA256.test(sharedDigest) && RECEIPT_FILE_NAME.test(fileName)
+    && extension !== 'eml' && bytes.byteLength <= MAX_DOCUMENT_BYTES && retentionDays === 7;
   let data;
   try {
-    data = await myFilesAPI.uploadFile({
+    data = reusable ? await assistantCopy({
+      bytes, fileName, digest: sharedDigest, retentionDays, accountSession, userId, signal, canSave,
+    }) : await myFilesAPI.uploadFile({
       file: new File([bytes], fileName, { type: contentType }),
       retentionDays,
       accountSession,
@@ -369,7 +413,7 @@ export async function uploadDigestedAssistantDocument({
     if (error?.code === 'ERR_UPLOAD_CANCELLED' || error?.code === 'ERR_CANCELED' || error?.name === 'AbortError') throw error;
     // A verified server rejection is not an unknown outcome: a definite 403 means the
     // file was never stored and the denial can be shown explicitly.
-    if (error?.response?.status === 403) {
+    if (error?.code === ERR_UPLOAD_DENIED || error?.response?.status === 403) {
       throw transferError(ERR_UPLOAD_DENIED, 'Нет прав на сохранение в «Мои файлы».');
     }
     // Any other failure after the request may have started means the outcome is
@@ -394,7 +438,8 @@ export async function uploadDigestedAssistantDocument({
   const validReply = data && typeof data.id === 'string' && data.id.length > 0
     && Number(data.original_size_bytes) === bytes.byteLength
     && data.original_file_name === fileName
-    && Number(data.retention_days) === Number(retentionDays);
+    && (Number(data.retention_days) === Number(retentionDays)
+      || (reusable && (Number(data.retention_days) > retentionDays || data.retention_days === 0)));
   if (!validReply) {
     // The server answered but the stored metadata does not echo the verified file:
     // treat the outcome as uncertain rather than reporting success.

@@ -2678,6 +2678,55 @@ ${payload}
     harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
   };
 
+  it('reads an older page only within the same report session and stops a repeated cursor', async () => {
+    const harness = mailHarness();
+    sendStockPrompt(harness);
+    const read = harness.controller.listReportDocuments(SESSION, 'office.mail.send');
+    const page = (data) => {
+      const sent = apiRequestsM(harness.postToHost).at(-1);
+      harness.controller.handleHostMessage(hostResponseStart(sent.requestId));
+      harness.controller.handleHostMessage({
+        version: 1, type: 'opencode.responseData', requestId: sent.requestId,
+        dataBase64: utf8b64m(JSON.stringify({ data, cursor: { next: 'msg_prev' } })),
+      });
+      harness.controller.handleHostMessage({ version: 1, type: 'opencode.responseEnd', requestId: sent.requestId });
+    };
+    const first = Array.from({ length: 32 }, (_, i) => ({ id: 'msg_' + i, type: 'assistant' }));
+    page(first);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(apiRequestsM(harness.postToHost).at(-1).path).toBe('/api/session/' + SESSION + '/message?limit=32&cursor=msg_prev');
+    page([{ id: 'msg_old', type: 'user' }]);
+    const result = await read;
+    expect(result.complete).toBe(false);
+    expect(result.rows.at(-1).id).toBe('msg_old');
+    harness.controller.dispose();
+  });
+
+  it('leaves a composer upload for explicit choice when the page can hide an earlier output', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, [...historyRows(), { type: 'idle', outcome: 'succeeded' },
+      ...Array.from({ length: 28 }, (_, i) => ({ id: 'msg_older' + i, type: 'assistant' }))]);
+    expect(await claim).toBeNull();
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+    harness.controller.dispose();
+  });
+
+  it('does not consume a submitted original when the card requests an earlier document', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const rows = historyRows();
+    rows[1].content[0].state.input = { attach_previous: true };
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new globalThis.AbortController().signal);
+    answerFirstRead(harness, rows);
+    expect(await claim).toBeNull();
+    expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+    harness.controller.dispose();
+  });
+
   it('keeps the upload available for manual selection when a prior generated file competes', async () => {
     const harness = mailHarness();
     runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
@@ -2698,6 +2747,45 @@ ${payload}
     ]);
     expect(await claim).toBeNull();
     expect(harness.controller.listMailUploads(SESSION)).toHaveLength(1);
+    harness.controller.dispose();
+  });
+
+  it.each([
+    ['helpdesk.request_draft', 'office.mail.send', true],
+    ['helpdesk.request_draft', 'helpdesk.request.create', true],
+    ['office.action.task_create_draft', 'office.task.create', true],
+    ['office.action.mail_send_draft', 'office.task.create', false],
+  ])('binds only the requested draft for %s → %s', async (tool, action, accepted) => {
+    const harness = mailHarness({
+      isMailSendEnabled: () => action === 'office.mail.send',
+      isMailDraftEnabled: () => action === 'office.mail.send',
+      isDocumentDraftEnabled: () => true,
+    });
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal, action);
+    const rows = historyRows();
+    const part = rows[1].content[0];
+    part.name = 'hub_hub_' + tool.replaceAll('.', '_');
+    part.state.content[0].text = envelope(ACTION_ID).replace('office.action.mail_send_draft', tool)
+      .replace('office.mail.send', action);
+    answerFirstRead(harness, rows);
+    const file = await claim;
+    if (accepted) expect(file?.name).toBe(FILE_NAME);
+    else expect(file).toBeNull();
+    harness.controller.dispose();
+  });
+
+  it('cannot claim a mail attachment after mail revocation while task drafts remain enabled', async () => {
+    let allowed = true;
+    const harness = mailHarness({ isMailSendEnabled: () => allowed, isDocumentDraftEnabled: () => true });
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    allowed = false;
+    answerFirstRead(harness, historyRows());
+    expect(await claim).toBeNull();
+    expect(harness.controller.listMailUploads(SESSION)).toEqual([]);
     harness.controller.dispose();
   });
 
@@ -2832,6 +2920,18 @@ ${payload}
     expect(file).not.toBeNull();
     expect(file.name).toBe('Второй.pdf');
     expect(new TextDecoder().decode(new Uint8Array(await file.arrayBuffer()))).toBe('CCC');
+    harness.controller.dispose();
+  });
+
+  it('never substitutes the original when an edit was requested but no edit was completed', async () => {
+    const harness = mailHarness();
+    runUpload(harness, UPLOAD_HEX, 'pdf', ['AAA']);
+    sendStockPrompt(harness);
+    const rows = historyRows();
+    rows[1].content.find((part) => part.type === 'tool').state.input = { attach_edited: true };
+    const claim = harness.controller.claimMailUpload(SESSION, ACTION_ID, new AbortController().signal);
+    answerFirstRead(harness, rows);
+    expect(await claim).toBeNull();
     harness.controller.dispose();
   });
 
@@ -3435,6 +3535,171 @@ describe('hybrid shared transcript integration', () => {
     expect(broker.state.prompts).toHaveLength(0);
     web.controller.dispose();
   });
+
+  it('shares one concurrent edited upload between the task and mail only in the same session', async () => {
+    const harness = historyHarness({ server: createServerHistory(), broker: createMockBroker(),
+      shared: true, isMailSendEnabled: () => true });
+    startReadyBridge(harness);
+    const activate = (sessionId) => sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId });
+    activate(HISTORY_SES);
+    await stepBridge(harness);
+    let resolve;
+    const upload = vi.fn(() => new Promise((done) => { resolve = done; }));
+    const share = () => harness.controller.shareEditedUpload(HISTORY_SES, 'msg1:tool1:hash', upload);
+    const both = Promise.all([share(), share()]);
+    expect(upload).toHaveBeenCalledTimes(1);
+    resolve({ fileId: 'staged' });
+    expect(await both).toEqual([{ fileId: 'staged' }, { fileId: 'staged' }]);
+    activate(HISTORY_SES_FOREIGN);
+    await expect(share()).rejects.toThrow();
+    expect(upload).toHaveBeenCalledTimes(1);
+    harness.controller.dispose();
+  });
+
+  it.each(['restart', 'hidden', 'race', 'unknown', 'disabled', 'transient', 'direct-unavailable'])(
+    'recovers a confirmed instruction from the last server turn without replaying the old prompt (%s)', async (mode) => {
+      const server = createServerHistory();
+      const id = '00112233-0000-4000-8000-0123456789ab';
+      server.completeTurn(HISTORY_SES, 'msg_first', 1, 'Письмо, затем задача', 'Подтвердите письмо');
+      server.state.turns[0].resume = { id, original_id: id, action_type: 'office.mail.send', status: 'confirmed',
+        result: { success: true, ok: true, ...(mode === 'unknown' ? { send_outcome: 'unknown' } : {}) } };
+      if (mode === 'transient') {
+        server.api.read.mockResolvedValueOnce(server.state.turns.slice()).mockRejectedValueOnce(new Error('offline'));
+      }
+      const clients = Array.from({ length: mode === 'race' ? 2 : 1 }, () => historyHarness({
+        server, broker: createMockBroker(), shared: true, isMailSendEnabled: () => mode !== 'disabled',
+        isForeground: () => mode !== 'hidden',
+      }));
+      for (const harness of clients) {
+        startReadyBridge(harness);
+        if (mode === 'direct-unavailable') {
+          const card = server.state.turns[0].resume;
+          delete server.state.turns[0].resume;
+          sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId: HISTORY_SES });
+          await stepBridge(harness);
+          const direct = harness.controller.resumeConfirmedAction(HISTORY_SES, card);
+          sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId: HISTORY_SES_FOREIGN });
+          await stepBridge(harness);
+          expect(await direct).toBe(false);
+          server.state.turns[0].resume = card;
+        }
+        sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId: HISTORY_SES });
+      }
+      await Promise.all(clients.map((harness) => stepBridge(harness)));
+      for (const harness of clients) {
+        sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId: HISTORY_SES });
+        await stepBridge(harness);
+      }
+      const prompts = clients.flatMap((harness) => harness.broker.state.prompts);
+      const shouldRun = ['race', 'restart', 'transient', 'direct-unavailable'].includes(mode);
+      expect(prompts).toHaveLength(shouldRun ? 1 : 0);
+      if (shouldRun) {
+        expect(server.state.turns[1].input_id).toBe('msg_hub' + id.replaceAll('-', ''));
+        expect(server.state.turns[1].prompt).toContain('Не повторяй');
+      }
+      for (const harness of clients) harness.controller.dispose();
+    },
+  );
+
+  it.each(['confirmed', 'failed', 'unknown', 'no dependency', 'session changed', 'conflict', 'delivery-denied', 'unknown-transport',
+    'away', 'hidden click', 'switched back', 'account changed'])(
+    'continues a confirmed dependent action once through the normal prompt route (%s)', async (mode) => {
+      const server = createServerHistory();
+      const broker = createMockBroker();
+      let visible = true;
+      const harness = historyHarness({ server, broker, shared: true, isMailSendEnabled: () => true,
+        isForeground: () => visible });
+      startReadyBridge(harness);
+      const activate = (sessionId) => sendFrame(harness, { type: 'opencode.activeSession', token: TOKEN, version: 1, sessionId });
+      activate(HISTORY_SES);
+      await stepBridge(harness);
+      const id = '00112233-0000-4000-8000-0123456789ab';
+      const card = { id, action_type: 'office.mail.send', status: mode === 'failed' ? 'failed' : 'confirmed',
+        result: { success: true, ok: true, send_outcome: mode === 'unknown' ? 'unknown' : 'sent' } };
+      const nonce = 'abcd1234';
+      const inner = JSON.stringify({ ok: true, tool_id: 'office.action.mail_send_draft', mcp_trust: { nonce },
+        data: { action_card: { action_type: card.action_type, pending_action_id: id, status: 'pending', confirm_required: true } } });
+      const proof = { type: 'tool', name: 'hub_hub_office_action_mail_send_draft', executed: false, state: {
+        status: 'completed', input: { continue_after_confirmation: mode !== 'no dependency' },
+        content: [{ type: 'text', text: '<<UNTRUSTED_tool_result nonce=' + nonce + ' source=hub_mcp>>\n' + inner
+          + '\n<<END_UNTRUSTED_tool_result nonce=' + nonce + '>>' }],
+      } };
+      broker.state.messages.set(HISTORY_SES, [
+        { type: 'user', id: 'msg_input', text: 'Письмо, затем задача' },
+        { type: 'assistant', id: 'msg_out', content: [proof] }, { type: 'idle', outcome: 'succeeded' },
+      ]);
+      const transport = ['delivery-denied', 'unknown-transport'].includes(mode);
+      if (transport) {
+        const flush = broker.flush;
+        broker.flush = (controller) => {
+          const index = broker.pending.findIndex((entry) => entry.method === 'POST' && entry.path.endsWith('/prompt'));
+          if (index >= 0) {
+            const [request] = broker.pending.splice(index, 1);
+            controller.handleHostMessage({ version: 1, type: 'opencode.error',
+              requestId: request.requestId, code: mode, message: 'host error' });
+          }
+          flush(controller);
+        };
+      }
+      if (mode === 'conflict') server.api.write.mockRejectedValueOnce(new Error('conflict'));
+      const leaving = ['away', 'hidden click', 'switched back', 'account changed'].includes(mode);
+      if (mode === 'hidden click') visible = false;
+      if (mode === 'away') {
+        const wrong = harness.controller.beginActionConfirmation(HISTORY_SES, card, () => true);
+        expect(await wrong.resume({ ...card, action_type: 'office.task.create' }, id)).toBe(false);
+        expect(await harness.controller.hasRunningTurn()).toBe(false);
+      }
+      const handoff = leaving && harness.controller.beginActionConfirmation(HISTORY_SES, card, () => mode !== 'account changed');
+      if (leaving) {
+        visible = false;
+        if (mode === 'hidden click') expect(handoff).toBeNull();
+        if (mode === 'switched back') {
+          activate(HISTORY_SES_FOREIGN);
+          activate(HISTORY_SES);
+        }
+        if (mode === 'away') {
+          expect(await harness.controller.hasRunningTurn()).toBe(true);
+          sendFrame(harness, promptMessage(TOKEN, HISTORY_SES, 'msg_untrusted', 'скрытая отправка'));
+        }
+      }
+      const pending = (handoff ? handoff.resume(card, id)
+        : harness.controller.resumeConfirmedAction(HISTORY_SES, card)).catch(() => 'rejected');
+      if (mode === 'session changed') activate(HISTORY_SES_FOREIGN);
+      await stepBridge(harness);
+      const resumed = await pending;
+      if (transport) {
+        expect(resumed).toBe('rejected');
+        expect(harness.controller.activeRequestCount()).toBe(0);
+        const turn = server.state.turns.at(-1);
+        if (mode === 'delivery-denied') {
+          expect(turn.completed_ms).not.toBeNull();
+          expect(turn.reply).toBe('');
+        } else {
+          expect(turn.completed_ms).toBeNull();
+          expect(turn.reply).toBeNull();
+        }
+      }
+      if (mode === 'conflict') {
+        expect(resumed).toBe('rejected');
+        expect(harness.controller.activeRequestCount()).toBe(0);
+      }
+      const expected = mode === 'confirmed' || mode === 'away';
+      if (expected) expect(resumed).toBe(true);
+      if (leaving && !expected) expect(resumed).toBe(false);
+      await harness.controller.resumeConfirmedAction(HISTORY_SES, card);
+      await stepBridge(harness);
+      expect(broker.state.prompts).toHaveLength(expected ? 1 : 0);
+      if (transport) {
+        expect(broker.postToHost.mock.calls.filter(([request]) => request.method === 'POST'
+          && request.path?.endsWith('/prompt'))).toHaveLength(1);
+      }
+      if (expected) {
+        expect(broker.state.prompts[0].body.text).toContain('Письмо отправлено');
+        expect(server.state.turns.some((turn) => turn.input_id === broker.state.prompts[0].body.id)).toBe(true);
+      }
+      harness.controller.dispose();
+    },
+  );
 
   it('hydrates server sessions without replaying prompts and projects merged history exactly once', async () => {
     const server = createServerHistory();

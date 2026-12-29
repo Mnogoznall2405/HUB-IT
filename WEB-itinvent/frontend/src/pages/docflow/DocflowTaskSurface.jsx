@@ -229,7 +229,7 @@ function TaskStatusChips({ task }) {
   );
 }
 
-export const DocflowTaskCard = memo(function DocflowTaskCard({ task, onOpen }) {
+export const DocflowTaskCard = memo(function DocflowTaskCard({ task, onOpen, disabled = false }) {
   const title = String(task?.title || 'Задание 1С').trim() || 'Задание 1С';
   const due = formatDocflowDate(task?.due_at);
   const created = formatDocflowDate(task?.created_at);
@@ -249,6 +249,7 @@ export const DocflowTaskCard = memo(function DocflowTaskCard({ task, onOpen }) {
       sx={{ contentVisibility: 'auto', containIntrinsicSize: '0 72px' }}
     >
       <ListItemButton
+        disabled={disabled}
         onClick={() => onOpen(task)}
         alignItems="flex-start"
         title={title}
@@ -323,12 +324,12 @@ export const DocflowTaskCard = memo(function DocflowTaskCard({ task, onOpen }) {
   );
 });
 
-export const DocflowTaskList = memo(function DocflowTaskList({ tasks, onOpen }) {
+export const DocflowTaskList = memo(function DocflowTaskList({ tasks, onOpen, disabled = false }) {
   if (!Array.isArray(tasks) || tasks.length === 0) return null;
   return (
     <List disablePadding>
       {tasks.map((task) => (
-        <DocflowTaskCard key={task.ref} task={task} onOpen={onOpen} />
+        <DocflowTaskCard key={task.ref} task={task} onOpen={onOpen} disabled={disabled} />
       ))}
     </List>
   );

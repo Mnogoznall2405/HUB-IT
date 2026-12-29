@@ -45,12 +45,12 @@ export function TransferActReminderSettingsCard({ appSettings, loading, saving, 
 
   return (
     <SectionCard
-      title="Web-настройки reminder-задач"
+      title="Контроль подписанных актов перемещения"
       action={
         <Chip
           size="small"
           color={resolvedSource === 'configured' ? 'success' : (resolvedSource === 'fallback' ? 'warning' : 'default')}
-          label={resolvedSource === 'configured' ? 'Из настройки' : (resolvedSource === 'fallback' ? 'Fallback' : 'Не разрешён')}
+          label={resolvedSource === 'configured' ? 'Из настройки' : (resolvedSource === 'fallback' ? 'Автовыбор' : 'Не определён')}
         />
       }
       sx={{ flexShrink: 0 }}
@@ -58,7 +58,7 @@ export function TransferActReminderSettingsCard({ appSettings, loading, saving, 
     >
       <Stack spacing={1}>
         <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
-          Здесь задаётся контролёр по умолчанию для reminder-задач о загрузке подписанных актов перемещения.
+          Выберите, кто будет контролировать загрузку подписанных актов.
           Исполнителем задачи останется создатель перемещения.
         </Typography>
 
@@ -92,7 +92,7 @@ export function TransferActReminderSettingsCard({ appSettings, loading, saving, 
             {saving ? 'Сохранение...' : 'Сохранить контролёра'}
           </Button>
           <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-            Разрешены активные admin или пользователи с правом <strong>`tasks.review`</strong>.
+            Доступны активные администраторы и пользователи с правом <strong>tasks.review</strong>.
           </Typography>
         </Stack>
 
@@ -120,7 +120,7 @@ export function TransferActReminderSettingsCard({ appSettings, loading, saving, 
               <Chip
                 size="small"
                 color={resolvedSource === 'configured' ? 'success' : 'warning'}
-                label={resolvedSource === 'configured' ? 'Из настройки' : 'Авто fallback'}
+                label={resolvedSource === 'configured' ? 'Из настройки' : 'Автовыбор'}
               />
             </Stack>
           </Paper>

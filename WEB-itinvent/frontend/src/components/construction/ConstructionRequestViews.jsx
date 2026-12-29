@@ -133,7 +133,7 @@ function JourneyStepTooltip({ step }) {
   ].filter(Boolean);
   return (
     <Box sx={{ maxWidth: 300, py: 0.25 }}>
-      <Typography variant="subtitle2" fontWeight={850} color="inherit">{step.label}</Typography>
+      <Typography variant="subtitle2" fontWeight={600} color="inherit">{step.label}</Typography>
       <Typography variant="body2" color="inherit" sx={{ mt: 0.35, lineHeight: 1.35 }}>
         {JOURNEY_STEP_EXPLANATIONS[step.key] || 'Этап движения заявки и связанных документов.'}
       </Typography>
@@ -304,9 +304,9 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
       sx={{
         mb: 1,
         overflow: 'hidden',
-        borderRadius: 3,
+        borderRadius: '14px',
         borderColor: selected ? 'primary.main' : 'divider',
-        boxShadow: selected ? (theme) => `0 8px 24px ${alpha(theme.palette.primary.main, 0.1)}` : 'none',
+        boxShadow: 'none',
       }}
     >
       <ButtonBase
@@ -318,7 +318,7 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
           minHeight: 44,
           p: { xs: 1.25, sm: 1.5 },
           textAlign: 'start',
-          borderRadius: 3,
+          borderRadius: '14px',
           '&:focus-visible': {
             outline: '3px solid',
             outlineColor: 'primary.main',
@@ -329,7 +329,7 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
         <Stack spacing={1.25}>
           <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={0.75}>
             <Box sx={{ minWidth: 0 }}>
-              <Typography variant="subtitle1" fontWeight={850} sx={{ overflowWrap: 'anywhere' }}>
+              <Typography variant="subtitle1" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                 {item.request_number || 'Заявка без входящего номера'}
               </Typography>
               <Typography variant="caption" color="text.secondary">
@@ -342,8 +342,8 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
           <Box
             sx={{
               p: 1,
-              borderRadius: 2.5,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.045),
+              borderRadius: '8px',
+              bgcolor: 'action.hover',
             }}
           >
             <Typography variant="body2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>
@@ -352,7 +352,7 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
             <Box sx={{ mt: 1 }}><ConstructionRequestJourney request={item} compact /></Box>
           </Box>
           <Stack direction="row" spacing={0.75} alignItems="flex-start">
-            <Inventory2OutlinedIcon fontSize="small" color="action" sx={{ mt: 0.15, flexShrink: 0 }} />
+            <Inventory2OutlinedIcon fontSize="small" sx={{ color: 'text.secondary', mt: 0.15, flexShrink: 0 }} />
             <Box sx={{ minWidth: 0 }}>
               {nomenclature.slice(0, 3).map((position, index) => (
                 <Typography key={`${position.name}-${index}`} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
@@ -483,11 +483,11 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
         </Button>
       ) : null}
       {error ? <Paper role="alert" sx={{ p: 1.5, bgcolor: 'warning.main', color: 'warning.contrastText' }}>{error}</Paper> : null}
-      <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2.25 }, borderRadius: 3.5 }}>
+      <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2.25 }, borderRadius: '14px' }}>
         <Stack spacing={1.5}>
           <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={1}>
             <Box sx={{ minWidth: 0 }}>
-              <Typography component={showBack ? 'h1' : 'h2'} variant="h5" fontWeight={900} sx={{ overflowWrap: 'anywhere' }}>
+              <Typography component={showBack ? 'h1' : 'h2'} variant="h5" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                 {request.request_number || 'Заявка без входящего номера'}
               </Typography>
               <Typography color="text.secondary">{positionsLabel(request.positions_total)}</Typography>
@@ -499,15 +499,12 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
             sx={{
               p: { xs: 1.25, sm: 1.5 },
               borderInlineStart: '4px solid',
-              borderColor: request.stage?.key === 'fulfilled' ? 'success.main' : 'primary.main',
-              borderRadius: 2.5,
-              bgcolor: (theme) => alpha(
-                request.stage?.key === 'fulfilled' ? theme.palette.success.main : theme.palette.primary.main,
-                theme.palette.mode === 'dark' ? 0.13 : 0.055,
-              ),
+              borderColor: 'divider',
+              borderRadius: '10px',
+              bgcolor: 'action.hover',
             }}
           >
-            <Typography variant="subtitle1" fontWeight={900}>{state.label}</Typography>
+            <Typography variant="subtitle1" fontWeight={600}>{state.label}</Typography>
             <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{state.description}</Typography>
             {state.date || state.document_number ? (
               <Typography variant="caption" color="text.secondary">
@@ -521,12 +518,12 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
             aria-labelledby="construction-request-journey-title"
             sx={{
               p: { xs: 1.25, sm: 1.75 },
-              borderRadius: 3,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.045),
+              borderRadius: '14px',
+              bgcolor: 'action.hover',
             }}
           >
             <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={0.25} sx={{ mb: 1.5 }}>
-              <Typography id="construction-request-journey-title" component="h3" variant="subtitle1" fontWeight={850}>
+              <Typography id="construction-request-journey-title" component="h3" variant="subtitle1" fontWeight={600}>
                 Путь заявки
               </Typography>
               <Typography variant="caption" color="text.secondary">Общий для всей номенклатуры</Typography>
@@ -551,9 +548,9 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
         </Stack>
       </Paper>
 
-      <Paper component="section" variant="outlined" aria-labelledby="construction-request-items-title" sx={{ overflow: 'hidden', borderRadius: 3.5 }}>
+      <Paper component="section" variant="outlined" aria-labelledby="construction-request-items-title" sx={{ overflow: 'hidden', borderRadius: '14px' }}>
         <Box sx={{ p: { xs: 1.5, sm: 2 } }}>
-          <Typography id="construction-request-items-title" component="h2" variant="h6" fontWeight={850}>Номенклатура</Typography>
+          <Typography id="construction-request-items-title" component="h2" variant="h6" fontWeight={600}>Номенклатура</Typography>
           <Typography variant="body2" color="text.secondary">
             {positionsLabel(request.positions_total)} · {items.length} уникальных наименований
           </Typography>
@@ -614,7 +611,7 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
                 </Typography>
               ) : null}
             </Box>
-            <Typography variant="body1" fontWeight={900} sx={{ whiteSpace: 'nowrap' }}>
+            <Typography variant="body1" fontWeight={600} sx={{ whiteSpace: 'nowrap' }}>
               {formatQuantity(item.qty_requested ?? item.quantity)} {item.unit || item.unit_name}
             </Typography>
           </Box>

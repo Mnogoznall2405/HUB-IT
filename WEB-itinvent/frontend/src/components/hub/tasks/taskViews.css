@@ -1,0 +1,117 @@
+.tv {
+  --new:#145cb4; --in_progress:#925008; --review:#7348be; --done:#057454; --late:#b42540;
+  height:100%; min-height:0; display:flex; flex-direction:column; color:var(--ink);
+  font-size:13px; font-variant-numeric:tabular-nums; container-type:inline-size;
+}
+.tv.dark {--new:#7bbfff; --in_progress:#ffc17a; --review:#c2a1ff; --done:#62d7ab; --late:#ff939d}
+.tv .tv-scroll {overflow:auto; min-height:0; padding:2px 6px 12px 1px; overscroll-behavior:contain}
+.tv-scroll > * + * {margin-top:10px}
+.tv .new {color:var(--new)}
+.tv .done {color:var(--done)}
+.tv .late {color:var(--late)}
+.tv .in_progress {color:var(--in_progress)}
+.tv .review {color:var(--review)}
+.tv :where(.tv-scroll) :where(button:not(.MuiButtonBase-root),input,select) {
+  font:inherit; color:inherit; text-align:left; background:transparent; min-width:0; border:0; padding:0;
+}
+.tv .tv-scroll :where(button):not(:disabled), .tv summary {cursor:pointer}
+.tv .tv-scroll button:not(:disabled):hover {background-color:var(--fill)}
+.tv .tv-scroll :focus-visible {outline:2px solid var(--new); outline-offset:-2px}
+.tv .tv-scroll :where(h3,strong,b) {font-size:13px; font-weight:700; margin:0}
+.tv .tv-scroll h3 {font-size:14px; display:flex; align-items:center; gap:7px}
+.tv .tv-scroll small {display:block; font-size:12px; color:var(--muted)}
+.tv .tv-scroll :where(span,button,section,div,strong,small) {min-width:0; overflow-wrap:anywhere}
+.tv .tv-scroll svg {width:16px; height:16px; flex:none; vertical-align:middle}
+.tv .tv-scroll .tv-link,.tv .tv-switch button,.tv .tv-scroll .tv-button,.tv .tv-scroll :is(input,select) {
+  padding:6px 9px; color:var(--new); font:inherit; font-weight:600; border:0; border-radius:7px; cursor:pointer; background:none;
+}
+.tv .tv-switch {display:flex; justify-content:flex-end; padding:0 6px 3px}
+.tv .tv-switch button:hover {background:var(--fill)}
+.tv .tv-scroll .tv-button,.tv .tv-scroll :is(input,select) {border:1px solid var(--line); background:var(--paper); color:var(--ink); max-width:240px}
+.tv .tv-scroll input {cursor:text}
+.tv .tv-scroll input::placeholder {color:var(--muted)}
+.tv .tv-pad {padding:13px}
+.tv .tv-box {background:var(--paper); border:1px solid var(--line); border-radius:9px}
+.tv .tv-inline,.tv .tv-tools {display:flex; align-items:center; gap:8px}
+.tv .tv-tools {flex-wrap:wrap}
+.tv .tv-spacer,.tv h3 + .tv-link {margin-left:auto}
+.tv .tv-seg {display:flex; flex-wrap:wrap; padding:3px; border-radius:9px; background:var(--fill); gap:2px}
+.tv .tv-seg button {font-weight:600; padding:6px 10px; border-radius:7px}
+.tv .tv-seg button[aria-pressed=true] {background:color-mix(in srgb,var(--new) 12%,var(--paper)); color:var(--new)}
+.tv .tv-empty {color:var(--muted); text-align:center; padding:14px; margin:0}
+.tv .tv-board,.tv .tv-week,.tv .tv-duo,.tv .tv-metrics {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px; align-items:start}
+.tv .tv-board {align-items:stretch}
+.tv .tv-lane {padding:7px; background:var(--fill); border-radius:9px; min-height:180px}
+.tv .tv-lane.allowed {box-shadow:inset 0 0 0 2px var(--new)}
+.tv .tv-lane h3 {padding:4px 5px 9px}
+.tv .tv-lane h3 small {margin-left:auto}
+.tv .tv-tile {margin-bottom:8px; content-visibility:auto; contain-intrinsic-size:auto 166px}
+.tv .tv-tile:hover {border-color:color-mix(in srgb,var(--new) 55%,var(--line))}
+.tv .tv-tile .tv-card {padding:11px; display:grid; gap:10px; width:100%; border-radius:9px}
+.tv .tv-tile[draggable=true] .tv-card {cursor:grab}
+.tv .tv-card small:first-child {display:flex; justify-content:space-between}
+.tv .tv-card .tv-inline:last-child {font-size:12px; font-weight:600}
+.tv .tv-tile .tv-tools {border-top:1px solid var(--line); padding:2px 9px; font-size:12px; font-weight:650}
+.tv .tv-tile .tv-tools .tv-link {color:var(--muted)}
+.tv .tv-person {display:grid; place-items:center; flex:none; border-radius:50%; font-style:normal; color:var(--new); background:color-mix(in srgb,currentColor 13%,transparent); width:29px; height:29px; font-size:11px; font-weight:700}
+.tv summary {padding:12px; font-weight:650}
+.tv .tv-scroll :is(.tv-group,.tv-row,.tv-change) {display:grid; grid-template-columns:1.75fr .7fr 1fr .9fr; gap:10px; padding:12px; align-items:center; width:100%; border-top:1px solid var(--line)}
+.tv .tv-scroll .tv-change {grid-template-columns:1.4fr 1fr 1.4fr}
+.tv .tv-tag {border-radius:5px; background:color-mix(in srgb,currentColor 12%,transparent); width:fit-content; padding:3px 7px; font-size:12px; font-weight:650}
+.tv .tv-week {grid-template-columns:repeat(7,minmax(0,1fr)); align-items:stretch; gap:6px}
+.tv .tv-date {padding:7px; min-height:280px}
+.tv .tv-date .tv-tools {justify-content:space-between; padding-inline:4px}
+.tv .tv-date .tv-tools b {text-transform:capitalize}
+.tv .tv-date .tv-event {display:grid; width:100%; gap:4px; background:color-mix(in srgb,currentColor 9%,transparent); border-left:3px solid currentColor; padding:8px; font-size:11px; margin-top:7px; border-radius:6px}
+.tv .tv-date .tv-event strong {color:var(--ink); font-size:12px}
+.tv .current {background:color-mix(in srgb,var(--new) 7%,var(--paper)); border-color:var(--new)}
+.tv .tv-scroll .tv-timeline {display:grid; grid-template-columns:32% repeat(7,minmax(0,1fr)); width:100%; border-bottom:1px solid var(--line)}
+.tv .tv-timeline > :is(b,span) {grid-row:1; padding:10px; border-right:1px solid var(--line)}
+.tv .tv-timeline > span:not(:first-child) {text-align:center}
+.tv .tv-timeline i {grid-row:1; align-self:center; margin:3px; background:currentColor; opacity:.84; border-radius:5px; height:18px}
+.tv .tv-filters {padding:7px}
+.tv .tv-metrics {gap:0; align-items:stretch}
+.tv .tv-metrics button {padding:12px 16px; font-weight:600; border-radius:9px}
+.tv .tv-metrics button b {display:block; font-size:25px; line-height:1.45}
+.tv .tv-duo {grid-template-columns:minmax(0,1.42fr) minmax(0,1fr); align-items:stretch}
+.tv .tv-bars {display:flex; gap:4px; margin:12px 0}
+.tv .tv-bars > div {flex:1; text-align:center}
+.tv .tv-bars > div > div {display:flex; justify-content:center; height:135px; gap:2px; padding-top:19px; background:linear-gradient(var(--line) 1px,transparent 1px) left bottom / 100% 33.333%}
+.tv .tv-bars small {margin-top:6px}
+.tv .tv-bars button {position:relative; flex:1; max-width:32px; border-radius:4px; display:flex; align-items:end}
+.tv .tv-bars button span {width:100%; position:relative; border-radius:4px 4px 0 0; background:currentColor}
+.tv .tv-bars button b {position:absolute; inset:-18px -3px auto; font-size:11px; text-align:center}
+.tv .tv-foot {border-top:1px solid var(--line); padding-top:7px; justify-content:space-between}
+.tv .tv-foot b {font-size:12px}
+.tv .tv-donut {display:flex; align-items:center; gap:18px; min-height:182px}
+.tv .tv-donut > div {width:min(42%,145px); aspect-ratio:1; border-radius:50%; display:grid; place-items:center}
+.tv .tv-donut > div > span {width:79%; height:79%; background:var(--paper); border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center; font-size:24px; font-weight:700}
+.tv .tv-donut section {flex:1}
+.tv .tv-donut button {width:100%; display:flex; align-items:center; padding:8px 3px; gap:7px}
+.tv .tv-donut button b {margin-left:auto}
+.tv .tv-scroll .tv-group {grid-template-columns:1.4fr 1fr repeat(3,.68fr); text-align:right}
+.tv .tv-group > :first-child {text-align:left}
+.tv .tv-meter {display:flex; height:9px; background:var(--fill); border-radius:6px; overflow:hidden}
+.tv .tv-meter i {background:var(--late)}
+.tv .tv-meter i+i {background:var(--new)}
+.tv .tv-advice {background:linear-gradient(115deg,color-mix(in srgb,var(--new) 11%,var(--paper)),var(--paper))}
+.tv .tv-advice h3 svg {color:var(--new)}
+.tv .tv-advice button {width:100%; padding:8px 4px; border-top:1px solid var(--line); margin-top:6px}
+@container(max-width:980px){
+  .tv .tv-week {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .tv .tv-date {min-height:145px}
+  .tv .tv-board {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tv .tv-duo {grid-template-columns:1fr}
+}
+@container(max-width:750px){
+  .tv .tv-metrics,.tv .tv-week {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tv .tv-scroll .tv-row,.tv .tv-scroll .tv-change {grid-template-columns:1fr 1fr}
+  .tv .tv-scroll .tv-group {grid-template-columns:1.2fr repeat(3,.7fr)}
+  .tv .tv-group>:nth-child(2) {display:none}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .tv-scroll {animation:tv-enter .16s ease-out}
+  .tv .tv-tile {transition:border-color .15s ease}
+  .tv .tv-bars button span {transition:height .25s ease-out}
+  @keyframes tv-enter {from{opacity:.5;transform:translateY(3px)}}
+}

@@ -19,7 +19,6 @@ import PhoneIphoneOutlinedIcon from '@mui/icons-material/PhoneIphoneOutlined';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import { useNotification } from '../../../contexts/NotificationContext';
 import { getChatNotificationState, subscribeChatNotificationState } from '../../../lib/chatNotifications';
-import { isNativeShellRuntime } from '../../../lib/platform';
 import {
   applyPwaUpdate,
   getPwaInstallState,
@@ -32,9 +31,6 @@ import { formatDateTime } from '../accountUserModel';
 import SectionCard from '../shared/SectionCard';
 
 export default function HubItPwaSettingsCard() {
-
-  if (isNativeShellRuntime()) return null;
-
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -156,7 +152,6 @@ export default function HubItPwaSettingsCard() {
   return (
     <SectionCard
       title="Приложение HUB-IT"
-      description="Установка, обновления и push-уведомления."
       contentSx={{ p: 1.5 }}
       action={<Chip size="small" label={statusLabel} color={installState.installed ? 'success' : 'default'} />}
     >
@@ -187,7 +182,7 @@ export default function HubItPwaSettingsCard() {
             </Box>
             <Stack spacing={0.45} sx={{ minWidth: 0 }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-                HUB-IT как приложение
+                Установка из браузера
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
                 {installState.installed
@@ -217,7 +212,7 @@ export default function HubItPwaSettingsCard() {
           justifyContent="flex-end"
           flexWrap="wrap"
         >
-          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+          <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" sx={{ '& > button': { flexGrow: { xs: 1, sm: 0 } } }}>
             <Button
               variant={installState.installed ? 'outlined' : 'contained'}
               startIcon={<GetAppOutlinedIcon />}
@@ -258,7 +253,7 @@ export default function HubItPwaSettingsCard() {
             '&::before': { display: 'none' },
           }}
         >
-          <AccordionSummary expandIcon={<ExpandMoreOutlinedIcon />}>
+          <AccordionSummary expandIcon={<ExpandMoreOutlinedIcon sx={{ color: 'text.secondary' }} />} sx={{ '& .MuiAccordionSummary-content': { my: 0.75 } }}>
             <Box>
               <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
                 Диагностика HUB-IT

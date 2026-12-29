@@ -20,14 +20,34 @@ import {
   Typography,
 } from '@mui/material';
 import { readFirst } from './databaseRecordModel';
-import { compareQtyBreakdown, resolveHubRowStatus } from './employeeCompareModel';
+import { compareQtyBreakdown, projectDescription, projectLabel, projectResult, resolveHubRowStatus } from './employeeCompareModel';
 import { formatWarehouseQty } from './warehouse1cShared';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import HistoryIcon from '@mui/icons-material/History';
 import EquipmentCurrentActIndicator from './EquipmentCurrentActIndicator';
 import EquipmentPhotoIndicator from './EquipmentPhotoIndicator';
-import { hubItemDatabaseMeta } from './employeeCompareFormat';
+import { employeePartNo, hubItemDatabaseMeta } from './employeeCompareFormat';
+
+function ProjectNote({ item, maps }) {
+  const result = projectResult(maps?.project, item);
+  const label = projectLabel(result);
+  if (!label) return null;
+  const description = projectDescription(result);
+  return (
+    <Tooltip title={description} describeChild arrow>
+      <Typography
+        variant="caption"
+        noWrap
+        tabIndex={description ? 0 : undefined}
+        color={result.status === 'match' && !result.code_changed && result.owner_match !== false ? 'success.main' : 'warning.main'}
+        sx={{ display: 'block', width: 'fit-content', maxWidth: '100%', cursor: description ? 'help' : undefined }}
+      >
+        {label}
+      </Typography>
+    </Tooltip>
+  );
+}
 
 export function CompareQtyNote({ breakdown }) {
   if (!breakdown) return null;
@@ -113,11 +133,12 @@ export function HubEquipmentMobileRow({
   const type = readFirst(item, ['TYPE_NAME', 'type_name'], '');
   const serial = readFirst(item, ['SERIAL_NO', 'serial_no', 'HW_SERIAL_NO', 'hw_serial_no'], '-');
   const partNo = readFirst(item, ['PART_NO', 'part_no'], '-');
-  const rowStatus = partNo !== '-' ? resolveHubRowStatus(partNo, compareMaps) : null;
+  const rowStatus = resolveHubRowStatus(partNo, compareMaps, item);
   const { databaseId } = hubItemDatabaseMeta(item);
   const openMeta = databaseId ? { databaseId } : {};
   const canOpen = Boolean(onOpenInvNo && invNo && invNo !== '-');
-  const hasDetails = Boolean(type) || (serial && serial !== '-') || (partNo && partNo !== '-');
+  const displayPartNo = employeePartNo(item);
+  const hasDetails = Boolean(type) || (serial && serial !== '-') || (displayPartNo && displayPartNo !== '-');
 
   return (
     <Box
@@ -159,6 +180,7 @@ export function HubEquipmentMobileRow({
           <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
             {model}
           </Typography>
+          <ProjectNote item={item} maps={compareMaps} />
           {rowStatus === 'diff' ? (
             <CompareQtyNote breakdown={compareQtyBreakdown(partNo, compareMaps)} />
           ) : null}
@@ -208,9 +230,9 @@ export function HubEquipmentMobileRow({
               Серийник: {serial}
             </Typography>
           ) : null}
-          {partNo && partNo !== '-' ? (
+          {displayPartNo && displayPartNo !== '-' ? (
             <Typography variant="caption" color="text.secondary">
-              Парт. №: {partNo}
+              Парт. №: {displayPartNo}
             </Typography>
           ) : null}
         </Stack>
@@ -390,7 +412,8 @@ export function HubEquipmentTable({
               {groupItems.map((item, index) => {
             const invNo = readFirst(item, ['INV_NO', 'inv_no'], '-');
             const partNo = readFirst(item, ['PART_NO', 'part_no'], '');
-            const rowStatus = resolveHubRowStatus(partNo, compareMaps);
+            const displayPartNo = employeePartNo(item) || '-';
+            const rowStatus = resolveHubRowStatus(partNo, compareMaps, item);
             const { databaseId } = hubItemDatabaseMeta(item);
             const openMeta = databaseId ? { databaseId } : {};
             const canOpen = Boolean(onOpenInvNo && invNo && invNo !== '-');
@@ -427,6 +450,7 @@ export function HubEquipmentTable({
                   <Box title={String(readFirst(item, ['MODEL_NAME', 'model_name'], '-'))} sx={twoLineTextSx}>
                     {readFirst(item, ['MODEL_NAME', 'model_name'], '-')}
                   </Box>
+                  <ProjectNote item={item} maps={compareMaps} />
                   {rowStatus === 'diff' ? (
                     <CompareQtyNote breakdown={compareQtyBreakdown(partNo, compareMaps)} />
                   ) : null}
@@ -438,7 +462,7 @@ export function HubEquipmentTable({
                 </TableCell>
                 <TableCell><Box title={String(readFirst(item, ['TYPE_NAME', 'type_name'], '-'))} sx={identifierSx}>{readFirst(item, ['TYPE_NAME', 'type_name'], '-')}</Box></TableCell>
                 <TableCell><Box title={String(readFirst(item, ['SERIAL_NO', 'serial_no', 'HW_SERIAL_NO', 'hw_serial_no'], '-'))} sx={identifierSx}>{readFirst(item, ['SERIAL_NO', 'serial_no', 'HW_SERIAL_NO', 'hw_serial_no'], '-')}</Box></TableCell>
-                <TableCell><Box title={String(readFirst(item, ['PART_NO', 'part_no'], '-'))} sx={identifierSx}>{readFirst(item, ['PART_NO', 'part_no'], '-')}</Box></TableCell>
+                <TableCell><Box title={displayPartNo} sx={identifierSx}>{displayPartNo}</Box></TableCell>
                 <TableCell align="center" onClick={(event) => event.stopPropagation()}>
                   <Stack direction="row" spacing={0.25} justifyContent="center" alignItems="center">
                     <EquipmentPhotoIndicator

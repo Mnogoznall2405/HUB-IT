@@ -40,6 +40,7 @@ import SearchOutlinedIcon from '@mui/icons-material/SearchOutlined';
 import DeleteOutlineOutlinedIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import VisibilityOffOutlinedIcon from '@mui/icons-material/VisibilityOffOutlined';
+import { usePanelReveal } from '../components/brand/FlowMotion';
 import MainLayout from '../components/layout/MainLayout';
 import MobileShellPageHeader from '../components/layout/MobileShellPageHeader';
 import PageTopBar from '../components/layout/PageTopBar';
@@ -1219,6 +1220,8 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
   const [assignmentCapability, setAssignmentCapability] = useState(null);
   const [assignmentNotice, setAssignmentNotice] = useState(null);
   const [scope, setScope] = useState('inbox');
+  const [visibleScope, setVisibleScope] = useState('inbox');
+  const tasksPanel = usePanelReveal(visibleScope);
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
   const [tasks, setTasks] = useState([]);
@@ -1367,6 +1370,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       if (cached) {
         usedCache = true;
         loadedRequestKey.current = requestKey;
+        setVisibleScope(scope);
         setTasks(cached.items);
         setTruncated(cached.truncated);
         setLastUpdatedAt(cached.as_of);
@@ -1405,6 +1409,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
         setProfile((current) => current?.configured
           ? { ...current, status: 'valid', last_error_code: null } : current);
         loadedRequestKey.current = requestKey;
+        setVisibleScope(scope);
         const items = Array.isArray(result?.items) ? result.items : [];
         const nextTruncated = Boolean(result?.truncated);
         const asOf = String(result?.as_of || '');
@@ -1422,7 +1427,12 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
       } catch (error) {
         if (requestSequence.current !== requestId) return;
         const resolved = resolveDocflowError(error, 'Не удалось загрузить задания из 1С.');
-        if (!usedCache && !sameParameters && !tasksLengthRef.current) setTasks([]);
+        if (!usedCache && !sameParameters) {
+          loadedRequestKey.current = '';
+          setTasks([]);
+          setTruncated(false);
+          setLastUpdatedAt('');
+        }
         if (!handleConnectionError(resolved, login)) setTasksError(resolved);
       } finally {
         if (inFlightRequest.current?.promise === promise) inFlightRequest.current = null;
@@ -2287,6 +2297,8 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                       <IconButton
                         onClick={() => void loadTasks({ force: true, manual: true })}
                         disabled={tasksLoading}
+                        className="hub-refresh"
+                        aria-busy={tasksLoading}
                         aria-label="Обновить задания"
                         size="small"
                         sx={{ width: 30, height: 30, border: isMobile ? 0 : 1, borderColor: 'divider' }}
@@ -2404,6 +2416,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                   <ToggleButtonGroup
                     exclusive
                     size="small"
+                    className="hub-filter-group"
                     value={scope}
                     onChange={(_, value) => value && setScope(value)}
                     disabled={tasksLoading}
@@ -2456,12 +2469,11 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                           whiteSpace: 'nowrap',
                           fontSize: { xs: '0.75rem', sm: '0.8125rem' },
                           lineHeight: 1.15,
-                          fontWeight: 600,
+                          fontWeight: 700,
                           textTransform: 'none',
                           color: idleText,
                           bgcolor: 'transparent',
                           opacity: 1,
-                          transition: 'background-color 120ms ease, color 120ms ease',
                           '&:hover': {
                             color: hoverText,
                             bgcolor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
@@ -2469,7 +2481,6 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                           '&.Mui-selected': {
                             color: selectedText,
                             bgcolor: selectedBg,
-                            fontWeight: 700,
                             '&:hover': {
                               color: selectedText,
                               bgcolor: selectedHoverBg,
@@ -2536,7 +2547,16 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                     </IconButton>}
                   </Box>
                 </Stack>
-                <Divider sx={{ flexShrink: 0 }} />
+                <Box sx={{ position: 'relative', flexShrink: 0 }}>
+                  <Divider />
+                  {tasksLoading && tasks.length > 0 ? (
+                    <LinearProgress
+                      className="hub-progress"
+                      aria-label="Обновляем задания"
+                      sx={{ position: 'absolute', insetInline: 0, top: 0, height: 3, pointerEvents: 'none' }}
+                    />
+                  ) : null}
+                </Box>
 
                 {visibleTasks.length > 0 || (!tasksLoading && !tasksError && tasks.length > 0 && hasActiveSearch) ? (
                   <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ px: { xs: 1.1, sm: 1.75 }, py: 0.45, flexShrink: 0 }}>
@@ -2550,9 +2570,10 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
                     ) : null}
                   </Stack>
                 ) : null}
-                {tasksLoading && tasks.length > 0 ? <LinearProgress aria-label="Обновляем задания" sx={{ flexShrink: 0 }} /> : null}
 
                 <Box
+                  ref={tasksPanel}
+                  aria-busy={tasksLoading}
                   sx={{
                     flex: 1,
                     minHeight: 0,
@@ -2606,7 +2627,7 @@ export default function Docflow({ assistantTaskRef = '', assistantAccount, onAss
 
                   {visibleTasks.length > 0 ? (
                     <>
-                      <DocflowTaskList tasks={visibleTasks} onOpen={openTask} />
+                      <DocflowTaskList tasks={visibleTasks} onOpen={openTask} disabled={scope !== visibleScope} />
                       {truncated && !hasActiveSearch ? (
                         <Alert severity="info" sx={{ m: 1.5 }}>Показаны первые 50 заданий. Уточните поиск.</Alert>
                       ) : null}

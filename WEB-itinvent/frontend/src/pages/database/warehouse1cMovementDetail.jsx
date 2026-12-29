@@ -312,7 +312,7 @@ export function MovementDetailDialog({
  * Returns dialogProps for MovementDetailDialog and preview state for
  * MailAttachmentPreviewDialog.
  */
-export function useMovementDetail() {
+export function useMovementDetail(branchNo) {
   const [open, setOpen] = useState(false);
   const [row, setRow] = useState(null);
   const [data, setData] = useState(null);
@@ -347,7 +347,7 @@ export function useMovementDetail() {
     setPreviewingFileRef('');
     setLoading(true);
     setOpen(true);
-    warehouse1cAPI.getMovementDetail(rowValue.registrar_ref)
+    warehouse1cAPI.getMovementDetail(rowValue.registrar_ref, ...(branchNo ? [branchNo] : []))
       .then((detailData) => {
         if (detailSequenceRef.current !== sequence) return;
         setData(detailData);
@@ -360,7 +360,7 @@ export function useMovementDetail() {
       .finally(() => {
         if (detailSequenceRef.current === sequence) setLoading(false);
       });
-  }, []);
+  }, [branchNo]);
 
   const revokeFilePreviewUrl = useCallback(() => {
     if (filePreviewUrlRef.current && typeof window !== 'undefined' && window.URL?.revokeObjectURL) {
@@ -383,7 +383,7 @@ export function useMovementDetail() {
     if (!registrarRef || !fileRef) return;
     setDownloadingFileRef(fileKey);
     try {
-      const response = await warehouse1cAPI.downloadMovementFile(registrarRef, fileRef);
+      const response = await warehouse1cAPI.downloadMovementFile(registrarRef, fileRef, ...(branchNo ? [branchNo] : []));
       downloadBlobResponse(response, file?.name || 'file.bin');
     } catch (err) {
       console.error('Failed to download movement file:', err);
@@ -391,7 +391,7 @@ export function useMovementDetail() {
     } finally {
       setDownloadingFileRef('');
     }
-  }, []);
+  }, [branchNo]);
 
   const previewFile = useCallback(async (registrarRef, file) => {
     const fileRef = String(file?.ref || '').trim();
@@ -416,6 +416,7 @@ export function useMovementDetail() {
         registrarRef,
         file,
         api: warehouse1cAPI,
+        branchNo,
         createObjectUrl: (blob) => {
           const objectUrl = typeof window !== 'undefined' && window.URL?.createObjectURL
             ? window.URL.createObjectURL(blob)
@@ -443,7 +444,7 @@ export function useMovementDetail() {
     } finally {
       if (filePreviewSequenceRef.current === sequence) setPreviewingFileRef('');
     }
-  }, [revokeFilePreviewUrl]);
+  }, [branchNo, revokeFilePreviewUrl]);
 
   const previewDownload = useCallback(() => {
     if (filePreview?.blob instanceof Blob) {

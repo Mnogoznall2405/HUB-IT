@@ -6,6 +6,7 @@ import { exportEmployeeEquipmentWorkbook } from './employeeEquipmentExcel';
 // Excel export of the currently visible (filtered/sorted) dialog contents.
 // Loads up to 500 movements on demand when the movements tab was never opened.
 export default function useEmployeeEquipmentExport({
+  branchNo,
   canViewWarehouse1C,
   compareMaps,
   employeeName,
@@ -41,6 +42,7 @@ export default function useEmployeeEquipmentExport({
       if (canViewWarehouse1C && warehouseInfo?.ref && !movementsLoaded) {
         try {
           const data = await warehouse1cAPI.getWarehouseMovements({
+            branchNo,
             warehouseRef: warehouseInfo.ref,
             limit: 500,
             dateFrom: movementsDateFrom,
@@ -85,6 +87,7 @@ export default function useEmployeeEquipmentExport({
     typeFilter,
     visibleHubItems,
     visibleWarehouseBalances,
+    branchNo,
     warehouseInfo?.name,
     warehouseInfo?.ref,
     warehouseLoaded,

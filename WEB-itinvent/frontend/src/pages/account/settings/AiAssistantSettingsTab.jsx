@@ -1,6 +1,7 @@
-import { Grid } from '@mui/material';
+import { Box } from '@mui/material';
 import AiPersonalMemoryManager from '../../../components/chat/AiPersonalMemoryManager';
 import useAiPersonalMemory from '../../../components/chat/useAiPersonalMemory';
+import { personalPanelsSx } from '../shared/personalLayout';
 import SectionCard from '../shared/SectionCard';
 
 // AG: the user's own AI settings. The personal memory is managed here as in ChatGPT
@@ -9,16 +10,13 @@ import SectionCard from '../shared/SectionCard';
 export default function AiAssistantSettingsTab() {
   const memory = useAiPersonalMemory({ available: true });
   return (
-    <Grid container spacing={1.25} sx={{ minHeight: 0 }}>
-      <Grid item xs={12}>
-        <SectionCard
-          title="Личная память ассистента"
-          description="Предпочтения и рабочие факты, которые HUB Ассистент помнит между диалогами. Если ответ их учёл, под ним стоит пометка «Учтена личная память»."
-          contentSx={{ p: 1.5 }}
-        >
-          <AiPersonalMemoryManager memory={memory} available />
-        </SectionCard>
-      </Grid>
-    </Grid>
+    <Box sx={personalPanelsSx}>
+      <SectionCard
+        title="Личная память ассистента"
+        description="Если ассистент использовал сохранённые факты, под ответом появится пометка «Учтена личная память»."
+      >
+        <AiPersonalMemoryManager memory={memory} available settings />
+      </SectionCard>
+    </Box>
   );
 }

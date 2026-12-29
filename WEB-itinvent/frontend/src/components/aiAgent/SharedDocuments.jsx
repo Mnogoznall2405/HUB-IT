@@ -21,7 +21,7 @@ import {
   sha256Hex,
   uploadDigestedAssistantDocument,
 } from '../../api/assistantDocumentTransfer';
-import { documentCandidates } from '../../lib/opencodeDocumentCandidates';
+import { historyDocuments } from '../../lib/opencodeHistoryDocuments';
 import { BROWSER_ACCOUNT_EVENT, captureBrowserAccountSession } from '../../lib/browserAccountSession';
 import { savedDocumentDigestPrefix } from '../../lib/pinnedSavedDocument';
 
@@ -59,7 +59,7 @@ const curatedMessage = (error) => {
  * picks a path, a shell action or a filename. Reads happen exclusively on explicit
  * user clicks, guarded by the live account session.
  */
-export default function SharedDocuments({ getController, sessionId, userId, onChoose, disabled = false, uploads = [], onChooseUpload, onChooserOpen }) {
+export default function SharedDocuments({ attachmentLabel = 'Прикрепить к письму', getController, sessionId, userId, onChoose, disabled = false, uploads = [], onChooseUpload, onChooserOpen, renderTrigger, reuseAssistantCopy = false }) {
   const [open, setOpen] = useState(false);
   const [phase, setPhase] = useState('idle');
   const [rows, setRows] = useState([]);
@@ -127,7 +127,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
           setListError(LOAD_ERROR);
           return;
         }
-        setRows(documentCandidates(data, sessionId).slice(0, MAX_CANDIDATES));
+        setRows(historyDocuments(data, sessionId).slice(0, MAX_CANDIDATES));
         setPhase('ready');
       })
       .catch(() => {
@@ -203,6 +203,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
         const data = await uploadDigestedAssistantDocument({
           bytes,
           fileName: doc.fileName,
+          sharedDigest: reuseAssistantCopy ? doc.sha256 : undefined,
           retentionDays: 7,
           signal: abort.signal,
           accountSession,
@@ -225,7 +226,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
       controllersRef.current.delete(doc.key);
       if (mountedRef.current) setBusyKey((current) => (current === doc.key ? '' : current));
     });
-  }, [busyKey, retrieveVerified, userId, accountMatches, uncertain]);
+  }, [busyKey, retrieveVerified, userId, accountMatches, uncertain, reuseAssistantCopy]);
 
   const closeDialog = useCallback(() => {
     if (busyKey) return;
@@ -234,7 +235,9 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
 
   return (
     <>
-      <Button size="small" onClick={openDialog} disabled={disabled}>{onChoose ? 'Выбрать документ диалога' : 'Документы диалога'}</Button>
+      {renderTrigger ? renderTrigger(openDialog) : (
+        <Button size="small" onClick={openDialog} disabled={disabled}>{onChoose ? 'Выбрать документ диалога' : 'Документы диалога'}</Button>
+      )}
       <Dialog open={open} onClose={closeDialog} maxWidth="sm" fullWidth
         PaperProps={{ sx: { borderRadius: '14px', m: { xs: 1.5, sm: 4 }, width: '100%' } }}>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1.5 }}>
@@ -266,7 +269,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
                   <Stack direction="row" spacing={1} sx={{ mt: 0.5, flexWrap: 'wrap' }} useFlexGap>
                     <Button size="small" variant="contained" disabled={disabled}
                       sx={{ minHeight: { xs: 44, sm: 36 }, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 } }}
-                      aria-label={`Прикрепить к письму: ${row.fileName} · ${order + 1}`}
+                      aria-label={`${attachmentLabel}: ${row.fileName} · ${order + 1}`}
                       onClick={(event) => {
                         // Same trusted-click contract as the generated rows: only the exact
                         // immutable approved bytes of this row reach the common upload flow.
@@ -274,7 +277,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
                         onChooseUpload?.(event, row, order);
                         closeDialog();
                       }}>
-                      Прикрепить к письму
+                      {attachmentLabel}
                     </Button>
                   </Stack>
                 </ListItem>
@@ -314,7 +317,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
                             onChoose(event, { fileId: saved[doc.key].fileId, sha256: doc.sha256, fileName: doc.fileName, size: doc.size });
                             closeDialog();
                           }}>
-                          Прикрепить к письму
+                          {attachmentLabel}
                         </Button>
                       ) : (
                         <Suspense fallback={null}>
@@ -339,7 +342,7 @@ export default function SharedDocuments({ getController, sessionId, userId, onCh
                     ) : (
                       <Button size="small" variant="outlined" disabled={Boolean(busyKey) || Boolean(uncertain[doc.key])}
                         onClick={(event) => beginAction(event, doc, 'save')}>
-                        Сохранить в Мои файлы на 7 дней
+                        Сохранить в «Мои файлы»
                       </Button>
                     )}
                   </Stack>

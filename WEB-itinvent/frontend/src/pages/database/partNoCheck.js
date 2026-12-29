@@ -10,16 +10,20 @@ export const normalizePartNoKey = (value) => String(value ?? '').trim().replace(
 
 export const readItemPartNo = (item) => String(item?.PART_NO ?? item?.part_no ?? '').trim();
 
-/** Реальные PART_NO загруженных строк: key → исходный текст (пустые, «-» и «нет в 1С» не проверяем). */
-export const collectPartNos = (groupedData) => {
+// Один и тот же код в разных филиалах может проверяться по разным справочникам.
+const branchKey = (item) => Number(item?.branch_no ?? item?.BRANCH_NO) || 0;
+const scopedKey = (branch, code) => branch ? JSON.stringify([branch, normalizePartNoKey(code)]) : normalizePartNoKey(code);
+
+export const collectPartNos = (groupedData, byBranch = false) => {
   const result = new Map();
   Object.values(groupedData || {}).forEach((locations) => {
     Object.values(locations || {}).forEach((items) => {
       (items || []).forEach((item) => {
         const text = readItemPartNo(item);
         if (!isUsableHubPartNo(text)) return;
-        const key = normalizePartNoKey(text);
-        if (key && !result.has(key)) result.set(key, text);
+        const branch = byBranch ? branchKey(item) : 0;
+        const key = scopedKey(branch, text);
+        if (key && !result.has(key)) result.set(key, byBranch ? { text, branch } : text);
       });
     });
   });
@@ -27,49 +31,56 @@ export const collectPartNos = (groupedData) => {
 };
 
 /** true — PART_NO есть, но в номенклатуре 1С такого кода нет (проверка отработала). */
-export const isPartNoMissingIn1C = (missingPartNos, partNo) => {
+export const isPartNoMissingIn1C = (missingPartNos, partNo, item) => {
   if (!missingPartNos || !missingPartNos.size || !isUsableHubPartNo(partNo)) return false;
-  return missingPartNos.has(normalizePartNoKey(partNo));
+  return missingPartNos.has(scopedKey(branchKey(item), partNo));
 };
 
 /**
- * Проверка PART_NO загруженных строк по локальному снимку номенклатуры 1С порциями.
- * Пока снимок не готов или запрос упал, ничего не помечается (до смены базы повторов нет).
+ * Проверяем коды порциями в рамках одного филиала. Ошибка одной базы
+ * не должна помечать коды отсутствующими или останавливать другие филиалы.
  */
 export function useMissingPartNos({ dbKey = '', enabled = true, groupedData }) {
   const [missing, setMissing] = useState(() => new Set());
-  const stateRef = useRef({ checked: new Set(), stopped: false });
-  const partNos = useMemo(() => (enabled ? collectPartNos(groupedData) : new Map()), [enabled, groupedData]);
+  const stateRef = useRef(new Set());
+  const partNos = useMemo(() => (enabled ? collectPartNos(groupedData, true) : new Map()), [enabled, groupedData]);
 
   useEffect(() => {
-    stateRef.current = { checked: new Set(), stopped: false };
+    stateRef.current = new Set();
     setMissing(new Set());
   }, [dbKey, enabled]);
 
   useEffect(() => {
     const state = stateRef.current;
-    if (!enabled || state.stopped) return undefined;
-    const fresh = [...partNos].filter(([key]) => !state.checked.has(key));
+    if (!enabled) return undefined;
+    const fresh = [...partNos].filter(([key]) => !state.has(key));
     if (!fresh.length) return undefined;
     let cancelled = false;
     (async () => {
-      for (let start = 0; start < fresh.length; start += CHUNK_SIZE) {
-        const chunk = fresh.slice(start, start + CHUNK_SIZE);
-        let answer;
-        try {
-          answer = await warehousePartNoCheckAPI.check(chunk.map(([, text]) => text));
-        } catch {
-          state.stopped = true;
-          return;
+      const batches = new Map();
+      for (const [key, { text, branch }] of fresh) {
+        if (!batches.has(branch)) batches.set(branch, []);
+        batches.get(branch).push([key, text]);
+      }
+      for (const [branch, entries] of batches) {
+        for (let start = 0; start < entries.length; start += CHUNK_SIZE) {
+          if (cancelled) return;
+          const chunk = entries.slice(start, start + CHUNK_SIZE);
+          const codes = chunk.map(([, text]) => text);
+          let answer;
+          try {
+            answer = branch
+              ? await warehousePartNoCheckAPI.check(codes, branch)
+              : await warehousePartNoCheckAPI.check(codes);
+          } catch {
+            break;
+          }
+          if (cancelled) return;
+          if (!answer.available) break;
+          chunk.forEach(([key]) => state.add(key));
+          const absent = answer.missing.map((code) => scopedKey(branch, code));
+          if (absent.length) setMissing((prev) => new Set([...prev, ...absent]));
         }
-        if (cancelled) return;
-        if (!answer.available) {
-          state.stopped = true;
-          return;
-        }
-        chunk.forEach(([key]) => state.checked.add(key));
-        const absent = answer.missing.map(normalizePartNoKey).filter(Boolean);
-        if (absent.length) setMissing((prev) => new Set([...prev, ...absent]));
       }
     })();
     return () => { cancelled = true; };

@@ -1,3 +1,4 @@
+import { adminActionsSx, adminTableSx } from './adminLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import CheckIcon from '@mui/icons-material/Check';
@@ -163,7 +164,11 @@ function MyFilesStats({ canManageUsers = false, onOpenFiles }) {
 
   return (
     <Stack spacing={1.5}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+      <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' },
+        '& .MuiCard-root': { borderRadius: '12px', border: '1px solid', borderColor: 'divider', boxShadow: 'none' },
+        '& .MuiCardContent-root:last-child': { p: 1.25, overflowWrap: 'anywhere' },
+        '& .MuiTypography-h6': { fontSize: '1.1rem', fontWeight: 800 },
+      }}>
         <Card sx={{ flex: 1 }} elevation={1}>
           <CardContent sx={{ py: 1.25 }}>
             <Typography variant="caption" color="text.secondary">Всего файлов</Typography>
@@ -197,15 +202,16 @@ function MyFilesStats({ canManageUsers = false, onOpenFiles }) {
             <Typography variant="h6">{Number(totals.processing_queue || 0).toLocaleString('ru-RU')}</Typography>
           </CardContent>
         </Card>
-      </Stack>
+      </Box>
 
-      <Stack direction="row" spacing={1} alignItems="center" component="form" onSubmit={handleSearchSubmit}>
+      <Stack sx={adminActionsSx} component="form" onSubmit={handleSearchSubmit}>
         <TextField
           size="small"
           placeholder="Поиск по имени пользователя"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          sx={{ minWidth: 280 }}
+          sx={{ flex: '1 1 200px', minWidth: 0 }}
+          inputProps={{ 'aria-label': 'Поиск по имени пользователя' }}
           InputProps={{
             startAdornment: (
               <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>
@@ -215,7 +221,6 @@ function MyFilesStats({ canManageUsers = false, onOpenFiles }) {
         <IconButton aria-label="Обновить" onClick={() => void load()} disabled={loading}>
           <RefreshIcon fontSize="small" />
         </IconButton>
-        <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary">
           Пользователей с файлами: {stats.total}
         </Typography>
@@ -228,7 +233,7 @@ function MyFilesStats({ canManageUsers = false, onOpenFiles }) {
           Файлы пока ни у кого не загружены.
         </Typography>
       ) : (
-        <TableContainer>
+        <TableContainer sx={adminTableSx(['', 'Файлов', 'Занято', 'Лимит', 'Ссылок', 'Папок', 'Загрузки', 'Активность', ''], 1050, [1, 4, 9])}>
           <Table size="small">
             <TableHead>
               <TableRow>

@@ -374,9 +374,7 @@ export default function UsersTab({
       <SectionCard sx={{ flexShrink: 0 }} contentSx={{ p: 1.1 }}>
         <Stack spacing={1}>
           <Stack
-            direction={{ xs: 'column', xl: 'row' }}
-            spacing={1}
-            alignItems={{ xs: 'stretch', xl: 'center' }}
+            direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center"
           >
             <TextField
               fullWidth
@@ -388,16 +386,17 @@ export default function UsersTab({
               autoComplete="off"
               inputProps={{ autoComplete: 'off', spellCheck: 'false' }}
               InputProps={{ startAdornment: <SearchOutlinedIcon fontSize="small" sx={{ mr: 1, color: 'text.secondary' }} /> }}
-              sx={{ flex: 1, minWidth: 0 }}
+              sx={{ flex: '1 1 232px', minWidth: 0 }}
             />
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ flexShrink: 0 }}>
+            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
               <Button
                 variant={filtersExpanded || activeFilterCount ? 'contained' : 'outlined'}
+                aria-expanded={filtersExpanded}
                 onClick={() => setFiltersExpanded((prev) => !prev)}
                 endIcon={
                   <ExpandMoreOutlinedIcon
                     sx={{
-                      transition: 'transform 0.2s ease',
+                      '@media (prefers-reduced-motion: no-preference)': { transition: 'transform 0.2s ease' },
                       transform: filtersExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
                     }}
                   />
@@ -405,7 +404,7 @@ export default function UsersTab({
               >
                 {activeFilterCount ? `Фильтры (${activeFilterCount})` : 'Фильтры'}
               </Button>
-              <Button size="small" variant="outlined" startIcon={<AddOutlinedIcon />} onClick={openCreate}>
+              <Button size="small" variant="contained" startIcon={<AddOutlinedIcon />} onClick={openCreate}>
                 Новый пользователь
               </Button>
               {isAdmin ? (
@@ -491,26 +490,26 @@ export default function UsersTab({
             </Stack>
           </Collapse>
 
-          <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-            {activeFilterCount > 0
-              ? `Активных фильтров: ${activeFilterCount}. Найдено записей: ${filteredUsers.length}.`
-              : 'Клик по строке открывает редактор. Таблица остаётся плотной, детали вынесены в правую панель.'}
-          </Typography>
+          {activeFilterCount > 0 && (
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
+              Активных фильтров: {activeFilterCount}. Найдено записей: {filteredUsers.length}.
+            </Typography>
+          )}
         </Stack>
       </SectionCard>
 
       <Grid container spacing={0.85} sx={{ flexShrink: 0 }}>
-        <Grid item xs={12} sm={6} lg={3}>
+        <Grid item xs={6} sm={3}>
           <MetricTile compact icon={<GroupOutlinedIcon fontSize="small" />} label="Всего" value={metrics.total} caption="Учётные записи" />
         </Grid>
-        <Grid item xs={12} sm={6} lg={3}>
+        <Grid item xs={6} sm={3}>
           <MetricTile compact icon={<CheckCircleOutlineOutlinedIcon fontSize="small" />} label="Активные" value={metrics.active} caption="Могут войти" />
         </Grid>
-        <Grid item xs={12} sm={6} lg={3}>
+        <Grid item xs={6} sm={3}>
           <MetricTile compact icon={<ShieldOutlinedIcon fontSize="small" />} label="LDAP / AD" value={metrics.ldap} caption="Через AD" />
         </Grid>
-        <Grid item xs={12} sm={6} lg={3}>
-          <MetricTile compact icon={<TuneOutlinedIcon fontSize="small" />} label="Свои права" value={metrics.custom} caption="Custom permissions" />
+        <Grid item xs={6} sm={3}>
+          <MetricTile compact icon={<TuneOutlinedIcon fontSize="small" />} label="Свои права" value={metrics.custom} caption="Назначены вручную" />
         </Grid>
       </Grid>
 
@@ -524,18 +523,34 @@ export default function UsersTab({
         }}
       >
         <SectionCard
-          title="Список"
-          action={<Chip size="small" label={`${filteredUsers.length} записей`} />}
+          title="Учётные записи"
+          action={<Chip size="small" label={`Найдено ${filteredUsers.length}`} />}
           sx={{ minHeight: 0 }}
           contentSx={{ p: 0 }}
         >
           <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
-            <TableContainer sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+            <TableContainer sx={{ flex: 1, minHeight: 0, overflowY: 'auto', containerType: 'inline-size' }}>
               <Table
                 stickyHeader
                 size="small"
                 sx={{
-                  minWidth: 900,
+                  '& .MuiTableCell-body': { overflowWrap: 'anywhere' },
+                  // The editor and the pinned menu can both narrow the list on large displays.
+                  '@container (max-width: 990px)': {
+                    display: 'block', position: 'relative',
+                    '& thead': { display: 'block', position: 'absolute', top: 0, left: 0, width: 1, height: 1, clipPath: 'inset(50%)', overflow: 'hidden' },
+                    '& tbody': { display: 'block' },
+                    '& tbody tr': {
+                      display: 'grid', position: 'relative', gap: 1, p: 1.5,
+                      gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                      borderBottom: '1px solid', borderColor: 'divider',
+                    },
+                    '& tbody tr .MuiTableCell-body': { display: 'block', minWidth: 0, p: 0, border: 0 },
+                    '& tbody tr td:first-of-type': { gridColumn: '1 / -1', pr: 5 },
+                    '& tbody td:nth-of-type(3)': { gridColumn: 1, gridRow: 3 },
+                    '& tbody td:nth-of-type(4)': { gridColumn: 2, gridRow: 3 },
+                    '& tbody td:nth-of-type(6)': { position: 'absolute', top: 6, right: 6, width: 44 },
+                  },
                   '& .MuiTableCell-head': {
                     py: 0.55,
                     backgroundColor: ui.headerBandBg,
@@ -584,6 +599,8 @@ export default function UsersTab({
                 setPage(0);
               }}
               rowsPerPageOptions={USER_ROWS_PER_PAGE_OPTIONS}
+              sx={{ '& .MuiTablePagination-toolbar': { flexWrap: 'wrap', justifyContent: 'flex-end', px: 1 },
+                '& .MuiTablePagination-toolbar .MuiTablePagination-actions': { ml: 0.5 } }}
               labelRowsPerPage="Строк на странице"
               labelDisplayedRows={({ from, to, count }) => `${from}-${to} из ${count}`}
             />

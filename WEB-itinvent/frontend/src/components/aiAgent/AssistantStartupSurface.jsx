@@ -6,12 +6,9 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
+import HubOrb from '../brand/HubOrb';
 import { AssistantButton } from './AssistantControls';
 
-const gather = keyframes`
-  from { opacity: 0; transform: scale(1.13) rotate(-12deg); }
-  to { opacity: 1; transform: scale(1) rotate(0); }
-`;
 // Upstream OpenCode home-session skeleton sweep (packages/app/src/home/sessions/view.css).
 const skeletonSweep = keyframes`
   from { mask-position: 100% 0; }
@@ -22,44 +19,6 @@ const skeletonSweep = keyframes`
 const SKELETON_DELAY_MS = 400;
 // Upstream startup overlay: opacity 300 ms ease-out (packages/desktop/src/renderer/startup/machine.ts).
 export const STARTUP_FADE_MS = 300;
-
-function HubAiMark({ animate }) {
-  const host = useRef(null);
-  useEffect(() => {
-    const node = host.current;
-    if (!animate || !window.WebGL2RenderingContext || !window.ResizeObserver) return undefined;
-    let cancelled = false;
-    let dispose;
-    // The draft and the static sphere paint first. Never delay the GUI handoff for WebGL.
-    const frame = window.requestAnimationFrame(() => {
-      import('./assistantStartupOrb').then(({ mountOrb }) => {
-        if (!cancelled) dispose = mountOrb(node);
-      }).catch(() => { /* Keep the static sphere on unsupported GPUs or a missing chunk. */ });
-    });
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(frame);
-      dispose?.();
-    };
-  }, [animate]);
-
-  return (
-    <Box ref={host} aria-hidden="true" sx={{
-      position: 'relative', flexShrink: 0, width: { xs: 56, md: 'clamp(96px, 21vh, 204px)' }, aspectRatio: '1',
-      '&::before, &::after': { content: '""', position: 'absolute', borderRadius: '50%', pointerEvents: 'none' },
-      '&::before': { inset: '-32%', background: 'radial-gradient(circle, #28bfff38, transparent 70%)' },
-      '&::after': {
-        inset: '12%',
-        background: 'radial-gradient(circle at 30% 20%, #e5ffff, transparent 25%), radial-gradient(ellipse at 75% 30%, #00ecff, #1171fa 48%, #2623ab 76%, #63eaff)',
-        boxShadow: 'inset 0 0 6px #9dfaff, 0 0 14px #28afff44',
-      },
-      '& canvas': {
-        position: 'absolute', inset: 0, zIndex: 1, width: '100%', height: '100%',
-        pointerEvents: 'none', animation: `${gather} 450ms ease-out both`,
-      },
-    }} />
-  );
-}
 
 function StepIcon({ state, animate }) {
   // The step text already carries the state; every icon here is decorative. CircularProgress would
@@ -264,7 +223,7 @@ export default function AssistantStartupSurface({
       <Box sx={{ flex: '1 0 auto', display: 'flex', justifyContent: 'center', px: { xs: 2, md: 3 }, pt: { xs: 2, md: 'clamp(12px, 10vh, 96px)' }, pb: 3 }}>
         <Stack spacing={packageChoice ? 1.5 : 2.5} sx={{ width: '100%', maxWidth: packageChoice ? 560 : 880, minWidth: 0 }}>
           <Stack direction={{ xs: 'row', md: 'column' }} spacing={1.5} alignItems="center" justifyContent="center">
-            <HubAiMark animate={animate && !leaving} />
+            <HubOrb animate={animate && !leaving} />
             <Typography component="h1" sx={{ fontSize: 'clamp(24px, 4vw, 32px)', fontWeight: 650, letterSpacing: '-0.02em', lineHeight: 1.2 }}>
               HUB Assistant
             </Typography>

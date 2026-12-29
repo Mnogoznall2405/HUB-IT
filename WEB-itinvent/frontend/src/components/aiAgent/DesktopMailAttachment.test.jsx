@@ -33,6 +33,7 @@ const CONTENT = new Uint8Array([5, 4, 3, 2, 1, 0, 9, 8]);
 const CONTENT2 = new Uint8Array([11, 12, 13, 14, 15, 16, 17]);
 const CONTENT3 = new Uint8Array([21, 22, 23, 24]);
 const SESSIONS = '/my-files/upload-sessions';
+const COPY = '/my-files/assistant-copy';
 const ATTACH_URL = `/chat/ai/actions/desktop/${ACTION_ID}/attach-document`;
 
 const hexDigest = async (bytes) => {
@@ -108,10 +109,22 @@ const uploadButton = () => screen.getByRole('button', { name: /Сохранит�
 
 // Upload-session mock honoring the exact size/name of each individual request.
 // Reservations allocate sequential ids file-1, file-2, file-3 in call order.
-const installUploadFlow = () => {
+const installUploadFlow = (actionType = 'office.mail.send', reuse = false) => {
   const reserved = new Map();
   let counter = 0;
-  assistantApi.post.mockImplementation(async (url, body) => {
+  assistantApi.post.mockImplementation(async (url, body, config) => {
+    if (url === COPY) {
+      const probe = config.params.probe_only === true;
+      if (probe && !reuse) return { status: 204 };
+      const sha256 = config.headers['X-Content-SHA256'];
+      if (probe ? body != null : body.byteLength !== config.params.file_size || await hexDigest(body) !== sha256) {
+        throw new Error('Unverified document');
+      }
+      return { status: 200, data: {
+        id: 'file-' + (++counter), original_size_bytes: config.params.file_size, sha256, status: 'ready',
+        original_file_name: decodeURIComponent(config.headers['X-File-Name']), retention_days: probe ? 30 : 7,
+      } };
+    }
     if (url === SESSIONS) {
       counter += 1;
       const id = `file-${counter}`;
@@ -135,7 +148,7 @@ const installUploadFlow = () => {
         },
       };
     }
-    if (url === ATTACH_URL) return attachReply;
+    if (url === ATTACH_URL) return { data: { ...attachReply.data, action_type: actionType } };
     throw new Error(`unexpected POST ${url}`);
   });
   assistantApi.put.mockImplementation(async (url) => {
@@ -144,7 +157,7 @@ const installUploadFlow = () => {
   });
 };
 
-const uploadPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS || url.endsWith('/complete'));
+const uploadPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === COPY || url === SESSIONS || url.endsWith('/complete'));
 const attachPosts = () => assistantApi.post.mock.calls.filter(([url]) => url === ATTACH_URL);
 
 beforeAll(async () => {
@@ -300,7 +313,9 @@ describe('DesktopMailAttachment', () => {
     await flush();
     expect(attachPosts()).toHaveLength(1);
   });
-  it('auto-attaches the exact composer-uploaded bytes once with no click and no confirm', async () => {
+  it.each(['office.mail.send', 'office.task.create', 'helpdesk.request.create'])(
+    'attaches the exact uploaded bytes once without confirming %s', async (actionType) => {
+    installUploadFlow(actionType);
     const file = new File([CONTENT], 'Отчёт QA.pdf', { type: 'application/pdf' });
     const controller = {
       claimMailUpload: vi.fn(async () => file),
@@ -309,7 +324,7 @@ describe('DesktopMailAttachment', () => {
     const onAttached = vi.fn();
     render(
       <DesktopMailAttachment
-        actionId={ACTION_ID}
+        actionId={ACTION_ID} actionType={actionType}
         bindingId={BINDING}
         opencodeSessionId={OC_SESSION}
         userId={USER_ID}
@@ -323,6 +338,7 @@ describe('DesktopMailAttachment', () => {
     expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
     expect(controller.claimMailUpload.mock.calls[0][0]).toBe(OC_SESSION);
     expect(controller.claimMailUpload.mock.calls[0][1]).toBe(ACTION_ID);
+    expect(controller.claimMailUpload.mock.calls[0][3]).toBe(actionType);
     const sessionPosts = assistantApi.post.mock.calls.filter(([url]) => url === SESSIONS);
     expect(sessionPosts).toHaveLength(1);
     expect(sessionPosts[0][1]).toMatchObject({ file_name: 'Отчёт QA.pdf', file_size: CONTENT.length, retention_days: 7 });
@@ -331,6 +347,29 @@ describe('DesktopMailAttachment', () => {
     expect(onAttached).toHaveBeenCalledWith('act-bound-2');
     // Automation never confirms the card.
     expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it('stops before uploading if the action is revoked after selection', async () => {
+    const file = new File([CONTENT], 'report.pdf', { type: 'application/pdf' });
+    const controller = {
+      claimMailUpload: vi.fn(async () => file), listMailUploads: () => [], canAttachDocument: () => false,
+    };
+    render(<DesktopMailAttachment actionId={ACTION_ID} bindingId={BINDING}
+      opencodeSessionId={OC_SESSION} userId={USER_ID} getSharedController={() => controller} />);
+    await flush();
+    expect(controller.claimMailUpload).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mail-only format before copying the original into My Files for a task', async () => {
+    const file = new File([CONTENT], 'report.csv', { type: 'text/csv' });
+    const controller = { claimMailUpload: vi.fn(async () => file), listMailUploads: () => [] };
+    render(<DesktopMailAttachment actionType="helpdesk.request.create" actionId={ACTION_ID}
+      bindingId={BINDING} opencodeSessionId={OC_SESSION} userId={USER_ID}
+      getSharedController={() => controller} />);
+    await flush();
+    expect(screen.getByText(/Для задачи или заявки/)).toBeVisible();
+    expect(assistantApi.post).not.toHaveBeenCalled();
   });
 
   it('never starts the automatic write once the employee began a manual attach', async () => {
@@ -686,15 +725,16 @@ describe('DesktopMailAttachment', () => {
     },
   });
 
-  const reportRows = (docs, { actionId = ACTION_ID, closeOutcome = 'succeeded' } = {}) => {
+  const reportRows = (docs, { actionId = ACTION_ID, closeOutcome = 'succeeded',
+    actionType = 'office.mail.send', tool = 'office.action.mail_send_draft' } = {}) => {
     const nonce = 'ab12cd34';
     const inner = JSON.stringify({
       ok: true,
-      tool_id: 'office.action.mail_send_draft',
+      tool_id: tool,
       mcp_trust: { nonce },
       data: {
         action_card: {
-          action_type: 'office.mail.send',
+          action_type: actionType,
           status: 'pending',
           confirm_required: true,
           pending_action_id: actionId,
@@ -705,7 +745,7 @@ describe('DesktopMailAttachment', () => {
       type: 'tool',
       executed: false,
       id: 'toolu-mail',
-      name: 'hub_office_action_mail_send_draft',
+      name: 'hub_' + tool.replaceAll('.', '_'),
       state: {
         status: 'completed',
         content: [{
@@ -720,6 +760,520 @@ describe('DesktopMailAttachment', () => {
       { type: 'user', id: 'msg_user1', metadata: { displayText: 'подготовь отчёты' } },
     ];
   };
+
+  it.each(['verified', 'wrong hash', 'different turn', 'two outputs', 'no hint', 'manual first'])(
+    'automatic edited document pickup %s', async (kind) => {
+      const doc = { fileName: 'order.xlsx', size: CONTENT.length, sha256: contentSha };
+      const rows = reportRows([doc]);
+      const [draft, edit] = rows[1].content;
+      draft.state.input = { attach_edited: kind !== 'no hint' };
+      edit.name = 'docs_edit_xlsx';
+      rows[1].content = [draft];
+      rows.splice(2, 0, { type: 'assistant', id: 'msg_edited', content: [edit] });
+      if (kind === 'different turn') rows.unshift({ type: 'idle', outcome: 'succeeded' }, rows.at(-1));
+      if (kind === 'two outputs') rows[2].content.push(reportDocPart({ ...doc, fileName: 'b.xlsx' }, 2));
+      const controller = {
+        listReportDocuments: vi.fn(async () => rows),
+        readSharedDocument: vi.fn(async () => kind === 'wrong hash' ? CONTENT2 : CONTENT),
+        canAttachDocument: () => true,
+      };
+      installUploadFlow('office.mail.send');
+      const { onAttached } = renderBundlePanel({ getSharedController: () => controller,
+        getReportController: () => controller, requiredCount: 1 });
+      if (kind === 'manual first') trustedClick(screen.getByTestId('desktop-mail-attachment-input'));
+      await flush();
+      expect(attachPosts()).toHaveLength(kind === 'verified' ? 1 : 0);
+      expect(uploadPosts()).toHaveLength(kind === 'verified' ? 2 : 0); // probe and save
+      if (kind === 'verified') expect(onAttached).toHaveBeenCalledTimes(1);
+      expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+    },
+  );
+
+  it('leaves verified outputs selectable without choosing one for sibling drafts', async () => {
+    const doc = { fileName: 'order.xlsx', size: CONTENT.length, sha256: contentSha };
+    const rows = reportRows([doc]);
+    delete rows.at(-1).metadata; // OpenCode also returns plain user turns without metadata.
+    const sibling = reportRows([], { actionId: '00000000-0000-4000-8000-0123456789ab' });
+    rows[1].content.push(sibling[1].content[0]);
+    const controller = { listReportDocuments: vi.fn(async () => rows), readSharedDocument: vi.fn() };
+    renderBundlePanel({ getReportController: () => controller, requiredCount: 1 });
+    await flush();
+    expect(screen.getByText(/order.xlsx/)).toBeTruthy();
+    expect(controller.readSharedDocument).not.toHaveBeenCalled();
+    expect(uploadPosts()).toHaveLength(0);
+  });
+
+  it.each([
+    ['office.task.create', 'office.action.task_create_draft'],
+    ['office.mail.send', 'office.action.mail_send_draft'],
+  ])('offers the final verified Excel from an older page for %s without sending it', async (actionType, tool) => {
+    const rows = reportRows([], { actionType, tool });
+    const first = { fileName: 'draft.xlsx', size: CONTENT.length, sha256: contentSha };
+    const last = { fileName: 'final.xlsx', size: CONTENT2.length, sha256: content2Sha };
+    const edit = reportDocPart(last, 2);
+    edit.name = 'docs_edit_xlsx';
+    edit.state.input = { path: 'output/draft.xlsx', outputPath: 'output/final.xlsx' };
+    rows.push({ type: 'idle', outcome: 'succeeded' },
+      ...Array.from({ length: 30 }, (_, i) => ({ type: 'assistant', id: 'msg_a' + i, content: [] })),
+      { type: 'assistant', id: 'msg_done', content: [edit] },
+      { type: 'assistant', id: 'msg_base', content: [reportDocPart(first, 1)] },
+      { type: 'user', id: 'msg_start', text: 'Создай таблицу' });
+    const controller = {
+      listReportDocuments: vi.fn(async () => ({ rows, complete: true })),
+      readSharedDocument: vi.fn(async () => CONTENT2),
+    };
+    installUploadFlow(actionType);
+    renderBundlePanel({ actionType, requiredCount: 1, documents: [], getReportController: () => controller });
+    await flush();
+    expect(screen.queryByText('draft.xlsx')).toBeNull();
+    const pick = screen.getByRole('checkbox', { name: /final.xlsx/ });
+    expect(pick.checked).toBe(false);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    fireEvent.click(pick);
+    trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
+    await flush();
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].sha256).toBe(content2Sha);
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it.each(['named source', 'different input', 'foreign output'])('retains the initial file for %s', async (kind) => {
+    const first = { fileName: 'draft.xlsx', size: CONTENT.length, sha256: contentSha };
+    const last = { fileName: 'final.xlsx', size: CONTENT2.length, sha256: content2Sha };
+    const rows = reportRows([]);
+    const edit = reportDocPart(last, 2);
+    edit.name = 'docs_edit_xlsx';
+    edit.state.input = { path: kind === 'different input' ? 'input/draft.xlsx' : 'output/draft.xlsx',
+      outputPath: kind === 'foreign output' ? 'output/other.xlsx' : 'output/final.xlsx' };
+    rows.push({ type: 'idle', outcome: 'succeeded' },
+      { type: 'assistant', id: 'msg_done', content: [edit] },
+      { type: 'assistant', id: 'msg_base', content: [reportDocPart(first, 1)] },
+      { type: 'user', id: 'msg_start', text: kind === 'named source' ? 'Сохрани draft.xlsx и final.xlsx' : 'Создай таблицу' });
+    const controller = { listReportDocuments: vi.fn(async () => rows) };
+    renderBundlePanel({ requiredCount: 1, documents: [], getReportController: () => controller });
+    await flush();
+    expect(screen.getByRole('checkbox', { name: /draft.xlsx/ }).checked).toBe(false);
+    expect(screen.getByRole('checkbox', { name: /final.xlsx/ }).checked).toBe(false);
+    expect(assistantApi.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['source prompt', 'final reply', 'new request', 'other filename'])(
+    'keeps the requested numbered original and the verified final accessible after paging for %s', async (reference) => {
+      const first = { fileName: 'report (1).xlsx', size: CONTENT.length, sha256: contentSha };
+      const last = { fileName: 'report (2).xlsx', size: CONTENT2.length, sha256: content2Sha };
+      const rows = reportRows([]);
+      const name = '«REPORT (1).xlsx»';
+      if (reference === 'new request') rows[2].metadata.displayText = 'Приложи ' + name;
+      const edit = reportDocPart(last, 2);
+      edit.name = 'docs_edit_xlsx';
+      edit.state.input = { path: 'output/' + first.fileName, outputPath: 'output/' + last.fileName };
+      rows.push({ type: 'idle', outcome: 'succeeded' },
+        { type: 'assistant', id: 'msg_reply', content: [{ type: 'text',
+          text: reference === 'final reply' ? 'Готовы ' + name + ' и report (2).xlsx' : 'Готов report (2).xlsx' }] },
+        ...Array.from({ length: 30 }, (_, i) => ({ type: 'assistant', id: 'msg_a' + i, content: [] })),
+        { type: 'assistant', id: 'msg_edit', content: [edit] },
+        { type: 'assistant', id: 'msg_create', content: [reportDocPart(first, 1)] },
+        { type: 'user', id: 'msg_source', text: reference === 'source prompt' ? 'Сохрани ' + name : 'Сводка по other-report (1).xlsx' });
+      const controller = {
+        listReportDocuments: vi.fn(async () => ({ rows, complete: true })),
+        readSharedDocument: vi.fn(async (doc) => doc.fileName === first.fileName ? CONTENT : CONTENT2),
+      };
+      installUploadFlow();
+      renderBundlePanel({ requiredCount: 1, documents: [], getReportController: () => controller });
+      await flush();
+      const original = screen.queryByRole('checkbox', { name: /report \(1\)\.xlsx/ });
+      const final = screen.getByRole('checkbox', { name: /report \(2\)\.xlsx/ });
+      expect(final.checked).toBe(false);
+      if (reference === 'other filename') expect(original).toBeNull();
+      else expect(original?.checked).toBe(false);
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      const chooseOriginal = reference === 'new request';
+      fireEvent.click(chooseOriginal ? original : final);
+      trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
+      await flush();
+      expect(attachPosts()).toHaveLength(1);
+      expect(attachPosts()[0][1].sha256).toBe(chooseOriginal ? contentSha : content2Sha);
+      expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+    },
+  );
+
+  const previousRows = (options = {}) => {
+    const rows = reportRows([], options);
+    rows[1].content[0].state.input = { attach_previous: true };
+    rows[2].metadata = { displayText: 'Приложи эту таблицу' };
+    const doc = { fileName: 'svodka.xlsx', size: CONTENT.length, sha256: contentSha };
+    return [...rows, { type: 'idle', outcome: 'succeeded' },
+      { type: 'assistant', id: 'msg_earlier', content: [reportDocPart(doc, 0)] },
+      { type: 'user', id: 'msg_first', text: 'Создай таблицу' }];
+  };
+
+  it.each([
+    'Отправь письмо о встрече', 'Отправь текст, файл прикреплять не надо',
+    'Создай заявку, не работает приложение', 'Отправь ему PDF', 'Прикрепи документ Word',
+    'Создай заявку о проблеме с файлом', 'Что с файлом?', 'Помоги с этой таблицей', 'Отправь письмо про svodka.xlsx', 'Приложи таблицу в CSV',
+    'Приложи другой файл', 'Приложи скриншот', 'Приложи лог errors.zip', 'Как прикрепить файл?',
+    'Прикрепи файл с компьютера', 'Прикрепи фото', "Don't attach the file", 'Приложи файл scan.pdf',
+    'Направь письмо, таблицу не прикладывай', 'Не отправляй эту таблицу',
+    'Напиши, что в таблице', 'Отправь письмо про таблицу', 'Отправь эту таблицу без файла',
+    'Отправь эту таблицу, но ничего не прикрепляй', 'Прикрепи файл из почты',
+  ])('does not trust an erroneous history hint for %s', async (displayText) => {
+    const rows = previousRows();
+    rows[2].metadata = { displayText };
+    const bridge = {
+      listReportDocuments: vi.fn(async () => rows), readSharedDocument: vi.fn(async () => CONTENT),
+      canAttachDocument: () => true,
+    };
+    renderBundlePanel({ getSharedController: () => bridge, getReportController: () => bridge, requiredCount: 1 });
+    await flush();
+    expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    expect(uploadPosts()).toHaveLength(0);
+  });
+
+  it.each([
+    ['office.mail.send', 'office.action.mail_send_draft'],
+    ['office.mail.reply', 'office.action.mail_reply_draft'],
+    ['office.task.create', 'office.action.task_create_draft'],
+    ['helpdesk.request.create', 'helpdesk.request_draft'],
+    ['office.mail.send', 'helpdesk.request_draft'],
+  ])('attaches the sole requested prior result once to %s via %s', async (actionType, tool) => {
+    const rows = previousRows({ actionType, tool });
+    if (actionType === 'helpdesk.request.create') rows[2].metadata.displayText = 'Создай заявку с этим файлом';
+    const bridge = {
+      listReportDocuments: vi.fn(async () => rows), readSharedDocument: vi.fn(async () => CONTENT),
+      canAttachDocument: () => true,
+    };
+    installUploadFlow(actionType);
+    const { onAttached } = renderBundlePanel({ actionType, getSharedController: () => bridge,
+      getReportController: () => bridge, requiredCount: 1 });
+    await flush();
+    expect(bridge.readSharedDocument.mock.calls[0]?.[0].messageId).toBe('msg_earlier');
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].sha256).toBe(contentSha);
+    expect(onAttached).toHaveBeenCalledOnce();
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  const previousPair = (displayText, { actionType = 'office.mail.send', tool, count = 1, chain = false } = {}) => {
+    const rows = previousRows({ actionType, tool });
+    rows[2].metadata.displayText = displayText;
+    const peer = reportDocPart({ fileName: chain ? 'final.xlsx' : 'order (1).docx',
+      size: CONTENT2.length, sha256: content2Sha }, 1);
+    peer.name = chain ? 'docs_edit_xlsx' : 'docs_create_docx';
+    if (chain) peer.state.input = { path: 'output/svodka.xlsx', outputPath: 'output/final.xlsx' };
+    rows.splice(4, 0, { type: 'assistant', id: 'msg_next', content: [peer] });
+    if (count === 2) rows[1].content[0].state.input = { requires_attachment: true, required_attachment_count: 2 };
+    const bridge = {
+      listReportDocuments: vi.fn(async () => rows), canAttachDocument: () => true,
+      readSharedDocument: vi.fn(async (doc) => doc.fileName === 'svodka.xlsx' ? CONTENT : CONTENT2),
+    };
+    return { rows, bridge, show: () => renderBundlePanel({ actionType, requiredCount: count, documents: [],
+      getSharedController: () => bridge, getReportController: () => bridge }) };
+  };
+
+  it.each([
+    ['Прикрепи svodka.xlsx из предыдущего сообщения.', false],
+    ['Прикрепи эту таблицу.', true],
+    ['Прикрепи final.xlsx.', true],
+  ])('keeps the original creation name from selecting a temporary workbook for %s', async (text, automatic) => {
+    const { rows, bridge, show } = previousPair(text, { chain: true });
+    rows.at(-1).text = 'Создай файл Excel svodka.xlsx с формулой в A2.';
+    show();
+    await flush();
+    if (automatic) {
+      expect(bridge.readSharedDocument.mock.calls.map(([doc]) => doc.fileName)).toEqual(['final.xlsx']);
+      expect(attachPosts()).toHaveLength(1);
+      expect(attachPosts()[0][1].sha256).toBe(content2Sha);
+    } else {
+      expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      expect(screen.queryByRole('checkbox', { name: /svodka.xlsx/ })).toBeNull();
+      expect(screen.getByRole('checkbox', { name: /final.xlsx/ }).checked).toBe(false);
+    }
+  });
+
+  it('never restores draft bytes for a pair of separately requested documents', async () => {
+    const { rows, bridge, show } = previousPair('Прикрепи два документа svodka.xlsx и order.docx', { chain: true, count: 2 });
+    rows.at(-1).text = 'Создай файл svodka.xlsx';
+    const other = reportDocPart({ fileName: 'order.docx', size: CONTENT3.length, sha256: content3Sha }, 2);
+    other.name = 'docs_create_docx';
+    rows.push({ type: 'idle', outcome: 'succeeded' }, { type: 'assistant', id: 'msg_word', content: [other] },
+      { type: 'user', id: 'msg_order', text: 'Создай order.docx' });
+    show();
+    await flush();
+    expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(screen.queryByRole('checkbox', { name: /svodka.xlsx/ })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: /final.xlsx/ }).checked).toBe(false);
+    expect(screen.getByRole('checkbox', { name: /order.docx/ }).checked).toBe(false);
+  });
+
+  it.each(['keep original', 'two names', 'both in answer', 'edit', 'upload', 'unrelated', 'later original', 'template'])(
+    'keeps the named source available when creation is not a single deliverable (%s)', async (kind) => {
+      const { rows, bridge, show } = previousPair(kind === 'later original' ? 'Покажи исходник svodka.xlsx' : 'Выбери файл', { chain: true });
+      const prompt = rows.at(-1);
+      prompt.text = 'Создай файл svodka.xlsx';
+      if (kind === 'keep original') prompt.text += ', оставь также исходную версию';
+      if (kind === 'two names') prompt.text += ' и final.xlsx';
+      if (kind === 'both in answer') rows[4].content.push({ type: 'text', text: 'Готовы svodka.xlsx и final.xlsx' });
+      if (kind === 'edit') prompt.text = 'Исправь svodka.xlsx';
+      if (kind === 'template') rows[5].content[0].state.input = { templatePath: 'output/template.xlsx' };
+      if (kind === 'upload') prompt.metadata = { attachments: [{ name: 'source.xlsx' }] };
+      if (kind === 'unrelated') rows[4].content[0].state.input.path = 'output/other.xlsx';
+      show();
+      await flush();
+      expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+      expect(screen.getByRole('checkbox', { name: /svodka.xlsx/ }).checked).toBe(false);
+      expect(screen.getByRole('checkbox', { name: /final.xlsx/ }).checked).toBe(false);
+      expect(assistantApi.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([' ', '  ', '\u00a0'])('rejects a stale file after a more recent upload (separator %j)', async (space) => {
+    const { rows, bridge, show } = previousPair('Прикрепи файл svodka.xlsx из' + space + 'предыдущего сообщения.');
+    rows.splice(3, 0, { type: 'idle', outcome: 'succeeded' },
+      { type: 'user', id: 'msg_later', metadata: { attachments: [{ name: 'svodka.xlsx' }] } });
+    installUploadFlow('office.mail.send');
+    show();
+    await flush();
+    expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    expect(attachPosts()).toHaveLength(0);
+    expect(screen.getByRole('checkbox', { name: /svodka.xlsx/ })).toBeTruthy();
+  });
+
+  it.each([
+    ['Прикрепи «ORDER (1).docx» к письму, но не отправляй.', false, 'order (1).docx'],
+    ['Создай черновик письма и приложи svodka.xlsx.', false, 'svodka.xlsx'],
+    ['Подготовь письмо. Прикрепи файл svodka.xlsx из предыдущего сообщения. Только карточка подтверждения, не отправляй.', false, 'svodka.xlsx'],
+    ['Прикрепи svodka.xlsx, который мы создали в этом чате. Покажи карточку, задачу не создавай.', false, 'svodka.xlsx'],
+    ['Приложи эту таблицу', true, 'final.xlsx'],
+    ['Прикрепи svodka.xlsx', true, 'svodka.xlsx'],
+    ['Прикрепи final.xlsx', true, 'final.xlsx'],
+    ['Подготовь карточку задачи „Сверка“. Описание „Проверить итог в таблице“. Исполнитель и контролёр — я сам. '
+      + 'Название проекта „Новый проект-тест“. Прикрепи только svodka.xlsx из этого диалога. '
+      + 'Задачу не создавай, нужна только карточка для подтверждения.', false, 'svodka.xlsx'],
+  ])('binds only the requested verified result for %s', async (prompt, chain, name) => {
+    const { bridge, show } = previousPair(prompt, { chain });
+    installUploadFlow('office.mail.send', true);
+    const { onAttached } = show();
+    await flush();
+    expect(bridge.readSharedDocument.mock.calls.map(([doc]) => doc.fileName)).toEqual([name]);
+    expect(uploadPosts()).toHaveLength(1);
+    expect(uploadPosts()[0]).toMatchObject([COPY, null, { params: { probe_only: true, retention_days: 7 },
+      headers: { 'X-File-Name': encodeURIComponent(name) } }]);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1].sha256).toBe(name === 'svodka.xlsx' ? contentSha : content2Sha);
+    expect(onAttached).toHaveBeenCalledOnce();
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it.each([
+    ['office.mail.send', 'office.action.mail_send_draft', 'Создай черновик, прикрепи файлы svodka.xlsx и order (1).docx. Не отправляй.'],
+    ['office.task.create', 'office.action.task_create_draft', 'Подготовь задачу и приложи к ней svodka.xlsx, order (1).docx'],
+    ['office.mail.send', 'office.action.mail_send_draft', 'Подготовь в HUB карточку письма на lab@example.org. Тема „Проверка“, '
+      + 'текст „Прилагаю таблицу и отчёт“. Прикрепи ровно два итоговых документа из предыдущих сообщений, '
+      + 'svodka.xlsx и order (1).docx. Без промежуточных версий. Не отправляй, только покажи карточку.'],
+  ])('checks both prior outputs before one ordered attachment to %s', async (actionType, tool, prompt) => {
+    const { rows, bridge, show } = previousPair(prompt, { actionType, tool, count: 2 });
+    rows.splice(5, 0, { type: 'user', id: 'msg_second', text: 'Создай приказ' }, { type: 'idle', outcome: 'succeeded' });
+    installUploadFlow(actionType);
+    const { onAttached } = show();
+    await flush();
+    expect(bridge.readSharedDocument.mock.calls.map(([doc]) => doc.fileName)).toEqual(['svodka.xlsx', 'order (1).docx']);
+    expect(bridge.readSharedDocument.mock.invocationCallOrder[1]).toBeLessThan(assistantApi.post.mock.invocationCallOrder[0]);
+    expect(attachPosts()).toHaveLength(1);
+    expect(attachPosts()[0][1]).toEqual({
+      file_id: 'file-1', sha256: contentSha, binding_id: BINDING, opencode_session_id: OC_SESSION,
+      additional_documents: [{ file_id: 'file-2', sha256: content2Sha }],
+    });
+    expect(onAttached).toHaveBeenCalledOnce();
+    expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+  });
+
+  it.each(['office.mail.send', 'office.task.create'])(
+    'reuses final reports after Excel and Word retries across turns for %s without uploading again', async (actionType) => {
+      const task = actionType === 'office.task.create';
+      const rows = reportRows([], { actionType, tool: task ? 'office.action.task_create_draft' : 'office.action.mail_send_draft' });
+      rows[1].content[0].state.input = task ? { attach_previous: true } : { requires_attachment: true, required_attachment_count: 2 };
+      rows[2].metadata.displayText = task
+        ? 'Прикрепи только plan_final.xlsx из этого диалога. Задачу не создавай, нужна только карточка для подтверждения.'
+        : 'Прикрепи ровно два итоговых документа из предыдущих сообщений, plan_final.xlsx и brief.docx. Без промежуточных версий. Не отправляй, только покажи карточку.';
+      for (const ext of ['docx', 'xlsx']) {
+        const word = ext === 'docx';
+        const interim = word ? 'base2_v2.docx' : 'plan.xlsx';
+        const final = word ? 'brief.docx' : 'plan_final.xlsx';
+        const bytes = word ? CONTENT2 : CONTENT;
+        const create = reportDocPart({ fileName: interim, size: 9, sha256: 'b'.repeat(64) }, 2);
+        create.name = 'docs_create_' + ext;
+        create.state.input = { path: 'output/' + interim };
+        const edit = reportDocPart({ fileName: final, size: bytes.length, sha256: word ? content2Sha : contentSha }, 3);
+        edit.name = 'docs_edit_' + ext;
+        edit.state.input = { path: 'output/' + interim, outputPath: 'output/' + final };
+        const fail = { type: 'tool', id: 'tool_retry', name: word ? create.name : edit.name,
+          state: { status: 'error', error: { type: 'tool.execution' },
+            input: word ? { path: 'output/base2.docx' } : { path: 'output/plan.xlsx', outputPath: 'output/plan.xlsx' } } };
+        rows.push({ type: 'idle', outcome: 'succeeded' },
+          ...[edit, ...(word ? [create, fail] : [fail, create])].map((part, i) => ({
+            type: 'assistant', id: 'msg_' + ext + i, content: [part],
+          })),
+          { type: 'user', id: 'msg_' + ext, text: 'Создай файл ' + (word ? final : interim) });
+      }
+      const bridge = {
+        canAttachDocument: () => true, listReportDocuments: vi.fn(async () => rows),
+        readSharedDocument: vi.fn(async (doc) => doc.fileName === 'brief.docx' ? CONTENT2 : CONTENT),
+      };
+      installUploadFlow(actionType, true);
+      renderBundlePanel({ actionType, documents: [], requiredCount: task ? 1 : 2,
+        getSharedController: () => bridge, getReportController: () => bridge });
+      await flush();
+      expect(bridge.readSharedDocument.mock.calls.map(([doc]) => doc.fileName))
+        .toEqual(task ? ['plan_final.xlsx'] : ['plan_final.xlsx', 'brief.docx']);
+      expect(uploadPosts()).toHaveLength(task ? 1 : 2);
+      expect(uploadPosts().every(([url, body, config]) => url === COPY && !body && config.params.probe_only)).toBe(true);
+      expect(attachPosts()).toHaveLength(1);
+      expect(assistantApi.post.mock.calls.some(([url]) => url.includes('/confirm'))).toBe(false);
+    },
+  );
+
+  it.each(['recovered', 'failed last', 'unrelated error', 'missing receipt', 'stale earlier file'])(
+    'attaches named final files across creation retries only after verified recovery (%s)', async (mode) => {
+      const { rows, bridge, show } = previousPair('Прикрепи два итоговых документа svodka.xlsx и order (1).docx.', { count: 2 });
+      rows[4].content[0].state.input = { path: 'output/order (1).docx' };
+      const failed = { type: 'tool', id: 'tool_attempt', name: mode === 'unrelated error' ? 'docs_edit_xlsx' : 'docs_create_docx',
+        state: mode === 'missing receipt' ? { status: 'completed' }
+          : { status: 'error', error: { type: 'tool.execution' }, input: { path: 'output/old.docx' } } };
+      if (mode === 'stale earlier file') {
+        // The successful retry created a different report. The previous one
+        // named in the failed write must not be used as its replacement.
+        rows[2].metadata.displayText = 'Прикрепи два итоговых документа svodka.xlsx и otchet.xlsx.';
+        rows[4].content[0] = reportDocPart({ fileName: 'otchet.xlsx', size: CONTENT2.length, sha256: content2Sha }, 1);
+        rows[4].content[0].state.input = { path: 'output/otchet.xlsx' };
+        failed.name = 'docs_create_xlsx';
+        failed.state.input.path = 'output/svodka.xlsx';
+      }
+      rows.splice(mode === 'failed last' ? 4 : 5, 0, { type: 'assistant', id: 'msg_retry', content: [failed] });
+      installUploadFlow('office.mail.send');
+      show();
+      await flush();
+      expect(bridge.readSharedDocument).toHaveBeenCalledTimes(mode === 'recovered' ? 2 : 0);
+      expect(attachPosts()).toHaveLength(mode === 'recovered' ? 1 : 0);
+    },
+  );
+
+  it.each([
+    ['Прикрепи оба файла svodka.xlsx', 1], ['Прикрепи svodka.xlsx. Приложи ещё файл.', 1],
+    ['Текст „Уже готово. Прикрепи svodka.xlsx. Спасибо“', 1], ['Прикрепи svodka.xlsx. Но без файла.', 1],
+    ['Не прикрепляй svodka.xlsx', 1], ['Не отправляй svodka.xlsx', 1],
+    ['Подготовь письмо про svodka.xlsx', 1], ['В тексте напиши «Приложи svodka.xlsx»', 1],
+    ['Прикрепи файл с компьютера svodka.xlsx', 1], ['Прикрепи other-svodka.xlsx', 1],
+    ['Приложи svodka.xlsx и другой документ', 1], ['Приложи эти файлы', 2],
+    ['Прикрепи svodka.xlsx и order (1).docx', 1], ['Прикрепи svodka.xlsx и svodka.xlsx', 2],
+    ['Оставь svodka.xlsx и приложи order (1).docx', 2], ['Приложи svodka.xlsx или order (1).docx', 2],
+    ['Приложи svodka.xlsx и other.docx', 2], ['Приложи svodka.xlsx и order (1).docx, но без вложений', 2],
+  ])('keeps the previous files manual for %s', async (prompt, count) => {
+    const { bridge, show } = previousPair(prompt, { count });
+    show();
+    await flush();
+    expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('checkbox').filter((box) => box.checked)).toHaveLength(0);
+  });
+
+  it('does not silently use the predecessor if a named final file conflicts with its receipt chain', async () => {
+    const { bridge, show } = previousPair('Прикрепи итоговый файл svodka.xlsx. Без промежуточных версий.', { chain: true });
+    show();
+    await flush();
+    expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    expect(assistantApi.post).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+  });
+
+  it('does not attach a partial pair after losing the grant between two writes', async () => {
+    const { bridge, show } = previousPair('Прикрепи svodka.xlsx и order (1).docx', { count: 2 });
+    bridge.canAttachDocument = () => !uploadPosts().length;
+    installUploadFlow('office.mail.send', true);
+    show();
+    await flush();
+    expect(uploadPosts()).toHaveLength(1);
+    expect(attachPosts()).toHaveLength(0);
+    expect(screen.getByText(/уже есть svodka.xlsx/)).toBeTruthy();
+  });
+
+  it('refuses a new upload if attachment rights change during the reuse lookup', async () => {
+    const { bridge, show } = previousPair('Прикрепи svodka.xlsx');
+    installUploadFlow('office.mail.send');
+    assistantApi.post.mockImplementationOnce(async () => {
+      bridge.canAttachDocument = () => false;
+      return { status: 204 };
+    });
+    show();
+    await flush();
+    expect(assistantApi.post).toHaveBeenCalledTimes(1);
+    expect(assistantApi.post.mock.calls[0][1]).toBeNull();
+    expect(attachPosts()).toHaveLength(0);
+  });
+
+  it.each(['same name', 'inactive hint', 'wrong count', 'invalid receipt', 'manual', 'revoked', 'changed bytes', 'clipped'])(
+    'never falls back to one file when a requested pair is unsafe (%s)', async (kind) => {
+      const { rows, bridge, show } = previousPair('Прикрепи svodka.xlsx и order (1).docx', { count: 2 });
+      const draft = rows[1].content[0].state;
+      if (kind === 'same name') rows[5].content.push(reportDocPart({ fileName: 'SVODKA.xlsx', size: CONTENT3.length, sha256: content3Sha }, 3));
+      if (kind === 'inactive hint') draft.input.attach_previous = false;
+      if (kind === 'wrong count') draft.input.required_attachment_count = 1;
+      if (kind === 'invalid receipt') rows[4].content[0].state.status = 'failed';
+      if (kind === 'changed bytes') bridge.readSharedDocument.mockResolvedValue(CONTENT);
+      if (kind === 'clipped') bridge.listReportDocuments.mockResolvedValue({ rows, complete: false });
+      if (kind === 'revoked') bridge.canAttachDocument = () => bridge.readSharedDocument.mock.calls.length < 2;
+      show();
+      if (kind === 'manual') trustedClick(screen.getByTestId('desktop-mail-attachment-input'));
+      await flush();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+      if (['revoked', 'changed bytes'].includes(kind)) expect(bridge.readSharedDocument).toHaveBeenCalledTimes(2);
+      else expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['two versions', 'new upload', 'stale card', 'automation', 'interrupted', 'partial',
+    'different name', 'wrong hash', 'manual', 'failed edit', 'no request', 'other source', 'negation'])(
+    'does not automatically copy previous bytes on %s', async (kind) => {
+      const rows = previousRows();
+      if (kind === 'two versions') rows[4].content.push(reportDocPart({
+        fileName: 'svodka.xlsx', size: CONTENT2.length, sha256: content2Sha }, 2));
+      if (kind === 'new upload') rows[2].metadata.attachments = [{ name: 'new.pdf' }];
+      if (kind === 'stale card') rows.unshift({ type: 'idle', outcome: 'succeeded' }, rows[2]);
+      if (kind === 'automation') rows[5].metadata = { automation: true };
+      if (kind === 'interrupted') rows[3].outcome = 'interrupted';
+      if (kind === 'partial') while (rows.length < 32) rows.push({ type: 'assistant', content: [] });
+      if (kind === 'different name') rows[2].metadata.displayText = 'Приложи другую книгу report.xlsx';
+      if (kind === 'failed edit') rows[1].content.push({ type: 'tool', name: 'docs_edit_xlsx', state: { status: 'failed' } });
+      if (kind === 'no request') rows[2].metadata.displayText = 'Напиши письмо о встрече';
+      if (kind === 'other source') rows[1].content[0].state.input.file_ref = 'unrelated';
+      if (kind === 'negation') rows[2].metadata.displayText = 'Напиши письмо, но не прикрепляй файл';
+      const bridge = {
+        listReportDocuments: vi.fn(async () => rows), canAttachDocument: () => true,
+        readSharedDocument: vi.fn(async () => kind === 'wrong hash' ? CONTENT2 : CONTENT),
+      };
+      renderBundlePanel({ getSharedController: () => bridge, getReportController: () => bridge, requiredCount: 1 });
+      if (kind === 'manual') trustedClick(screen.getByTestId('desktop-mail-attachment-input'));
+      await flush();
+      expect(uploadPosts()).toHaveLength(0);
+      expect(attachPosts()).toHaveLength(0);
+      if (kind === 'wrong hash') {
+        expect(screen.getByText('Не удалось проверить файл из диалога. Выберите вложение вручную.')).toBeTruthy();
+      }
+      if (kind === 'two versions') {
+        expect(screen.getByText('Какой файл прикрепить?')).toBeTruthy();
+        expect(bridge.readSharedDocument).not.toHaveBeenCalled();
+        const choices = screen.getAllByRole('checkbox', { name: /svodka.xlsx/ });
+        expect(choices).toHaveLength(2);
+        expect(choices.every((el) => !el.checked)).toBe(true);
+        bridge.readSharedDocument.mockResolvedValue(CONTENT2);
+        fireEvent.click(choices[1]);
+        trustedClick(screen.getByRole('button', { name: 'Прикрепить выбранные' }));
+        await flush();
+        expect(attachPosts()[0][1].sha256).toBe(content2Sha);
+      }
+    },
+  );
 
   it('offers an earlier Excel result only by explicit selection and binds its verified bytes', async () => {
     const doc = { fileName: 'svodka.xlsx', size: CONTENT.length, sha256: contentSha };

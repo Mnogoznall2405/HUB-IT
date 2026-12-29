@@ -88,7 +88,7 @@ function RequestList({ items, selectedRef, loading, hasMore, onOpen, onLoadMore,
   if (!items.length) {
     return (
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, textAlign: 'center', borderRadius: 3 }}>
-        <Typography variant="h6" fontWeight={850}>Заявки не найдены</Typography>
+        <Typography variant="h6" fontWeight={600}>Заявки не найдены</Typography>
         <Typography color="text.secondary">Измените вкладку, поиск или фильтры.</Typography>
       </Paper>
     );
@@ -98,7 +98,7 @@ function RequestList({ items, selectedRef, loading, hasMore, onOpen, onLoadMore,
       {groups.map((group) => (
         <Box component="section" key={group.ref} aria-labelledby={`direction-warehouse-${group.ref}`} sx={{ mb: 1.5 }}>
           <Stack direction="row" justifyContent="space-between" alignItems="baseline" spacing={1} sx={{ px: 0.5, py: 0.5, mb: 0.75 }}>
-            <Typography id={`direction-warehouse-${group.ref}`} component="h3" variant="subtitle2" fontWeight={850} sx={{ overflowWrap: 'anywhere' }}>
+            <Typography id={`direction-warehouse-${group.ref}`} component="h3" variant="subtitle2" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
               {group.name}
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
@@ -135,11 +135,11 @@ function SupplyOverview({ summary, facets, loading, error, onRetry, onOpenWareho
         <ConstructionMetric value={summary.overdue} label="требуют внимания" tone="warning" />
         <ConstructionMetric value={facets.length} label="складов назначения" tone="success" />
       </Box>
-      <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, borderRadius: 3.5 }}>
+      <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, boxShadow: 'none' }}>
         <Stack direction="row" spacing={1} alignItems="center">
-          <LocalShippingOutlinedIcon color="primary" />
+          <LocalShippingOutlinedIcon sx={{ color: 'text.secondary' }} />
           <Box>
-            <Typography component="h2" variant="h6" fontWeight={850}>Снабжение направления</Typography>
+            <Typography component="h2" variant="h6" fontWeight={600}>Снабжение проекта</Typography>
             <Typography variant="body2" color="text.secondary">
               Закупщик, поставщик и документы показаны внутри каждой заявки.
             </Typography>
@@ -147,19 +147,19 @@ function SupplyOverview({ summary, facets, loading, error, onRetry, onOpenWareho
         </Stack>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 1, mt: 1.5 }}>
           {facets.map((warehouse) => (
-            <Paper key={warehouse.ref} variant="outlined" sx={{ borderRadius: 2.5, minWidth: 0, overflow: 'hidden' }}>
+            <Paper key={warehouse.ref} variant="outlined" sx={{ boxShadow: 'none', bgcolor: 'background.paper', minWidth: 0, overflow: 'hidden' }}>
             <ButtonBase onClick={() => onOpenWarehouse(warehouse.ref)} aria-label={`Открыть заявки склада ${warehouse.name}`} sx={{ display: 'block', width: '100%', p: 1.5, textAlign: 'left', '&:hover': { bgcolor: 'action.hover' }, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: -2 } }}>
               <Typography fontWeight={700} sx={{ overflowWrap: 'anywhere' }}>{warehouse.name}</Typography>
               <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
                 Активно: {warehouse.active_count} · завершено: {warehouse.history_count}
                 {warehouse.overdue_count ? ` · просрочено: ${warehouse.overdue_count}` : ''}
               </Typography>
-              <Typography variant="body2" color="primary.main" fontWeight={600} sx={{ mt: 1 }}>Открыть заявки</Typography>
+              <Typography variant="body2" color="text.primary" fontWeight={600} sx={{ mt: 1 }}>Открыть заявки</Typography>
             </ButtonBase>
             </Paper>
           ))}
         </Box>
-        {!facets.length ? <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Склады назначения пока не указаны в заявках направления.</Typography> : null}
+        {!facets.length ? <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>Склады назначения пока не указаны в заявках проекта.</Typography> : null}
       </Paper>
     </Stack>
   );
@@ -238,7 +238,11 @@ export default function ConstructionDirectionDetail() {
 
   const [direction, setDirection] = useState(null);
   const [searchInput, setSearchInput] = useState(listParams.q);
-  const [items, setItems] = useState([]);
+  // The wide layout may select only from the response for the current project and filters.
+  const listKey = JSON.stringify([objectId, groupRef, listParams]);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [loadedItems, setItems] = useState([]);
+  const items = useMemo(() => loadedKey === listKey ? loadedItems : [], [loadedKey, listKey, loadedItems]);
   const [listSummary, setListSummary] = useState({ total: 0, active: 0, history: 0, overdue: 0 });
   const [overviewSummary, setOverviewSummary] = useState({ total: 0, active: 0, history: 0, overdue: 0 });
   const [overview, setOverview] = useState({ departments: [], warehouses: [], stages: [] });
@@ -276,6 +280,15 @@ export default function ConstructionDirectionDetail() {
     requestContextRef.current = { objectId, groupRef };
   }, [objectId, groupRef]);
 
+  const applyFilters = useCallback((next, replace = true) => {
+    if (requestRef) {
+      next.set('tab', 'requests');
+      navigate(`${basePath}?${next.toString()}`, { replace });
+    } else {
+      setSearchParams(next, { replace });
+    }
+  }, [basePath, navigate, requestRef, setSearchParams]);
+
   useEffect(() => {
     const timeout = window.setTimeout(() => {
       const next = new URLSearchParams(searchParams);
@@ -283,11 +296,11 @@ export default function ConstructionDirectionDetail() {
       if (trimmed) next.set('q', trimmed);
       else next.delete('q');
       if ((searchParams.get('q') || '') !== trimmed) {
-        setSearchParams(next, { replace: true });
+        applyFilters(next);
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timeout);
-  }, [searchInput, searchParams, setSearchParams]);
+  }, [applyFilters, searchInput, searchParams]);
 
   useEffect(() => {
     setSearchInput(listParams.q);
@@ -299,8 +312,9 @@ export default function ConstructionDirectionDetail() {
       if (value == null || value === '' || value === false) next.delete(key);
       else next.set(key, String(value === true ? '1' : value));
     });
-    setSearchParams(next, { replace });
-  }, [searchParams, setSearchParams]);
+    if (patch.tab) setSearchParams(next, { replace });
+    else applyFilters(next, replace);
+  }, [applyFilters, searchParams, setSearchParams]);
 
   const loadDirection = useCallback(async () => {
     directionAbortRef.current?.abort();
@@ -318,7 +332,7 @@ export default function ConstructionDirectionDetail() {
       return response;
     } catch (error) {
       if (!isConstructionRequestCancelled(error)) {
-        setDirectionError(getConstructionErrorMessage(error, 'Не удалось загрузить направление'));
+        setDirectionError(getConstructionErrorMessage(error, 'Не удалось загрузить проект'));
       }
       return null;
     } finally {
@@ -334,7 +348,8 @@ export default function ConstructionDirectionDetail() {
     if (!silent) setOverviewLoading(true);
     try {
       const response = await constructionAPI.getDirectionRequests(objectId, groupRef, {
-        view: 'active',
+        // Supply needs completed warehouses too. The stage chart has its own active totals.
+        view: 'all',
         limit: 1,
         refresh: forceRefresh,
         signal: controller.signal,
@@ -342,6 +357,7 @@ export default function ConstructionDirectionDetail() {
       if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
         return null;
       }
+      if (controller.signal.aborted || overviewAbortRef.current !== controller) return null;
       setOverview(response?.overview || { departments: [], warehouses: [], stages: [] });
       setOverviewSummary(response?.summary || { total: 0, active: 0, history: 0, overdue: 0 });
       setSupplyFacets(Array.isArray(response?.warehouse_facets) ? response.warehouse_facets : []);
@@ -353,7 +369,7 @@ export default function ConstructionDirectionDetail() {
       return response;
     } catch (error) {
       if (!isConstructionRequestCancelled(error)) {
-        setOverviewError(getConstructionErrorMessage(error, 'Не удалось загрузить обзор направления'));
+        setOverviewError(getConstructionErrorMessage(error, 'Не удалось загрузить обзор проекта'));
       }
       return null;
     } finally {
@@ -393,6 +409,8 @@ export default function ConstructionDirectionDetail() {
       if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
         return null;
       }
+      if (controller.signal.aborted) return null;
+      setLoadedKey(listKey);
       const nextItems = Array.isArray(response?.items) ? response.items : [];
       const canAppend = append && !response?.snapshot_changed;
       setItems((current) => {
@@ -415,7 +433,7 @@ export default function ConstructionDirectionDetail() {
       return response;
     } catch (error) {
       if (!isConstructionRequestCancelled(error)) {
-        setListError(getConstructionErrorMessage(error, 'Не удалось загрузить заявки направления'));
+        setListError(getConstructionErrorMessage(error, 'Не удалось загрузить заявки проекта'));
       }
       return null;
     } finally {
@@ -425,7 +443,7 @@ export default function ConstructionDirectionDetail() {
         setRefreshing(false);
       }
     }
-  }, [groupRef, objectId, searchParams]);
+  }, [groupRef, listKey, objectId, searchParams]);
 
   const loadDetail = useCallback(async (ref, { silent = false, cancelPrevious = false } = {}) => {
     if (!ref || (detailBusyRef.current && !cancelPrevious)) return null;
@@ -440,6 +458,7 @@ export default function ConstructionDirectionDetail() {
       if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
         return null;
       }
+      if (controller.signal.aborted || detailAbortRef.current !== controller) return null;
       setDetail(response || null);
       return response;
     } catch (error) {
@@ -491,14 +510,20 @@ export default function ConstructionDirectionDetail() {
 
   const refreshAll = useCallback(async ({ forceRefresh = false } = {}) => {
     if (document.visibilityState !== 'visible') return;
+    // A user can change the warehouse or open another request during a slow 1C read.
     await loadDirection();
+    if (refreshRef.current !== refreshAll) return;
     await loadOverview({ silent: true, forceRefresh });
-    const response = await loadRequests({ silent: true, forceRefresh, cancelPrevious: true });
-    if (requestRef && response) await loadDetail(requestRef, { silent: true });
+    if (refreshRef.current !== refreshAll) return;
+    const response = await loadRequests({ silent: true, cancelPrevious: true });
+    if (refreshRef.current === refreshAll && requestRef && response) {
+      await loadDetail(requestRef, { silent: true });
+    }
   }, [loadDetail, loadDirection, loadOverview, loadRequests, requestRef]);
 
   useEffect(() => {
     refreshRef.current = refreshAll;
+    return () => { refreshRef.current = null; };
   }, [refreshAll]);
 
   useEffect(() => {
@@ -522,8 +547,8 @@ export default function ConstructionDirectionDetail() {
     };
   }, []);
 
-  const objectName = direction?.object_name || 'Объект строительства';
-  const directionName = direction?.group_name || groupRef;
+  const objectName = direction?.object_name || 'Площадка';
+  const directionName = direction?.group_name?.replace(/^Проект "(.+)"$/u, '$1') || groupRef;
   const pageTitle = `${objectName} / ${directionName}`;
   const currentDetail = detail?.request_ref === requestRef ? detail : null;
   const selectedSummary = items.find((item) => item.request_ref === requestRef) || null;
@@ -548,7 +573,7 @@ export default function ConstructionDirectionDetail() {
     ['q', 'stage', 'warehouse', 'buyer', 'responsible', 'overdue'].forEach((key) => next.delete(key));
     next.set('view', 'active');
     setSearchInput('');
-    setSearchParams(next, { replace: true });
+    applyFilters(next);
   };
 
   const handleTabChange = (_, value) => {
@@ -568,7 +593,7 @@ export default function ConstructionDirectionDetail() {
       <span>
         <IconButton
           size="small"
-          aria-label="Обновить направление"
+          aria-label="Обновить проект"
           onClick={() => void refreshAll({ forceRefresh: true })}
           disabled={listLoading || refreshing || overviewLoading || directionLoading}
           sx={{ width: 36, height: 36 }}
@@ -588,7 +613,7 @@ export default function ConstructionDirectionDetail() {
         <Tabs
           value={activeTab}
           onChange={handleTabChange}
-          aria-label="Разделы направления"
+          aria-label="Разделы проекта"
           variant="scrollable"
           allowScrollButtonsMobile
           sx={{ minWidth: 0, maxWidth: '100%', minHeight: 36, '& .MuiTab-root': { minHeight: 36, py: 0.5, px: 1.5 } }}
@@ -599,12 +624,12 @@ export default function ConstructionDirectionDetail() {
       actions={(
         <>
           {showMobileDetail ? null : refreshDirectionButton}
-          <Tooltip title="К объекту">
+          <Tooltip title="К площадке">
             <IconButton
               component={RouterLink}
               to={constructionObjectPath(objectId)}
               size="small"
-              aria-label="К объекту"
+              aria-label="К площадке"
               sx={{ width: 36, height: 36 }}
             >
               <ArrowBackRoundedIcon fontSize="small" />
@@ -631,27 +656,27 @@ export default function ConstructionDirectionDetail() {
         <Stack spacing={0.75} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
           {!isPhone ? directionTopBar : null}
           {!isPhone && !showMobileDetail ? (
-            <Breadcrumbs aria-label="Путь к направлению" sx={{ flexShrink: 0, fontSize: 12, '& .MuiBreadcrumbs-ol': { rowGap: 0.25 }, '& .MuiBreadcrumbs-li': { minWidth: 0 } }}>
-              <Link component={RouterLink} to="/construction" color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>Объекты строительства</Link>
+            <Breadcrumbs aria-label="Путь к проекту" sx={{ flexShrink: 0, fontSize: 12, '& .MuiBreadcrumbs-ol': { rowGap: 0.25 }, '& .MuiBreadcrumbs-li': { minWidth: 0 } }}>
+              <Link component={RouterLink} to="/construction" color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>Площадки строительства</Link>
               <Link component={RouterLink} to={constructionObjectPath(objectId)} color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>{objectName}</Link>
             </Breadcrumbs>
           ) : null}
           {isPhone && !showMobileDetail ? (
             <Box component="header" sx={{ flexShrink: 0 }}>
               <Stack direction="row" alignItems="center" spacing={1} sx={{ minWidth: 0 }}>
-                <Tooltip title="К объекту">
+                <Tooltip title="К площадке">
                   <IconButton
                     component={RouterLink}
                     to={constructionObjectPath(objectId)}
-                    aria-label="К объекту"
+                    aria-label="К площадке"
                     sx={{ width: 44, height: 44, flexShrink: 0 }}
                   >
                     <ArrowBackRoundedIcon />
                   </IconButton>
                 </Tooltip>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Breadcrumbs aria-label="Путь к направлению" sx={{ fontSize: 12, '& .MuiBreadcrumbs-ol': { rowGap: 0.25 }, '& .MuiBreadcrumbs-li': { minWidth: 0 } }}>
-                    <Link component={RouterLink} to="/construction" color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>Объекты строительства</Link>
+                  <Breadcrumbs aria-label="Путь к проекту" sx={{ fontSize: 12, '& .MuiBreadcrumbs-ol': { rowGap: 0.25 }, '& .MuiBreadcrumbs-li': { minWidth: 0 } }}>
+                    <Link component={RouterLink} to="/construction" color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>Площадки строительства</Link>
                     <Link component={RouterLink} to={constructionObjectPath(objectId)} color="inherit" underline="hover" sx={{ overflowWrap: 'anywhere' }}>{objectName}</Link>
                   </Breadcrumbs>
                   {directionLoading && !direction ? <Skeleton width={220} height={30} /> : (
@@ -663,7 +688,7 @@ export default function ConstructionDirectionDetail() {
                 <Tooltip title="Обновить">
                   <span>
                     <IconButton
-                      aria-label="Обновить направление"
+                      aria-label="Обновить проект"
                       onClick={() => void refreshAll({ forceRefresh: true })}
                       disabled={listLoading || refreshing || overviewLoading || directionLoading}
                       sx={{ width: 44, height: 44 }}
@@ -676,7 +701,7 @@ export default function ConstructionDirectionDetail() {
               <Tabs
                 value={activeTab}
                 onChange={handleTabChange}
-                aria-label="Разделы направления"
+                aria-label="Разделы проекта"
                 variant="scrollable"
                 allowScrollButtonsMobile
                 sx={{ minHeight: { xs: 44, sm: 36 }, '& .MuiTab-root': { minHeight: { xs: 44, sm: 36 }, py: 0.5, px: 1.5 } }}
@@ -688,7 +713,7 @@ export default function ConstructionDirectionDetail() {
 
           {directionError ? <Alert severity="warning" action={<Button disabled={directionLoading} onClick={() => void loadDirection()}>Повторить</Button>}>{directionError}</Alert> : null}
           {listLoading || refreshing || overviewLoading || directionLoading ? (
-            <LinearProgress aria-label="Загрузка направления" />
+            <LinearProgress aria-label="Загрузка проекта" />
           ) : null}
           {listError && !showMobileDetail && activeTab === 'requests' ? (
             <Alert severity="warning">{listError}</Alert>
@@ -697,11 +722,11 @@ export default function ConstructionDirectionDetail() {
             <Alert severity="warning">1С временно недоступна. Показан сохранённый снимок возрастом {cache.age_seconds || 0} сек.</Alert>
           ) : null}
           {truncated && !showMobileDetail ? (
-            <Alert severity="info">Срез направления достиг защитного лимита. Используйте поиск и фильтры.</Alert>
+            <Alert severity="info">Срез проекта достиг защитного лимита. Используйте поиск и фильтры.</Alert>
           ) : null}
 
           {activeTab === 'overview' && !showMobileDetail ? (
-            <Box component="section" aria-label="Обзор направления" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
+            <Box component="section" aria-label="Обзор проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
               <Stack spacing={1.25}>
                 <ConstructionDirectionOverviewCharts
                   overview={overview}
@@ -723,9 +748,9 @@ export default function ConstructionDirectionDetail() {
             <Box hidden={activeTab !== 'work'} sx={{ ...SCROLL_PANE_SX, pb: 1, display: activeTab === 'work' ? 'block' : 'none' }}>
               <ConstructionWorkPanel key={`${objectId}:${groupRef}`} objectId={objectId} groupRef={groupRef} active={activeTab === 'work'} initialSection={searchParams.get('section') || ''} />
             </Box>
-          ) : activeTab === 'work' && !directionLoading ? <Alert severity="info">Для ведения хода работ сначала настройте объект и привяжите направление.</Alert> : null}
+          ) : activeTab === 'work' && !directionLoading ? <Alert severity="info">Для ведения работ сохраните настройки команды площадки с этим проектом.</Alert> : null}
           {activeTab === 'structure' && !showMobileDetail ? (
-            <Box component="section" aria-label="Структура направления" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
+            <Box component="section" aria-label="Структура проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
               <ConstructionTeamStructure
                 team={direction?.object_team || []}
                 history={direction?.role_history || []}
@@ -735,7 +760,7 @@ export default function ConstructionDirectionDetail() {
           ) : null}
 
           {activeTab === 'supply' && !showMobileDetail ? (
-            <Box component="section" aria-label="Снабжение направления" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
+            <Box component="section" aria-label="Снабжение проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
               <SupplyOverview summary={overviewSummary} facets={supplyFacets} loading={overviewLoading} error={overviewError}
                 onRetry={() => void loadOverview({ forceRefresh: true })}
                 onOpenWarehouse={(ref) => navigate(`${basePath}?${new URLSearchParams({ tab: 'requests', view: 'all', warehouse: ref }).toString()}`)} />
@@ -745,7 +770,7 @@ export default function ConstructionDirectionDetail() {
           {activeTab === 'requests' ? (
             <Stack spacing={0.75} sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
               {!showMobileDetail ? (
-                <Box component="section" aria-label="Фильтры заявок направления" sx={{ flexShrink: 0 }}>
+                <Box component="section" aria-label="Фильтры заявок проекта" sx={{ flexShrink: 0 }}>
                   <Stack direction="row" alignItems="center" gap={0.5}>
                   <Tabs
                     value={listParams.view}
@@ -775,7 +800,7 @@ export default function ConstructionDirectionDetail() {
                       gap: 1,
                       p: 1,
                       mt: 0.25,
-                      borderRadius: 2,
+                      boxShadow: 'none',
                       '& .MuiInputBase-root': { minHeight: { xs: 44, sm: 36 }, borderRadius: 1.5 },
                       '& .MuiInputBase-input': { fontSize: { xs: 16, sm: 13 } },
                     }}
@@ -787,7 +812,7 @@ export default function ConstructionDirectionDetail() {
                       placeholder="Номер, номенклатура, подразделение"
                       value={searchInput}
                       onChange={(event) => setSearchInput(event.target.value)}
-                      InputProps={{ startAdornment: <InputAdornment position="start"><SearchRoundedIcon /></InputAdornment> }}
+                      InputProps={{ startAdornment: <InputAdornment position="start"><SearchRoundedIcon sx={{ color: 'text.secondary' }} /></InputAdornment> }}
                       sx={{ '& .MuiInputBase-root': { minHeight: { xs: 44, sm: 36 }, borderRadius: 1.5 }, '& .MuiInputBase-input': { py: { xs: 1, sm: 0.75 } } }}
                     />
                     <TextField
@@ -877,7 +902,7 @@ export default function ConstructionDirectionDetail() {
                     gap: 1,
                   }}
                 >
-                  <Box component="section" aria-label="Заявки направления" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
+                  <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
                     <RequestList
                       items={items}
                       selectedRef={requestRef}
@@ -907,7 +932,7 @@ export default function ConstructionDirectionDetail() {
                   />
                 </Box>
               ) : (
-                <Box component="section" aria-label="Заявки направления" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
+                <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
                   <RequestList
                     items={items}
                     selectedRef={requestRef}

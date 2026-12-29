@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPanelSx, adminTableSx } from './account/admin/adminLayout';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import useDebounce from '../hooks/useDebounce';
 import {
@@ -368,14 +369,9 @@ const AdUsers = ({ embedded = false }) => {
   const content = (
     <>
         {embedded ? (
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, gap: 2, flexWrap: 'wrap' }}>
-            <Typography variant="h4" component="h1" gutterBottom={false}>
-              Пользователи AD
-            </Typography>
-            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-              {headerActions}
-            </Box>
-          </Box>
+          <Paper variant="outlined" sx={{ ...adminPanelSx, ...adminActionsSx, mb: 1 }}>
+            {headerActions}
+          </Paper>
         ) : (
           <PageTopBar
             title="Пользователи AD"
@@ -383,8 +379,12 @@ const AdUsers = ({ embedded = false }) => {
           />
         )}
 
-        <Alert severity="info" sx={{ mb: 2 }}>
-          Импорт создаёт web-пользователей из AD по логину sAMAccountName. В список попадают только учётки сотрудников (ФИО из 2–5 слов, без svc/admin/1c и mailbox). Полная синхронизация добавляет новых, обновляет ldap-пользователей и отключает пропавших из AD (кроме admin).
+        <Alert severity="info" sx={{ mb: 1.25, py: 0.25, '& .MuiAlert-message': { overflowWrap: 'anywhere' } }}>
+          Полная синхронизация добавляет сотрудников, обновляет учётные записи LDAP и отключает тех, кто исчез из AD, кроме admin.
+          <Box component="details" sx={{ mt: 0.5, '& summary': { cursor: 'pointer', fontWeight: 700 } }}>
+            <summary>Правила импорта</summary>
+            Логин берётся из sAMAccountName. В списке только сотрудники с ФИО из 2–5 слов, без svc/admin/1c и mailbox.
+          </Box>
         </Alert>
 
         {isAdmin && syncStatus?.last_sync_at ? (
@@ -407,7 +407,7 @@ const AdUsers = ({ embedded = false }) => {
           </Alert>
         ) : null}
 
-        <Paper variant="outlined" sx={{ p: 1.25, mb: 2 }}>
+        <Paper variant="outlined" sx={{ ...adminPanelSx, mb: 1.25 }}>
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.2} alignItems={{ xs: 'stretch', md: 'center' }} justifyContent="space-between">
             <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
               <Chip size="small" label={`Всего: ${metrics.total}`} />
@@ -419,7 +419,7 @@ const AdUsers = ({ embedded = false }) => {
               {isSearchActive ? <Chip size="small" color="info" variant="outlined" label={`Найдено: ${filteredUsers.length}`} /> : null}
             </Stack>
             {canManageAdUsers ? (
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <Stack sx={adminActionsSx}>
                 <Button size="small" variant="outlined" onClick={selectNewUsers} disabled={loading || bulkImporting || filteredNewCount === 0}>
                   Выбрать новых
                 </Button>
@@ -442,7 +442,7 @@ const AdUsers = ({ embedded = false }) => {
             fullWidth
             size="small"
             label="Поиск по фамилии"
-            placeholder="Фамилия, ФИО, логин, отдел, должность или почта"
+            placeholder="ФИО, логин, отдел или почта"
             value={searchQuery}
             onChange={(event) => setSearchQuery(event.target.value)}
             sx={{ mt: 1.25 }}
@@ -552,7 +552,13 @@ const AdUsers = ({ embedded = false }) => {
                     </Box>
 
                     <Collapse in={isExpanded} timeout="auto" unmountOnExit>
-                      <TableContainer component={Paper} elevation={0} sx={{ borderTop: `1px solid ${theme.palette.divider}`, borderRadius: 0 }}>
+                      <TableContainer component={Paper} elevation={0} sx={{
+                        ...adminTableSx(canManageAdUsers
+                          ? ['', 'Логин', 'Должность', 'Почта', 'Статус', 'Проверки', '']
+                          : ['Логин', 'Должность', 'Почта', 'Статус', 'Проверки'],
+                        1080, canManageAdUsers ? [4, 5, 6, 7] : [3, 4, 5]),
+                        borderTop: `1px solid ${theme.palette.divider}`, borderRadius: 0,
+                      }}>
                         <Table size="small" aria-label="Кандидаты на импорт из AD">
                           <TableHead>
                             <TableRow sx={{ backgroundColor: 'action.hover' }}>

@@ -1,10 +1,8 @@
 import { Box, Button, CircularProgress, Typography } from '@mui/material';
 
+import { usePanelReveal } from '../../components/brand/FlowMotion';
 import { countGroupedItems } from './databaseListModel';
 
-// The keyed list region: remounts on dataMode switch (single CSS animation
-// gated by prefers-reduced-motion), renders sections/empty states and the
-// infinite-scroll sentinel with the live-region counter.
 export default function DatabaseListSection({
   dataMode,
   modeLoading,
@@ -26,19 +24,9 @@ export default function DatabaseListSection({
   canLoadMoreManually = false,
   onLoadMore = null,
 }) {
+  const panelRef = usePanelReveal(dataMode, !modeLoading);
   return (
-    <Box
-      key={dataMode}
-      sx={{
-        '@media (prefers-reduced-motion: no-preference)': {
-          animation: 'database-tab-slide 320ms ease',
-          '@keyframes database-tab-slide': {
-            from: { opacity: 0, transform: 'translateY(8px)' },
-            to: { opacity: 1, transform: 'translateY(0)' },
-          },
-        },
-      }}
-    >
+    <Box key={dataMode} ref={panelRef} aria-busy={modeLoading} data-testid="inventory-list">
       {modeLoading ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 240, py: 6 }}>
           <CircularProgress />

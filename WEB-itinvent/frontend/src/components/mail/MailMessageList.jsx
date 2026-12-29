@@ -1,4 +1,5 @@
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../brand/flowMotion.css';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -419,13 +420,7 @@ function MessageRow({
   const unreadCount = viewMode === 'conversations'
     ? Math.max(0, Number(item.unread_count || 0))
     : (unread ? 1 : 0);
-  const rowAccent = selected
-    ? tokens.selectedBorder
-    : rowIsSelectedInBulk
-      ? tokens.bulkSelectedBorder
-      : unread
-        ? tokens.unreadAccent
-        : 'transparent';
+  const rowAccent = rowIsSelectedInBulk ? tokens.bulkSelectedBorder : unread ? tokens.unreadAccent : 'transparent';
   const rowBg = selected
     ? tokens.selectedBg
     : rowIsSelectedInBulk
@@ -525,6 +520,7 @@ function MessageRow({
       ) : null}
 
       <motion.div
+        data-mail-row=""
         data-testid={`mail-row-motion-${rowId}`}
         drag={canSwipe ? 'x' : false}
         dragConstraints={canSwipe ? { left: -SWIPE_MAX_OFFSET, right: SWIPE_MAX_OFFSET } : undefined}
@@ -546,6 +542,7 @@ function MessageRow({
         tabIndex={0}
         aria-pressed={selected}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || event.defaultPrevented) return;
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
             handleClick(event);
@@ -559,13 +556,18 @@ function MessageRow({
       >
         <Box
           data-testid={`mail-row-${rowId}`}
+          className="hub-choice"
+          data-active={selected ? 'true' : 'false'}
           data-mail-unread={unread ? 'true' : 'false'}
           sx={{
             px: { xs: 1.05, md: compact ? 1 : 1.15 },
             py: compact ? 0.55 : 0.7,
             minHeight: compact ? tokens.rowCompactMinHeight : tokens.rowMinHeight,
-            borderLeft: selected || unread ? '3px solid' : rowIsSelectedInBulk ? '1px solid' : '3px solid',
-            borderLeftColor: rowAccent,
+            position: 'relative',
+            '--hub-marker-left': '-3px',
+            '--hub-marker-color': tokens.selectedBorder,
+            borderLeft: '3px solid',
+            borderLeftColor: selected ? 'transparent' : rowAccent,
             bgcolor: rowBg,
             transition: tokens.transition,
             '&:hover': {
@@ -653,6 +655,7 @@ function MessageRow({
               {rowIsSelectedInBulk ? (
                 <Box
                   aria-hidden
+                  className="hub-selection-check"
                   data-testid={`mail-row-selected-check-${rowId}`}
                   sx={{
                     position: 'absolute',
@@ -677,27 +680,29 @@ function MessageRow({
             <Stack spacing={0.2} sx={{ minWidth: 0, flex: 1, pr: 0.25 }}>
               <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
                 <Stack direction="row" spacing={0.7} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
-                  <Box
-                    aria-hidden={!unread}
-                    data-testid={unread ? `mail-row-unread-dot-${rowId}` : undefined}
-                    title={unread ? 'Непрочитано' : undefined}
-                    sx={{
-                      width: unreadCount > 1 ? 18 : 8,
-                      minWidth: unreadCount > 1 ? 18 : 8,
-                      height: unreadCount > 1 ? 18 : 8,
-                      flexShrink: 0,
-                      borderRadius: unreadCount > 1 ? tokens.badgeRadius : '50%',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      bgcolor: unread ? 'primary.main' : 'transparent',
-                      color: '#fff',
-                      fontSize: '0.62rem',
-                      fontWeight: 800,
-                      lineHeight: 1,
-                    }}
-                  >
-                    {unreadCount > 1 ? (unreadCount > 99 ? '99+' : unreadCount) : null}
+                  <Box sx={{ width: viewMode === 'conversations' ? 18 : 8, flexShrink: 0, display: 'grid', placeItems: 'center' }}>
+                    <Box
+                      aria-hidden={!unread}
+                      data-testid={unread ? `mail-row-unread-dot-${rowId}` : undefined}
+                      title={unread ? 'Непрочитано' : undefined}
+                      sx={{
+                        width: unreadCount > 1 ? 18 : 8,
+                        minWidth: unreadCount > 1 ? 18 : 8,
+                        height: unreadCount > 1 ? 18 : 8,
+                        flexShrink: 0,
+                        borderRadius: unreadCount > 1 ? tokens.badgeRadius : '50%',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        bgcolor: unread ? 'primary.main' : 'transparent',
+                        color: '#fff',
+                        fontSize: '0.62rem',
+                        fontWeight: 800,
+                        lineHeight: 1,
+                      }}
+                    >
+                      {unreadCount > 1 ? (unreadCount > 99 ? '99+' : unreadCount) : null}
+                    </Box>
                   </Box>
                   <Typography
                     noWrap
@@ -1173,6 +1178,8 @@ export default function MailMessageList({
     setRenderLimit(MAIL_LIST_RENDER_LIMIT);
   }, [folder, viewMode, isSearch]);
   const hiddenRowCount = Math.max(0, groupedListItems.length - renderLimit);
+  const nextHidden = groupedListItems[renderLimit]?.item;
+  const nextHiddenId = viewMode === 'conversations' ? nextHidden?.conversation_id || nextHidden?.id : nextHidden?.id;
   const visibleGroupedItems = hiddenRowCount > 0
     ? groupedListItems.slice(0, renderLimit)
     : groupedListItems;
@@ -1217,6 +1224,22 @@ export default function MailMessageList({
       swipeGestureRowIdRef.current = '';
     }
   }, []);
+
+  // The keyboard shortcut updates selection. Move actual focus too, without
+  // stealing it from search, the preview or a row's action buttons.
+  useLayoutEffect(() => {
+    const list = localListRef.current;
+    const focused = list?.ownerDocument.activeElement;
+    if (!selectedId || !focused?.matches('[data-mail-row]') || !list.contains(focused)) return;
+    const selected = list.querySelector('[data-mail-row][aria-pressed="true"]');
+    if (!selected && nextHiddenId != null && String(selectedId) === String(nextHiddenId)) {
+      setRenderLimit(limit => limit + MAIL_LIST_RENDER_STEP);
+      return;
+    }
+    if (!selected || selected === focused) return;
+    selected.focus({ preventScroll: true });
+    selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  }, [selectedId, nextHiddenId]);
 
   const handleTouchStart = (event) => {
     if (!isMobile || !onPullToRefresh) return;

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { BalanceNomenclatureCell, MovementTableRow } from './Warehouse1C';
+import { normalizeWarehouse1cListResponse } from '../api/warehouse1c';
+import { BalanceNomenclatureCell, MovementTableRow, StockAvailability } from './Warehouse1C';
 
 const openableRow = {
   registrar_ref: 'doc-1',
@@ -63,4 +64,18 @@ describe('BalanceNomenclatureCell keyboard access', () => {
     fireEvent.keyDown(cell, { key: 'Enter' });
     expect(onOpenHubMatch).toHaveBeenCalledWith(row);
   });
+});
+
+it('distinguishes zero free stock from unknown and hides incomplete totals', () => {
+  const { meta } = normalizeWarehouse1cListResponse({
+    status: 'ok', truncated: false, aggregates: [
+      { nomenclature_name: 'Монитор', warehouse_name: 'ИТ', qty_reserved: 4, qty_available: 0 },
+      { nomenclature_name: 'Кабель', warehouse_name: 'ИТ' },
+    ],
+  });
+  const { rerender } = render(<StockAvailability meta={meta} />);
+  expect(screen.getByText(/Монитор · ИТ · В резерве 4,000 · Свободно 0,000/)).toBeInTheDocument();
+  expect(screen.getByText(/Кабель · ИТ · Свободный остаток не подтверждён/)).toBeInTheDocument();
+  rerender(<StockAvailability meta={{ ...meta, truncated: true }} />);
+  expect(screen.queryByText(/Свободно 0/)).toBeNull();
 });

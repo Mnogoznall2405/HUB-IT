@@ -605,7 +605,7 @@ const AddressBook = () => {
   const showErrorAlert = Boolean(error) && !showSearchErrorPanel;
   // T1: the mode row exists only on the "Сотрудники" tab and when at least
   // one saved code set is non-empty.
-  const showModesRow = !dismissed && (favoriteCodes.length > 0 || recentCodes.length > 0);
+  const showModesRow = !dismissed && (isWide || favoriteCodes.length > 0 || recentCodes.length > 0);
 
   const handleTabChange = useCallback((event, nextValue) => {
     setTab(nextValue);
@@ -872,6 +872,7 @@ const AddressBook = () => {
                 in the list column (desktop) / under the header (phone, tablet). */}
             {!dismissed ? (
               <AddressBookListModes
+                fixedRow={isWide}
                 mode={listMode}
                 favoritesCount={favoriteCodes.length}
                 recentsCount={recentCodes.length}

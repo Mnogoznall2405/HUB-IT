@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { Alert, Box, Button, IconButton, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
+import { TourButton } from '../tours/TourProvider';
 import AuthContext from '../../contexts/AuthContext';
 import {
   DESKTOP_CAPABILITIES_CHANGED_EVENT,
@@ -158,7 +159,7 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
     display: 'flex', flexDirection: 'column', height: '100dvh', minWidth: 0, bgcolor: 'background.paper',
     boxSizing: 'border-box', pt: 'env(safe-area-inset-top, 0px)', pb: 'env(safe-area-inset-bottom, 0px)',
   }}>
-    {nativeChrome ? null : <Stack direction="row" alignItems="center" sx={{ flexShrink: 0, minWidth: 0, borderBottom: 1, borderColor: 'divider' }}>
+    {nativeChrome ? <TourButton placement="edge" /> : <Stack direction="row" alignItems="center" sx={{ flexShrink: 0, minWidth: 0, borderBottom: 1, borderColor: 'divider' }}>
       <Tabs value={workspace.activeId || false} onChange={(_, id) => activate(id)} aria-label="Документы"
         variant="scrollable" scrollButtons="auto" allowScrollButtonsMobile selectionFollowsFocus
         sx={{ flex: 1, minWidth: 0, minHeight: { xs: 44, sm: 36 }, '& .MuiTab-root': { minHeight: { xs: 44, sm: 36 }, py: 0.25, px: 1.25, minWidth: 120, maxWidth: 280, textTransform: 'none' } }}>
@@ -176,6 +177,7 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
             </Tooltip>
           </Stack>} />)}
       </Tabs>
+      <TourButton placement="toolbar" />
       <Tooltip title="История версий и авторов. Правки сохраняются в историю автоматически каждые пару минут, при Ctrl+S и при закрытии документа; у каждой версии указан автор.">
         <span><Button aria-label="История изменений документа" size="small" startIcon={<HistoryRoundedIcon fontSize="small" />}
           disabled={!active?.status?.frameReady || active.status.offline || active.status.phase === 'blocked'}

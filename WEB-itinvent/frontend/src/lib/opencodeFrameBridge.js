@@ -4,9 +4,9 @@ import {
 } from './opencodeMailPrompt';
 import {
   createOpencodeHistorySync, HistoryConflictError, HUB_DEFAULT_AGENT, projectSessionDefaults, PromptSizeError,
-  isPromptPost, PROMPT_BODY_BYTES, PROMPT_TEXT_BYTES,
+  isPromptPost, isHistorySessionId, latestTaskReply, PROMPT_BODY_BYTES, PROMPT_TEXT_BYTES,
 } from './opencodeHistory';
-import { MAIL_MATCH_PENDING, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
+import { MAIL_MATCH_PENDING, confirmedActionPrompt, continuationDecision, createMailUploads, matchMailUploadTurn } from './opencodeMailUploads';
 import { createTemplatePrompt } from './opencodeTemplatePrompt';
 import { isLocalHistoryDocument } from '../api/assistantDocumentTransfer';
 
@@ -657,6 +657,7 @@ export const createOpencodeFrameBridgeController = ({
   maxTotalRequestsPerMinute = OPENCODE_FRAME_LIMITS.totalRequestsPerMinute,
   isMailDraftEnabled,
   isMailSendEnabled,
+  isDocumentDraftEnabled,
   onMailSourceRequest,
   onTemplateRequest,
   isForeground = () => true,
@@ -730,8 +731,14 @@ export const createOpencodeFrameBridgeController = ({
   const uploadGateEnabled = typeof onSharedUploadRequest === 'function';
   let heldUpload = null;
   let uploadChain = null;
+  let sessionRevision = 0;
   let reportedSession = shared ? resumedFrame?.sessionId : undefined;
   let uploadRefreshSession = null;
+  const editedUploads = new Map();
+  const directAttempts = new Set();
+  const continued = new Set();
+  const confirmations = new Set();
+  let userGeneration = 0;
   // Ephemeral approved-upload memory for the structured mail surface: shared-runtime
   // controllers only, never the local archive. Bytes are exactly the approved chunks.
   const mailUploads = shared && !localHistoryOnly ? createMailUploads(now) : null;
@@ -1069,11 +1076,15 @@ export const createOpencodeFrameBridgeController = ({
     const sessionId = promptTarget[1];
     const admissionEntry = activeRequests.get(hostMessage.requestId);
     const admissionPending = () => hostReady && !disposed && historyApi.current()
-      && activeRequests.get(hostMessage.requestId) === admissionEntry;
+      && activeRequests.get(hostMessage.requestId) === admissionEntry
+      && (!admissionEntry?.continuationGuard || admissionEntry.continuationGuard());
     const failAdmission = (kind, detail) => {
-      if (!admissionPending()) return;
+      if (!admissionPending()) {
+        if (admissionEntry?.continuationGuard) notify(false);
+        return;
+      }
       activeRequests.delete(hostMessage.requestId);
-      if (!disposed) {
+      if (!disposed && !admissionEntry?.hostOnly) {
         if (kind === 'size') {
           sendSyntheticErrorResponse(hostMessage.requestId, 413, 'hub.bridge.prompt-too-large', detail);
         } else if (kind === 'conflict') {
@@ -1102,13 +1113,16 @@ export const createOpencodeFrameBridgeController = ({
     const admission = async () => {
       let prepared;
       try {
-        prepared = await historySync.prepareSubmission(sessionId, body, admissionPending);
+        prepared = await historySync.prepareSubmission(sessionId, body, admissionPending, admissionEntry?.expectedInputId);
       } catch (error) {
+        // No prompt POST has been attempted. A fresh history read can retry
+        // admission. If a reservation actually landed, its unique id wins.
+        if (admissionEntry?.continuationCard) continued.delete(admissionEntry.continuationCard);
         if (error instanceof PromptSizeError) {
           failAdmission('size', error.message);
         } else if (error instanceof HistoryConflictError) {
           failAdmission('conflict');
-        } else if (!(error instanceof Error && error.message === 'stale')) {
+        } else if (admissionEntry?.continuationGuard || !(error instanceof Error && error.message === 'stale')) {
           failAdmission('unavailable');
         }
         return;
@@ -1136,7 +1150,7 @@ export const createOpencodeFrameBridgeController = ({
     // A user can navigate before history admission completes. Count only this
     // foreground submission, never an upload or a pending confirmation.
     admissionEntry.admitting = true;
-    void admission().catch(() => {}).finally(() => { admissionEntry.admitting = false; });
+    void admission().catch(() => { if (admissionEntry?.continuationGuard) notify(false); }).finally(() => { admissionEntry.admitting = false; });
     return true;
   };
 
@@ -1339,6 +1353,15 @@ export const createOpencodeFrameBridgeController = ({
     randomToken: generateOpencodeFrameToken,
     onError: historyApi.onError ?? null,
     invalidate: invalidateGuiStreams,
+    onResumeReady(sessionId, latest) {
+      // Only a freshly bound portal history response can take this path.
+      // Neither a frame message nor a stored tool summary can authorize it.
+      if (!shared || !isForeground() || !latest?.resume || !latest.input_id) return;
+      const card = latest.resume;
+      void continueConfirmed(sessionId, card, card.original_id, isForeground, latest.input_id).catch(() => {
+        // The reservation may already belong to a peer. Never resubmit here.
+      });
+    },
   }) : null;
 
   // Host-only shared document retrieval: the single server-side verified export path.
@@ -1498,7 +1521,7 @@ export const createOpencodeFrameBridgeController = ({
       if (last === '1') uploadChain = null;
       const entry = activeRequests.get(hostMessage.requestId);
       if (entry) entry.uploadChainId = uploadId;
-      if (entry && isMailSendEnabled?.() === true) {
+      if (entry && canBindDocuments()) {
         entry.mailChunk = mailUploads?.start({
           uploadId, extension, last, first: false,
           bodyBase64: hostMessage.bodyBase64, sessionId: reportedSession,
@@ -1556,7 +1579,7 @@ export const createOpencodeFrameBridgeController = ({
     if (entry) entry.uploadChainId = held.uploadId;
     // Only now — after the trusted approval, inside the exact forward of the held chunk —
     // may the approved bytes enter the ephemeral mail-upload memory of this controller.
-    if (entry && isMailSendEnabled?.() === true) {
+    if (entry && canBindDocuments()) {
       entry.mailChunk = mailUploads?.start({
         uploadId: held.uploadId, extension: held.extension, last: held.last, first: true,
         bodyBase64: held.hostMessage.bodyBase64, sessionId: reportedSession,
@@ -1581,6 +1604,7 @@ export const createOpencodeFrameBridgeController = ({
     drainUploadGate();
     if (mailSourceSession) notifyMailSource(null);
     mailUploads?.reset();
+    editedUploads.clear();
     uploadRefreshSession = null;
   };
 
@@ -1621,6 +1645,7 @@ export const createOpencodeFrameBridgeController = ({
 
     const bodyBytes = message.bodyBase64 === null ? 0 : base64ByteLength(message.bodyBase64) ?? 0;
     const promptPost = isPromptPost(message);
+    if (promptPost) userGeneration++;
     const bodyLimit = promptPost ? PROMPT_BODY_BYTES : OPENCODE_HOST_LIMITS.requestBodyBytes;
     if (bodyBytes > bodyLimit) {
       sendSyntheticErrorResponse(
@@ -1830,13 +1855,13 @@ export const createOpencodeFrameBridgeController = ({
     // forward path, only when the relay actually accepted it: binding never decides
     // anything about the relay, and the observation feeds the exact same structured
     // review memory as a plain prompt.
-    const upload = shared && mailEnabled ? uploadedComposerInput(message) : null;
+    const upload = shared && (mailEnabled || canBindDocuments()) ? uploadedComposerInput(message) : null;
     const onPosted = (posted) => {
       // The GUI marks an idle turn viewed even when the portal chat socket missed
       // the card event. Only invalidate: the portal still reloads and proves the card.
       if (posted && uploadRefreshSession && message.method === 'POST'
         && message.path === `/api/session/${uploadRefreshSession}/view`
-        && sessionStillLive(uploadRefreshSession)) {
+        && (sessionStillLive(uploadRefreshSession) || sessionStillLive(uploadRefreshSession, 'office.task.create'))) {
         const sessionId = uploadRefreshSession;
         uploadRefreshSession = null;
         onUploadTurnViewed?.(sessionId);
@@ -1859,7 +1884,7 @@ export const createOpencodeFrameBridgeController = ({
           if (boundAny) uploadRefreshSession = upload.sessionId;
           // Exactly one observation per accepted submission, carrying only the display
           // text the employee actually saw — never the serialized attachment lines.
-          if (boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
+          if (mailEnabled && boundAny && upload.text.trim() && typeof onPromptObserved === 'function') {
             onPromptObserved({ sessionId: upload.sessionId, inputId: upload.inputId, text: upload.text });
           }
         } catch { /* binding is best-effort */ }
@@ -2171,7 +2196,9 @@ export const createOpencodeFrameBridgeController = ({
       if (historySync) void historySync.bootstrap();
       // A re-bound host may hold the finished answer of a turn this runtime
       // reserved before the disconnect: recovery resumes exactly once per id.
-      if (historySync && typeof reportedSession === 'string') void historySync.recoverPending(reportedSession);
+      if (historySync && typeof reportedSession === 'string') {
+        void historySync.recoverPending(reportedSession, Boolean(resumedFrame && submittedSessions.has(reportedSession)));
+      }
       if (shared && resumedFrame) {
         for (const requestId of resumedFrame.streams || []) {
           sendFrame({ version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.responseEnd', token, requestId, error: null });
@@ -2184,17 +2211,19 @@ export const createOpencodeFrameBridgeController = ({
     settleUnavailable('bind-rejected');
   };
 
+  const isDefinitePromptRejection = (message) => message.type === 'opencode.error' && [
+    'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied', 'body-too-large',
+    'prompt-attachments-denied', 'prompt-files-denied', 'metadata-denied',
+    'metadata-field-denied', 'invalid-message-id', 'delivery-denied',
+    'resume-denied', 'agent-not-approved', 'model-not-approved',
+  ].includes(message.code);
+
   const handleHostError = (message) => {
     const active = activeRequests.get(message.requestId);
     breakUploadChain(message.requestId);
     // A definite host rejection of an admitted prompt is a terminal pre-posting
     // failure: the reservation settles empty exactly once, never a replay.
-    if (active?.admittedPrompt && active.phase === 'requested' && [
-      'invalid-prompt', 'invalid-prompt-text', 'prompt-field-denied', 'body-too-large',
-      'prompt-attachments-denied', 'prompt-files-denied', 'metadata-denied',
-      'metadata-field-denied', 'invalid-message-id', 'delivery-denied',
-      'resume-denied', 'agent-not-approved', 'model-not-approved',
-    ].includes(message.code)) {
+    if (active?.admittedPrompt && active.phase === 'requested' && isDefinitePromptRejection(message)) {
       historySync?.settleEmpty(active.admittedPrompt.sessionId, active.admittedPrompt.inputId);
     }
     if (!activeRequests.delete(message.requestId) || active.hostOnly) return;
@@ -2235,10 +2264,42 @@ export const createOpencodeFrameBridgeController = ({
     signal?.addEventListener?.('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
   });
 
-  // A claim scan lives only while the host, the session and the mail-send permission do.
-  const sessionStillLive = (sessionId) => !disposed && hostReady
+  const canBindDocuments = () => isMailSendEnabled?.() === true || isDocumentDraftEnabled?.() === true;
+  const sessionStillLive = (sessionId, actionType = 'office.mail.send') => !disposed && hostReady
     && (reportedSession === undefined || reportedSession === sessionId)
-    && isMailSendEnabled?.() === true;
+    && (['office.task.create', 'helpdesk.request.create'].includes(actionType)
+      ? isDocumentDraftEnabled?.() === true : isMailSendEnabled?.() === true);
+
+  // Only the trusted picker follows native cursors. Never combine pages across a
+  // navigation, and never allow a clipped transcript to authorize automatic pickup.
+  const listReportDocuments = async (id, actionType) => {
+    if (localHistoryOnly || !isHistorySessionId(id)) return null;
+    const revision = sessionRevision;
+    const current = () => revision === sessionRevision && sessionStillLive(id, actionType) && isForeground();
+    const rows = [];
+    const seen = new Set();
+    const ids = new Set();
+    let cursor = null;
+    for (let page = 0; page < 4; page++) {
+      if (!current()) return null;
+      const query = cursor ? 'cursor=' + encodeURIComponent(cursor) : 'order=desc';
+      const body = await historyHostJson('/api/session/' + id + '/message?limit=' + DOCUMENT_HISTORY_LIMIT + '&' + query);
+      if (!current()) return null;
+      if (!Array.isArray(body?.data) || body.data.length > DOCUMENT_HISTORY_LIMIT) {
+        return rows.length ? { rows, complete: false } : null;
+      }
+      for (const row of body.data) {
+        if (row?.id && ids.has(row.id)) return null;
+        if (row?.id) ids.add(row.id);
+      }
+      rows.push(...body.data);
+      cursor = body.cursor?.next;
+      if (cursor == null) return { rows, complete: body.data.length < DOCUMENT_HISTORY_LIMIT };
+      if (!body.data.length || typeof cursor !== 'string' || !cursor || cursor.length > 1024 || seen.has(cursor)) break;
+      seen.add(cursor);
+    }
+    return { rows, complete: false };
+  };
 
   const validActionId = (id) => typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 
@@ -2248,31 +2309,141 @@ export const createOpencodeFrameBridgeController = ({
    * conclusive scan ends immediately instead of polling. One successful claim marks
    * the upload claimed — the same document can never ride two actions.
    */
-  const claimMailUpload = async (sessionId, actionId, signal) => {
+  const claimMailUpload = async (sessionId, actionId, signal, actionType = 'office.mail.send') => {
     if (!shared || localHistoryOnly || disposed || !hostReady || !mailUploads) return null;
     if (typeof sessionId !== 'string' || !/^ses_[A-Za-z0-9]{26}$/.test(sessionId)) return null;
     if (!validActionId(actionId) || signal?.aborted) return null;
-    if (!sessionStillLive(sessionId)) return null;
+    if (!sessionStillLive(sessionId, actionType)) return null;
     const candidates = () => mailUploads.candidates(sessionId).filter((bound) => !bound.claimed);
     if (!candidates().length) return null;
     for (const delay of CLAIM_RETRY_DELAYS) {
-      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId, actionType)) return null;
       if (delay) await sleep(delay, signal);
-      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId, actionType)) return null;
       const data = await readLocalJson(`/api/session/${sessionId}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`, (body) => body.data);
-      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId, actionType)) return null;
       if (!Array.isArray(data)) return null;
-      const result = matchMailUploadTurn(data, actionId, candidates());
+      const result = matchMailUploadTurn(data, actionId, candidates(), actionType);
       if (result === MAIL_MATCH_PENDING) continue;
       if (!result) return null;
       if (!mailUploads.claimOnce(result, actionId)) return null;
-      if (signal?.aborted || !sessionStillLive(sessionId)) return null;
+      if (signal?.aborted || !sessionStillLive(sessionId, actionType)) return null;
       return result.file;
     }
     return null;
   };
 
+  // Direct confirmations use local tool evidence. On restart the server
+  // checks the original MCP link and the current portal outcome twice.
+  const resumeConfirmedAction = (sessionId, card, originalId = card?.id, allowed = isForeground) =>
+    continueConfirmed(sessionId, card, originalId, allowed);
+
+  async function continueConfirmed(sessionId, card, originalId, allowed, expectedInputId) {
+    const type = card?.action_type;
+    const generation = userGeneration;
+    const live = () => shared && !localHistoryOnly && allowed() && reportedSession === sessionId
+      && generation === userGeneration && sessionStillLive(sessionId, type)
+      && ![...activeRequests.values()].some((entry) => !entry.hostOnly && (entry.admitting || entry.pendingPrompt));
+    if (!confirmedActionPrompt(card) || !validActionId(card.id) || !validActionId(originalId)
+      || !/^ses_[A-Za-z0-9]{26}$/.test(sessionId) || !live() || continued.has(originalId)) return false;
+    // A portal click is one-shot. Losing its local transcript before
+    // dispatch must not suppress a later, independently verified recovery.
+    if (!expectedInputId) {
+      if (directAttempts.has(originalId)) return false;
+      directAttempts.add(originalId);
+      if (directAttempts.size > 64) directAttempts.delete(directAttempts.values().next().value);
+    }
+    for (const delay of CLAIM_RETRY_DELAYS) {
+      if (delay) await sleep(delay);
+      if (!live()) return false;
+      if (!expectedInputId) {
+        const rows = await readLocalJson('/api/session/' + sessionId + '/message?limit=' + DOCUMENT_HISTORY_LIMIT + '&order=desc', (body) => body.data);
+        if (!live()) return false;
+        const decision = continuationDecision(rows, originalId, type);
+        if (decision === MAIL_MATCH_PENDING) continue;
+        if (!decision) return false;
+      }
+      if (continued.has(originalId)) return false;
+      if (activeRequests.size >= maxActiveRequests) throw new Error('Continuation busy');
+      const requestId = createLifecycleRequestId('req');
+      const request = {
+        version: OPENCODE_FRAME_PROTOCOL_VERSION, type: 'opencode.apiRequest', requestId, instanceId,
+        method: 'POST', path: '/api/session/' + sessionId + '/prompt', headers: { 'content-type': 'application/json' },
+        bodyBase64: encodeUtf8Base64(JSON.stringify(confirmedActionPrompt(card))),
+      };
+      if (activeRequests.has(requestId) || !acceptRateLimitedRequest(request)) throw new Error('Continuation limited');
+      continued.add(originalId);
+      if (continued.size > 64) continued.delete(continued.values().next().value);
+      return new Promise((resolve, reject) => {
+        let started = false;
+        const finish = (ok) => {
+          clearTimeout(timer);
+          activeRequests.delete(requestId);
+          if (ok) resolve(true);
+          else reject(new Error('Continuation not acknowledged'));
+        };
+        const timer = setTimeout(() => finish(false), 15000);
+        const entry = {
+          hostOnly: true, expectedInputId, continuationCard: originalId,
+          continuationGuard: live, cancelHistory: () => finish(false),
+          consumeHistory(message) {
+            if (!started && entry.admittedPrompt && isDefinitePromptRejection(message)) {
+              historySync?.settleEmpty(sessionId, entry.admittedPrompt.inputId);
+            }
+            if (message.type === 'opencode.responseStart' && !started) {
+              started = message.status >= 200 && message.status < 300;
+              if (started) return;
+              if (entry.admittedPrompt && [400, 403, 422].includes(message.status)) {
+                historySync?.settleEmpty(sessionId, entry.admittedPrompt.inputId);
+              }
+            }
+            if (started && message.type === 'opencode.responseData') return;
+            finish(started && message.type === 'opencode.responseEnd' && !message.error);
+          },
+        };
+        activeRequests.set(requestId, entry);
+        forwardRequest(request, (posted) => {
+          if (!posted) finish(false);
+        });
+      });
+    }
+    return false;
+  }
+
   return {
+    resumeConfirmedAction,
+    // Capture only an explicit portal click. The hidden frame still cannot POST.
+    // Keep ownership through the HTTP round trip, never across a rebind or turn.
+    beginActionConfirmation(sessionId, card, current) {
+      if (!shared || localHistoryOnly || !isForeground() || reportedSession !== sessionId
+        || !validActionId(card.id) || !sessionStillLive(sessionId, card.action_type)) return null;
+      const generation = userGeneration;
+      const allowed = () => generation === userGeneration && current()
+        && sessionStillLive(sessionId, card.action_type) && reportedSession === sessionId;
+      confirmations.add(allowed);
+      const release = () => confirmations.delete(allowed);
+      return {
+        release,
+        async resume(result, parent) {
+          try {
+            if (!confirmations.has(allowed) || result?.id !== card.id || result.action_type !== card.action_type) return false;
+            return await resumeConfirmedAction(sessionId, result, parent, allowed);
+          } finally {
+            release();
+          }
+        },
+      };
+    },
+    shareEditedUpload(sessionId, key, upload) {
+      if (!shared || disposed || !isForeground() || reportedSession !== sessionId) return Promise.reject(new Error('Session changed'));
+      if (!editedUploads.has(key)) {
+        if (editedUploads.size >= 16) editedUploads.delete(editedUploads.keys().next().value);
+        // Keep only the verified identity (or the uncertain outcome), never
+        // a second write when a task and a letter refer to the same receipt.
+        editedUploads.set(key, upload());
+      }
+      return editedUploads.get(key);
+    },
     handleFrameMessage(event) {
       if (disposed || !event || localHistoryOnly) return;
       const frameWindow = getFrameWindow();
@@ -2284,6 +2455,9 @@ export const createOpencodeFrameBridgeController = ({
       if (message.type === 'opencode.activeSession') {
         if (reportedSession !== message.sessionId) {
           const previousSession = reportedSession;
+          sessionRevision += 1;
+          userGeneration++;
+          editedUploads.clear();
           reportedSession = message.sessionId;
           drainUploadGate();
           // Unbound approved bytes belong to the tab they were uploaded in; the initial
@@ -2456,15 +2630,24 @@ export const createOpencodeFrameBridgeController = ({
     readSharedDocument: (doc, signal) => readSharedDocument(doc, signal),
     // Exact-turn report metadata reader for the multi-attachment bundle: trusted
     // controller only, valid for desktop and shared, never serialized to the frame.
-    listReportDocuments: (id) => (!localHistoryOnly && typeof id === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(id) && sessionStillLive(id) ? readLocalJson(`/api/session/${id}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`, (body) => body.data) : null),
+    async readTaskReply(id, taskId) {
+      const revision = sessionRevision;
+      const current = () => !disposed && hostReady && isForeground() && reportedSession === id && revision === sessionRevision;
+      if (!isHistorySessionId(id) || !taskId || !current()) return null;
+      const reply = await readLocalJson(`/api/session/${id}/message?limit=${DOCUMENT_HISTORY_LIMIT}&order=desc`,
+        body => latestTaskReply(body.data, taskId));
+      return current() ? reply : null;
+    },
+    listReportDocuments,
     // Portal-only mail-upload surface: safe session-scoped listing and the exact-turn
     // auto-attach claim. Never serialized into postMessage — controller object only.
-    listMailUploads: (sessionId) => (shared && !localHistoryOnly && mailUploads
-      && typeof sessionId === 'string' && sessionStillLive(sessionId)
+    listMailUploads: (sessionId, actionType) => (shared && !localHistoryOnly && mailUploads
+      && typeof sessionId === 'string' && sessionStillLive(sessionId, actionType)
       ? mailUploads.list(sessionId)
       : []),
-    claimMailUpload: (sessionId, actionId, signal) => claimMailUpload(sessionId, actionId, signal),
-    claimSelectedMailUpload: (sessionId, actionId, row) => (mailUploads && validActionId(actionId) && sessionStillLive(sessionId)
+    canAttachDocument: sessionStillLive,
+    claimMailUpload,
+    claimSelectedMailUpload: (sessionId, actionId, row, actionType) => (mailUploads && validActionId(actionId) && sessionStillLive(sessionId, actionType)
       ? mailUploads.claimSelected(sessionId, actionId, row) : null),
     decideTemplate: templates.decide,
     decideSharedUpload,
@@ -2472,6 +2655,8 @@ export const createOpencodeFrameBridgeController = ({
     isHostReady: () => !disposed && hostReady,
     hasRunningTurn: async () => {
       if (localHistoryOnly) return false;
+      for (const live of confirmations) if (live()) return true;
+      if (historySync?.hasPendingSubagents()) return true;
       // The relay can acknowledge a submission before the worker publishes its state.
       if ([...activeRequests.values()].some((entry) => entry.admitting || entry.pendingPrompt) || now() - lastPromptAt < 2000) return true;
       if (!submittedSessions.size) return false;

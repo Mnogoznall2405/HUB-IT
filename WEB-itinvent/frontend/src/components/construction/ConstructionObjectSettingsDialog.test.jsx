@@ -67,6 +67,13 @@ function renderRoutedDialog({ onClose = vi.fn(), onSaved } = {}) {
   return { navigate: (path) => act(() => navigate(path)), onClose };
 }
 
+async function selectLead() {
+  mockSearchEmployees.mockResolvedValue({ items: [{ employee_code: 'E1', full_name: 'Иванов Иван' }] });
+  const input = screen.getByRole('combobox', { name: /Руководитель проекта/ });
+  fireEvent.change(input, { target: { value: 'Иван' } });
+  fireEvent.click(await screen.findByRole('option', { name: /Иванов Иван/ }));
+}
+
 describe('ConstructionObjectSettingsDialog', () => {
   beforeEach(() => {
     mockCreateManagedObject.mockReset();
@@ -83,9 +90,9 @@ describe('ConstructionObjectSettingsDialog', () => {
     renderDialog({ onSaved });
 
     expect(await screen.findAllByDisplayValue('ЕАСИ')).not.toHaveLength(0);
-    expect(screen.getByRole('radio', { name: 'Отдельный проект' })).toBeChecked();
-    expect(screen.getByRole('combobox', { name: /Номенклатурные группы/ })).toHaveValue('ЕАСИ');
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить объект' }));
+    expect(screen.getByLabelText('Площадка')).toHaveAttribute('readonly');
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
 
     await waitFor(() => {
       expect(mockCreateManagedObject).toHaveBeenCalledWith({
@@ -102,16 +109,11 @@ describe('ConstructionObjectSettingsDialog', () => {
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'construction-1' }));
   });
 
-  it('combines projects only after selecting combined mode', async () => {
+  it('keeps the complete site from 1C when configuring the team', async () => {
     const second = { group_ref: '22222222-2222-2222-2222-222222222222', group_name: 'Второй проект' };
-    mockGetManagement.mockResolvedValue({ objects: [], available_groups: [group, second] });
-    renderDialog();
-    await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.click(screen.getByRole('radio', { name: 'Объединённый объект' }));
-    const input = screen.getByRole('combobox', { name: /Номенклатурные группы/ });
-    fireEvent.change(input, { target: { value: 'Второй' } });
-    fireEvent.click(await screen.findByRole('option', { name: 'Второй проект' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить объект' }));
+    renderDialog({ item: { object_ref: 'bsbf-10', kind: 'project', name: 'Вологда', source_groups: [group, second] } });
+    await screen.findByText('Второй проект');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
     await waitFor(() => expect(mockCreateManagedObject).toHaveBeenCalledWith(expect.objectContaining({ groups: [group, second] })));
   });
 
@@ -150,9 +152,9 @@ describe('ConstructionObjectSettingsDialog', () => {
     const props = { open: true, item: { object_ref: group.group_ref, name: 'ЕАСИ', kind: 'project', source_groups: [group] }, onClose: vi.fn(), onSaved: vi.fn() };
     const { rerender } = renderDialog(props);
     await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.change(screen.getByLabelText('Название объекта'), { target: { value: 'Название в работе' } });
+    await selectLead();
     rerender(<ThemeProvider theme={createTheme()}><ConstructionObjectSettingsDialog {...props} item={{ ...props.item, name: 'Обновлённое имя с сервера' }} /></ThemeProvider>);
-    expect(screen.getByLabelText('Название объекта')).toHaveValue('Название в работе');
+    expect(screen.getByDisplayValue('Иванов Иван')).toBeInTheDocument();
     expect(mockGetManagement).toHaveBeenCalledTimes(1);
   });
 
@@ -164,24 +166,24 @@ describe('ConstructionObjectSettingsDialog', () => {
     mockGetManagement.mockRejectedValueOnce(new Error('Сервис недоступен'));
     rerender(<ThemeProvider theme={createTheme()}><ConstructionObjectSettingsDialog {...props} open /></ThemeProvider>);
     expect(await screen.findByRole('alert')).toHaveTextContent('Сервис недоступен');
-    expect(screen.getByLabelText('Название объекта')).toHaveValue('');
-    expect(screen.getByRole('button', { name: 'Сохранить объект' })).toBeDisabled();
+    expect(screen.getByLabelText('Площадка')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Сохранить команду' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
     await screen.findAllByDisplayValue('ЕАСИ');
-    expect(screen.getByRole('button', { name: 'Сохранить объект' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Сохранить команду' })).toBeEnabled();
   });
 
   it('asks before discarding edits and can continue editing', async () => {
     const onClose = vi.fn();
     renderDialog({ onClose });
     await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.change(screen.getByLabelText('Название объекта'), { target: { value: 'Новый объект' } });
+    await selectLead();
     fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
     const confirmation = await screen.findByRole('dialog', { name: 'Отменить изменения настроек?' });
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole('button', { name: 'Продолжить редактирование' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Отменить изменения настроек?' })).not.toBeInTheDocument());
-    expect(screen.getByLabelText('Название объекта')).toHaveValue('Новый объект');
+    expect(screen.getByDisplayValue('Иванов Иван')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Отменить изменения настроек?' })).getByRole('button', { name: 'Отменить изменения' }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -193,11 +195,11 @@ describe('ConstructionObjectSettingsDialog', () => {
     mockUpdateManagedObject.mockRejectedValue({ response: { status: 409, data: { detail: 'Настройки уже изменены другим сотрудником' } } });
     renderDialog({ item: { managed_object_id: 'construction-1', name: 'ЕАСИ', kind: 'project' } });
     await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.change(screen.getByLabelText('Название объекта'), { target: { value: 'Мой вариант' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить объект' }));
+    await selectLead();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('другим сотрудником');
-    expect(mockUpdateManagedObject).toHaveBeenCalledWith('construction-1', expect.objectContaining({ name: 'Мой вариант', expected_updated_at: updatedAt }));
-    expect(screen.getByLabelText('Название объекта')).toHaveValue('Мой вариант');
+    expect(mockUpdateManagedObject).toHaveBeenCalledWith('construction-1', expect.objectContaining({ roles: expect.arrayContaining([{ role_key: 'project_lead', employee_code: 'E1' }]), expected_updated_at: updatedAt }));
+    expect(screen.getByDisplayValue('Иванов Иван')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Обновить настройки' }));
     expect(screen.getByRole('dialog', { name: 'Отменить изменения настроек?' })).toBeInTheDocument();
     expect(mockGetManagement).toHaveBeenCalledTimes(1);
@@ -206,13 +208,13 @@ describe('ConstructionObjectSettingsDialog', () => {
   it('protects a dirty settings form on route changes and allows staying or leaving', async () => {
     const { navigate, onClose } = renderRoutedDialog();
     await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.change(screen.getByLabelText('Название объекта'), { target: { value: 'Незавершённое название' } });
+    await selectLead();
     navigate('/other');
     const dialog = await screen.findByRole('dialog', { name: 'В настройках остались несохранённые изменения' });
     expect(screen.queryByRole('heading', { name: 'Другая страница' })).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Остаться в настройках' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'В настройках остались несохранённые изменения' })).not.toBeInTheDocument());
-    expect(screen.getByLabelText('Название объекта')).toHaveValue('Незавершённое название');
+    expect(screen.getByDisplayValue('Иванов Иван')).toBeInTheDocument();
     navigate('/other');
     fireEvent.click(within(screen.getByRole('dialog', { name: 'В настройках остались несохранённые изменения' })).getByRole('button', { name: 'Уйти без сохранения' }));
     expect(await screen.findByRole('heading', { name: 'Другая страница' })).toBeInTheDocument();
@@ -225,8 +227,8 @@ describe('ConstructionObjectSettingsDialog', () => {
     mockCreateManagedObject.mockImplementation(() => new Promise((resolve) => { finishSave = resolve; }));
     const { navigate } = renderRoutedDialog();
     await screen.findAllByDisplayValue('ЕАСИ');
-    fireEvent.change(screen.getByLabelText('Название объекта'), { target: { value: 'Сохранённый объект' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить объект' }));
+    await selectLead();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
     await waitFor(() => expect(mockCreateManagedObject).toHaveBeenCalledTimes(1));
     navigate('/other');
     const dialog = await screen.findByRole('dialog', { name: 'В настройках остались несохранённые изменения' });

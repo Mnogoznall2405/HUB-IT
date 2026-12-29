@@ -52,6 +52,7 @@ import MenuOutlinedIcon from '@mui/icons-material/MenuOutlined';
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded';
 import MoreTimeRoundedIcon from '@mui/icons-material/MoreTimeRounded';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
+import { usePanelReveal } from '../components/brand/FlowMotion';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
@@ -1413,11 +1414,16 @@ export default function MyFiles() {
   // column and any focusable control reachable by Tab.
   const listPanelRef = useRef(null);
   const gridPanelRef = useRef(null);
+  usePanelReveal(
+    JSON.stringify([viewParam, libraryId, currentFolderId, viewMode]),
+    !loading && !rowsStale,
+    viewMode === 'list' ? listPanelRef : gridPanelRef,
+  );
   useEffect(() => {
     for (const el of [listPanelRef.current, gridPanelRef.current]) {
       if (el) el.inert = rowsStale;
     }
-  }, [rowsStale]);
+  }, [rowsStale, viewMode]);
 
   const handleCreateFolder = useCallback(async () => {
     const name = String(folderNameInput || '').trim();
@@ -1776,6 +1782,14 @@ export default function MyFiles() {
 
   const [selectAllBusy, setSelectAllBusy] = useState(false);
   const selectAllAbortRef = useRef(null);
+  const lastSelectionControl = useRef(null);
+  const selectionBarRef = useRef(null);
+  const cancelSelectAll = useCallback(() => {
+    if (!selectAllAbortRef.current) return;
+    selectAllAbortRef.current.abort();
+    selectAllAbortRef.current = null;
+    setSelectAllBusy(false);
+  }, []);
   // Full row objects for selected files that are not on any loaded page yet —
   // without them bulk ops would silently skip the unloaded tail of a "select
   // all N" set because selectedFiles is derived from the loaded list.
@@ -1813,7 +1827,7 @@ export default function MyFiles() {
       });
       // A navigation, filter change or user switch during the request makes
       // this payload foreign to the current context — drop it wholesale.
-      if (locationKeyRef.current !== capturedKey || authUserKeyLatestRef.current !== capturedUser) return;
+      if (controller.signal.aborted || locationKeyRef.current !== capturedKey || authUserKeyLatestRef.current !== capturedUser) return;
       const rows = Array.isArray(all?.items) ? all.items : [];
       setExtraSelectedRows(rows);
       const fileKeys = rows.map((item) => `file:${item.id}`);
@@ -1822,17 +1836,18 @@ export default function MyFiles() {
       if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return;
       notifyApiError(error, 'Не удалось выбрать все файлы.', { dedupeMode: 'recent' });
     } finally {
-      setSelectAllBusy(false);
+      if (selectAllAbortRef.current === controller) {
+        selectAllAbortRef.current = null;
+        setSelectAllBusy(false);
+      }
     }
   }, [authUserKey, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, notifyApiError, paginatedView, rowsStale, selectAllBusy, effectiveSortDir, effectiveSortField, typeFilter]);
 
-  const clearSelection = useCallback(
-    () => {
-      setSelectedKeys((current) => (current.size ? new Set() : current));
-      setExtraSelectedRows([]);
-    },
-    [],
-  );
+  const clearSelection = useCallback(() => {
+    cancelSelectAll();
+    setSelectedKeys(current => (current.size ? new Set() : current));
+    setExtraSelectedRows([]);
+  }, [cancelSelectAll]);
 
   // Selection context — everything that changes the row set. A re-sort keeps
   // the same membership, so it is deliberately absent: sorting must not drop
@@ -1842,7 +1857,7 @@ export default function MyFiles() {
   const selectionContextKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${typeFilter}|${dateFilter}|${expiringActive ? 'exp1' : ''}`;
   useEffect(() => {
     clearSelection();
-    selectAllAbortRef.current?.abort();
+    lastSelectionControl.current = null;
   }, [selectionContextKey, clearSelection]);
 
   // A fresh selection or a navigation wins over an entry pinned via «Сведения».
@@ -1851,13 +1866,14 @@ export default function MyFiles() {
   }, [selectedKeys, currentFolderId, viewParam, libraryId]);
 
   const toggleSelected = useCallback((key) => {
+    cancelSelectAll();
     setSelectedKeys((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }, []);
+  }, [cancelSelectAll]);
 
   // Client filtering follows the debounced query (the same value the server
   // search uses): refilter+resort per keystroke on a 1000-row list was the
@@ -1973,6 +1989,7 @@ export default function MyFiles() {
   );
 
   const toggleSelectAll = useCallback(() => {
+    cancelSelectAll();
     setSelectedKeys((current) => {
       const next = new Set(current);
       if (allRowKeys.every((key) => next.has(key))) {
@@ -1982,7 +1999,7 @@ export default function MyFiles() {
       }
       return next;
     });
-  }, [allRowKeys]);
+  }, [allRowKeys, cancelSelectAll]);
 
   const selectedFolders = useMemo(
     () => visibleFolders.filter((folder) => selectedKeys.has(`folder:${folder.id}`)),
@@ -2730,8 +2747,27 @@ export default function MyFiles() {
               outlineOffset: -6,
               bgcolor: dragActive ? alpha(theme.palette.primary.main, 0.06) : 'transparent',
               transition: 'background-color 0.15s ease',
+              ...(selectedKeys.size > 0 && {
+                '& :is(button, input, [tabindex="0"])': {
+                  scrollMarginBottom: 'calc(var(--app-shell-mobile-bottom-nav-height, 0px) + 76px)',
+                },
+              }),
             }}
             data-testid="my-files-drop-zone"
+            onChangeCapture={event => {
+              if (event.target.matches?.('input[type="checkbox"]') && event.target.checked) {
+                lastSelectionControl.current = event.target;
+              }
+            }}
+            onFocusCapture={event => {
+              const bar = selectionBarRef.current;
+              const target = event.target;
+              if (!bar || bar.contains(target) || !target.matches(':focus-visible')) return;
+              if (!listPanelRef.current?.contains(target) && !gridPanelRef.current?.contains(target)) return;
+              if (target.getBoundingClientRect().bottom > bar.getBoundingClientRect().top) {
+                target.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+              }
+            }}
             onDragOver={(event) => {
               if (event.dataTransfer?.types?.includes('application/x-hubit-file')) return;
               event.preventDefault();
@@ -3123,8 +3159,14 @@ export default function MyFiles() {
                   </IconButton>
                 </Tooltip>
                 <Tooltip title="Обновить">
-                  <IconButton aria-label="Обновить список" onClick={() => loadData({ silent: true })} disabled={refreshing}>
-                    {refreshing ? <CircularProgress size={20} /> : <RefreshOutlinedIcon />}
+                  <IconButton
+                    className="hub-refresh"
+                    aria-label="Обновить список"
+                    aria-busy={refreshing}
+                    onClick={() => loadData({ silent: true })}
+                    disabled={refreshing}
+                  >
+                    <RefreshOutlinedIcon />
                   </IconButton>
                 </Tooltip>
               </Stack>
@@ -3155,87 +3197,6 @@ export default function MyFiles() {
               </Menu>
             ) : null}
 
-            {selectedKeys.size > 0 ? (
-              <Paper
-                variant="outlined"
-                data-testid="my-files-selection-bar"
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 1,
-                  px: 2,
-                  py: 0.75,
-                  mb: 1.5,
-                  flexWrap: 'wrap',
-                  rowGap: 0.5,
-                  borderRadius: '10px',
-                  bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.24 : 0.12),
-                }}
-              >
-                <Typography variant="body2" sx={{ fontWeight: 700 }} aria-live="polite">
-                  {bulkProgress ? `Выполняется: ${bulkProgress.done} из ${bulkProgress.total}` : `Выбрано: ${selectedKeys.size}`}
-                </Typography>
-                {paginatedView && listTotal != null && listTotal > items.length ? (
-                  <Button
-                    size="small"
-                    disabled={selectAllBusy}
-                    onClick={() => void selectAllFilesInSet()}
-                    data-testid="my-files-select-all-set"
-                  >
-                    {selectAllBusy ? 'Выбираю…' : `Выбрать все ${listTotal} файлов`}
-                  </Button>
-                ) : null}
-                <Box sx={{ flex: 1 }} />
-                <Button
-                  size="small"
-                  startIcon={<DownloadOutlinedIcon />}
-                  disabled={selectedFiles.length === 0 || bulkBusy}
-                  onClick={handleBulkDownload}
-                  data-testid="my-files-bulk-download"
-                >
-                  Скачать
-                </Button>
-                <Button
-                  size="small"
-                  startIcon={<DriveFileMoveOutlinedIcon />}
-                  disabled={!canChangeSelection || bulkBusy}
-                  onClick={openBulkMoveDialog}
-                  data-testid="my-files-bulk-move"
-                >
-                  Переместить
-                </Button>
-                {selectionShareAvailable && (
-                  <Button size="small" startIcon={<LinkOutlinedIcon />} disabled={bulkBusy}
-                    onClick={() => setSelectionShareIds(selectedFiles.map((file) => file.id))}>
-                    Создать ссылку
-                  </Button>
-                )}
-                {retentionExtendCandidates.length > 0 && canWrite && !isLibraryView && !isTrashView ? (
-                  <Button
-                    size="small"
-                    startIcon={<MoreTimeRoundedIcon />}
-                    disabled={bulkBusy}
-                    onClick={() => openRetentionDialog(retentionExtendCandidates)}
-                    data-testid="my-files-bulk-retention"
-                  >
-                    Продлить срок
-                  </Button>
-                ) : null}
-                <Button
-                  size="small"
-                  color="error"
-                  startIcon={<DeleteOutlineIcon />}
-                  disabled={!canChangeSelection || bulkBusy}
-                  onClick={() => void handleBulkDelete()}
-                  data-testid="my-files-bulk-delete"
-                >
-                  Удалить
-                </Button>
-                <Button size="small" onClick={clearSelection} data-testid="my-files-bulk-clear">
-                  Снять выбор
-                </Button>
-              </Paper>
-            ) : null}
             {showRetentionNotice && !isLibraryView ? (
               <Alert
                 severity="info"
@@ -3343,7 +3304,7 @@ export default function MyFiles() {
                 overflow: 'hidden',
                 containerType: 'inline-size',
                 ...(rowsStale ? { pointerEvents: 'none', opacity: 0.55 } : null),
-                transition: 'opacity 120ms ease',
+                '@media (prefers-reduced-motion: no-preference)': { transition: 'opacity 120ms ease' },
               }}
             >
               <Box
@@ -3506,7 +3467,10 @@ export default function MyFiles() {
               ref={gridPanelRef}
               data-testid="my-files-grid"
               aria-busy={rowsStale || undefined}
-              sx={rowsStale ? { pointerEvents: 'none', opacity: 0.55, transition: 'opacity 120ms ease' } : undefined}
+              sx={{
+                ...(rowsStale ? { pointerEvents: 'none', opacity: 0.55 } : null),
+                '@media (prefers-reduced-motion: no-preference)': { transition: 'opacity 120ms ease' },
+              }}
             >
               {(gridWidth) => (<>
               {!loading && visibleItems.length === 0 && visibleFolders.length === 0 ? emptyState : null}
@@ -3603,6 +3567,109 @@ export default function MyFiles() {
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1, px: 0.5 }}>
                 Перетащите файлы или папку в область списка — структура папок сохранится.
               </Typography>
+            ) : null}
+            {selectedKeys.size > 0 ? (
+              <Paper
+                variant="outlined"
+                ref={selectionBarRef}
+                className="hub-selection-bar"
+                role="group"
+                aria-label="Действия с выбранными файлами"
+                data-testid="my-files-selection-bar"
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  position: 'sticky',
+                  bottom: { xs: 'calc(var(--app-shell-mobile-bottom-nav-height, 0px) + 8px)', md: 12 },
+                  zIndex: 2,
+                  px: { xs: 1, md: 2 },
+                  py: 0.75,
+                  mt: 1.5,
+                  overflowX: 'auto',
+                  whiteSpace: 'nowrap',
+                  '& > *': { flexShrink: 0 },
+                  borderRadius: '10px',
+                  bgcolor: 'background.paper',
+                  borderColor: alpha(theme.palette.primary.main, 0.42),
+                  boxShadow: theme.shadows[4],
+                }}
+              >
+                <Typography variant="body2" sx={{ fontWeight: 700 }} aria-live="polite">
+                  {bulkProgress ? `Выполняется: ${bulkProgress.done} из ${bulkProgress.total}` : `Выбрано: ${selectedKeys.size}`}
+                </Typography>
+                {paginatedView && listTotal != null && listTotal > items.length ? (
+                  <Button
+                    size="small"
+                    disabled={selectAllBusy}
+                    onClick={() => void selectAllFilesInSet()}
+                    data-testid="my-files-select-all-set"
+                  >
+                    {selectAllBusy ? 'Выбираю…' : `Выбрать все ${listTotal} файлов`}
+                  </Button>
+                ) : null}
+                <Box sx={{ flex: 1 }} />
+                <Button
+                  size="small"
+                  startIcon={<DownloadOutlinedIcon />}
+                  disabled={selectedFiles.length === 0 || bulkBusy}
+                  onClick={handleBulkDownload}
+                  data-testid="my-files-bulk-download"
+                >
+                  Скачать
+                </Button>
+                <Button
+                  size="small"
+                  startIcon={<DriveFileMoveOutlinedIcon />}
+                  disabled={!canChangeSelection || bulkBusy}
+                  onClick={openBulkMoveDialog}
+                  data-testid="my-files-bulk-move"
+                >
+                  Переместить
+                </Button>
+                {selectionShareAvailable && (
+                  <Button size="small" startIcon={<LinkOutlinedIcon />} disabled={bulkBusy}
+                    onClick={() => setSelectionShareIds(selectedFiles.map((file) => file.id))}>
+                    Создать ссылку
+                  </Button>
+                )}
+                {retentionExtendCandidates.length > 0 && canWrite && !isLibraryView && !isTrashView ? (
+                  <Button
+                    size="small"
+                    startIcon={<MoreTimeRoundedIcon />}
+                    disabled={bulkBusy}
+                    onClick={() => openRetentionDialog(retentionExtendCandidates)}
+                    data-testid="my-files-bulk-retention"
+                  >
+                    Продлить срок
+                  </Button>
+                ) : null}
+                <Button
+                  size="small"
+                  color="error"
+                  startIcon={<DeleteOutlineIcon />}
+                  disabled={!canChangeSelection || bulkBusy}
+                  onClick={() => void handleBulkDelete()}
+                  data-testid="my-files-bulk-delete"
+                >
+                  Удалить
+                </Button>
+                <Button
+                  size="small"
+                  data-testid="my-files-bulk-clear"
+                  onClick={event => {
+                    if (event.detail === 0) {
+                      const panel = listPanelRef.current || gridPanelRef.current;
+                      const control = lastSelectionControl.current;
+                      const target = panel?.contains(control) ? control : panel?.querySelector('input[type="checkbox"]');
+                      target?.focus();
+                    }
+                    clearSelection();
+                  }}
+                >
+                  Снять выбор
+                </Button>
+              </Paper>
             ) : null}
           </Box>
 

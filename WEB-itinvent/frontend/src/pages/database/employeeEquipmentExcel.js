@@ -1,6 +1,8 @@
 import { readFirst } from './databaseRecordModel';
 import {
   COMPARE_STATUS_LABEL,
+  projectLabel,
+  projectResult,
   resolve1cRowStatus,
   resolveHubRowStatus,
 } from './employeeCompareModel';
@@ -157,6 +159,7 @@ export function buildEmployeeEquipmentSheet({
 } = {}) {
   const includeDb = shouldShowHubDbColumn(hubItems);
   const hasCompare = Boolean(includeWarehouse && compareMaps);
+  const labels = compareMaps?.project ? { ...COMPARE_STATUS_LABEL, diff: 'Расхождение' } : COMPARE_STATUS_LABEL;
   const hubHeaders = includeDb
     ? ['Инв. №', 'Модель', 'Серийник', 'Парт. №', 'База']
     : ['Инв. №', 'Модель', 'Серийник', 'Парт. №'];
@@ -169,16 +172,16 @@ export function buildEmployeeEquipmentSheet({
   const hubEntries = (Array.isArray(hubItems) ? hubItems : []).map((item) => {
     const cells = mapHubRow(item, includeDb);
     const status = hasCompare
-      ? resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps)
+      ? resolveHubRowStatus(readFirst(item, ['PART_NO', 'part_no'], ''), compareMaps, item)
       : null;
-    if (hasCompare) cells.push(COMPARE_STATUS_LABEL[status] || '');
+    if (hasCompare) cells.push(projectLabel(projectResult(compareMaps.project, item)) || labels[status] || '');
     return { cells, status };
   });
   const warehouseEntries = includeWarehouse
     ? (Array.isArray(warehouseBalances) ? warehouseBalances : []).map((row) => {
       const cells = mapWarehouseRow(row);
-      const status = hasCompare ? resolve1cRowStatus(row?.nomenclature_code, compareMaps) : null;
-      if (hasCompare) cells.push(COMPARE_STATUS_LABEL[status] || '');
+      const status = hasCompare ? resolve1cRowStatus(row?.nomenclature_code, compareMaps, row) : null;
+      if (hasCompare) cells.push(labels[status] || '');
       return { cells, status };
     })
     : [];
@@ -191,7 +194,7 @@ export function buildEmployeeEquipmentSheet({
   if (filter) aoa.push(['Фильтр', filter]);
   const statusFilterLabel = statusFilter === NO_KEY_FILTER
     ? 'Без парт. № / кода'
-    : COMPARE_STATUS_LABEL[statusFilter];
+    : labels[statusFilter];
   if (statusFilterLabel) aoa.push(['Фильтр по статусу', statusFilterLabel]);
   const type = String(typeFilter || '').trim();
   if (type) aoa.push(['Тип оборудования', type]);
@@ -201,7 +204,7 @@ export function buildEmployeeEquipmentSheet({
     for (const entry of warehouseEntries) summary[entry.status || 'none'] += 1;
     aoa.push([
       'Сводка сверки',
-      `Совпадает: ${summary.match} | Кол-во ≠: ${summary.diff} | Только в Хабе: ${summary.only_hub} | Только в 1С: ${summary.only_1c} | Без парт. №: ${summary.none}`,
+      `Совпадает: ${summary.match} | ${labels.diff}: ${summary.diff} | Только в Хабе: ${summary.only_hub} | Только в 1С: ${summary.only_1c} | Без парт. №: ${summary.none}`,
     ]);
   }
   aoa.push([]);

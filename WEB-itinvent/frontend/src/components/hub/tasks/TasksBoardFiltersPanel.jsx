@@ -22,6 +22,7 @@ export default function TasksBoardFiltersPanel({
   q = '',
   onQChange,
   searchInputRef,
+  searchInToolbar = false,
   statusFilter = '',
   onStatusFilterChange,
   statusOptions = [],
@@ -50,9 +51,19 @@ export default function TasksBoardFiltersPanel({
   getAssigneeAutocompleteInputValue,
 }) {
   return (
-    <Box data-testid="tasks-board-filters-panel" sx={{ ...getOfficeSubtlePanelSx(ui, { p: 1, borderRadius: '14px' }) }}>
-      <Grid container spacing={1.1}>
-        <Grid item xs={12} md={4}>
+    <Box data-testid="tasks-board-filters-panel" sx={searchInToolbar ? {
+      pt: 1.65, mt: 0.5, borderTop: '1px solid', borderColor: ui.borderSoft,
+      maxHeight: '38dvh', overflowY: 'auto', px: 0.5,
+    } : getOfficeSubtlePanelSx(ui, { p: 1, borderRadius: '14px' })}>
+      <Grid container spacing={searchInToolbar ? 0 : 1.1} sx={searchInToolbar ? {
+        display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 1,
+        alignItems: 'center', '& > .MuiGrid-item': { maxWidth: 'none', minWidth: 0 },
+        '& .MuiFormControlLabel-label': { fontSize: '0.83rem' },
+        '& .MuiOutlinedInput-root': { minHeight: 38 },
+        '& .MuiSelect-icon': { color: 'text.secondary' },
+        '@container task-tools (max-width: 940px)': { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' },
+      } : undefined}>
+        {!searchInToolbar && <Grid item xs={12} md={4}>
           <TextField
             fullWidth
             size="small"
@@ -63,7 +74,7 @@ export default function TasksBoardFiltersPanel({
             placeholder="Заголовок, комментарий, участник..."
             InputProps={{ startAdornment: <SearchIcon sx={{ fontSize: 18, color: ui.subtleText, mr: 0.8 }} /> }}
           />
-        </Grid>
+        </Grid>}
         <Grid item xs={12} sm={6} md={2}>
           <FormControl fullWidth size="small">
             <InputLabel id="tasks-status-filter-label">Статус</InputLabel>
@@ -169,7 +180,7 @@ export default function TasksBoardFiltersPanel({
             label="С файлами"
           />
         </Grid>
-        <Grid item xs={12} sm={6} md={2.6}>
+        <Grid item xs={12} sm={6} md={2.6} sx={searchInToolbar ? { gridColumn: 'span 2' } : undefined}>
           <FormControlLabel
             control={(
               <Checkbox
@@ -180,16 +191,17 @@ export default function TasksBoardFiltersPanel({
             label={getTaskUnreadFilterLabel(taskDiscussionChatEnabled)}
           />
         </Grid>
-        <Grid item xs={12} md={7}>
+        {!searchInToolbar && <Grid item xs={12} md={7}>
           <Typography variant="caption" sx={{ color: ui.subtleText }}>
             Фильтры и текущая карточка синхронизируются с URL, поэтому состояние страницы можно открыть по ссылке.
           </Typography>
-        </Grid>
-        <Grid item xs={12} md={5} sx={{ display: 'flex', justifyContent: { xs: 'stretch', md: 'flex-end' } }}>
+        </Grid>}
+        <Grid item xs={12} md={5} sx={{ display: 'flex', gridColumn: searchInToolbar ? '-2 / -1' : undefined,
+          justifyContent: { xs: 'stretch', md: 'flex-end' } }}>
           <Button
-            variant="outlined"
+            variant={searchInToolbar ? 'text' : 'outlined'}
             onClick={onResetFilters}
-            sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '10px', minWidth: 180 }}
+            sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '10px', minWidth: searchInToolbar ? 0 : 180 }}
           >
             Сбросить фильтры
           </Button>

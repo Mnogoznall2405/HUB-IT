@@ -23,6 +23,7 @@ export default function TaskDetailShell({
   onOpenParent,
   loading = false,
   navigation,
+  inlineHeader = false,
   section = 'overview',
   children,
 }) {
@@ -41,7 +42,7 @@ export default function TaskDetailShell({
         pb: 'env(safe-area-inset-bottom, 0px)',
       }),
     }}>
-      <TaskDetailHeader
+      {!inlineHeader && <TaskDetailHeader
         task={task}
         statusMeta={statusMeta}
         priorityMeta={priorityMeta}
@@ -59,7 +60,7 @@ export default function TaskDetailShell({
         onOpenParent={onOpenParent}
         ui={ui}
         theme={theme}
-      />
+      />}
       {navigation}
       <Box
         data-testid="task-detail-content"

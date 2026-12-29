@@ -127,7 +127,10 @@ export default function useChatPageInitialState({
   const composePrefillRequested = isChatComposePrefillRoute(location.search);
   const lastConversationSessionKey = buildChatLastConversationSessionKey(userCacheId);
   const lastMobileViewSessionKey = buildChatLastMobileViewSessionKey(userCacheId);
-  const restoredConversationId = !requestedConversationId && !composePrefillRequested
+  // The tour opens the inbox. Remember this intent until conversation
+  // bootstrap finishes, even after the router consumes the launch state.
+  const [tourEntry] = useState(() => !ignoreChatQuery && route.state?.startTour === 'chat');
+  const restoredConversationId = !tourEntry && !requestedConversationId && !composePrefillRequested
     ? readSessionStorageValue(lastConversationSessionKey)
     : '';
   const restoredMobileView = resolveRestoredMobileView(lastMobileViewSessionKey);

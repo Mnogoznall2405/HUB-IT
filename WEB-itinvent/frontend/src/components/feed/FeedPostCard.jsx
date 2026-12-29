@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   Card,
+  Dialog,
   IconButton,
   Menu,
   MenuItem,
@@ -21,6 +22,8 @@ import TaskAltOutlinedIcon from '@mui/icons-material/TaskAltOutlined';
 import AttachFileOutlinedIcon from '@mui/icons-material/AttachFileOutlined';
 import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded';
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded';
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import ZoomInRoundedIcon from '@mui/icons-material/ZoomInRounded';
 import BookmarkBorderRoundedIcon from '@mui/icons-material/BookmarkBorderRounded';
 import BookmarkRoundedIcon from '@mui/icons-material/BookmarkRounded';
 import AddReactionOutlinedIcon from '@mui/icons-material/AddReactionOutlined';
@@ -77,6 +80,7 @@ export default function FeedPostCard({
   const [failedMediaIds, setFailedMediaIds] = useState(() => new Set());
   const [failedAttachmentIds, setFailedAttachmentIds] = useState(() => new Set());
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
+  const [viewerOpen, setViewerOpen] = useState(false);
   const initialExpansionReportedRef = useRef(false);
   const previewText = String(post?.preview || stripFeedMarkdown(post?.body) || '').trim();
   const hasFullBody = Boolean(String(post?.body || '').trim());
@@ -91,7 +95,7 @@ export default function FeedPostCard({
   const contentExpanded = detailView || expanded;
   const authorName = post?.author_full_name || post?.author_username || 'Автор публикации';
   const authorHandle = post?.author_username ? `@${String(post.author_username).replace(/^@/, '')}` : '';
-  const publishedAt = formatFeedDate(post?.updated_at || post?.published_at);
+  const publishedAt = formatFeedDate(post?.published_at || post?.updated_at);
   const galleryItems = useMemo(() => {
     const images = attachments.filter(isImageAttachment);
     const ordered = [
@@ -114,12 +118,15 @@ export default function FeedPostCard({
     return resolved;
   }, [attachments, buildAttachmentUrl, coverId, coverUrl, post?.cover_attachment, post?.id]);
   const visibleGalleryItems = galleryItems.filter((item) => !failedMediaIds.has(item.key));
-  const activeMedia = visibleGalleryItems[activeMediaIndex] || null;
+  const photoCount = visibleGalleryItems.length;
+  const activeMedia = visibleGalleryItems[activeMediaIndex] || visibleGalleryItems[0];
+  const hideFailedPhoto = (key) => setFailedMediaIds((current) => new Set([...current, key]));
 
   useEffect(() => {
     setFailedMediaIds(new Set());
     setFailedAttachmentIds(new Set());
     setActiveMediaIndex(0);
+    setViewerOpen(false);
   }, [coverUrl, post?.id]);
 
   useEffect(() => {
@@ -201,11 +208,27 @@ export default function FeedPostCard({
   };
 
   const headerMeta = [
+    publishedAt,
+    post?.category?.name,
     authorHandle && authorHandle !== `@${authorName}` ? authorHandle : '',
     post?.is_unread ? 'Новое' : '',
     priority?.label || '',
     post?.is_pinned_active ? 'Закреплено' : '',
   ].filter(Boolean);
+
+  const reactionPicker = onReaction ? (
+    <Tooltip title="Добавить реакцию">
+      <IconButton
+        aria-label="Выбрать другую реакцию"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(reactionAnchor)}
+        onClick={(event) => setReactionAnchor(event.currentTarget)}
+        sx={{ flex: '0 0 auto', width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 }, color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), '&:hover': { color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.2 : 0.11) } }}
+      >
+        <AddReactionOutlinedIcon aria-hidden="true" sx={{ fontSize: 19 }} />
+      </IconButton>
+    </Tooltip>
+  ) : null;
 
   const showPreviousMedia = () => {
     setActiveMediaIndex((current) => (current - 1 + visibleGalleryItems.length) % visibleGalleryItems.length);
@@ -223,8 +246,8 @@ export default function FeedPostCard({
       onClick={handleCardClick}
       elevation={0}
       sx={{
-        borderRadius: { xs: 0, sm: '14px' },
-        border: 0,
+        borderRadius: '16px',
+        border: `1px solid ${ui.borderSoft}`,
         bgcolor: ui.panelSolid,
         boxShadow: 'none',
         overflow: 'hidden',
@@ -299,117 +322,11 @@ export default function FeedPostCard({
         ) : null}
       </Stack>
 
-      {!activeMedia && galleryItems.length > 0 ? (
-        <Box
-          role="img"
-          aria-label={`Изображения к публикации «${post?.title || ''}» недоступны`}
-          sx={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 0.75,
-            py: 4,
-            bgcolor: 'action.hover',
-            color: 'text.secondary',
-          }}
-        >
-          <AttachFileOutlinedIcon sx={{ fontSize: 28, opacity: 0.6 }} />
-          <Typography variant="body2">Изображение недоступно</Typography>
-        </Box>
-      ) : null}
-
-      {activeMedia ? (
-        <Box
-          sx={{
-            position: 'relative',
-            bgcolor: '#101114',
-            overflow: 'hidden',
-            aspectRatio: { xs: '4 / 3', sm: '16 / 9' },
-            maxHeight: { xs: 340, sm: 420 },
-          }}
-        >
-          <Box
-            component="img"
-            src={activeMedia.url}
-            alt={visibleGalleryItems.length > 1
-              ? `Иллюстрация ${activeMediaIndex + 1} из ${visibleGalleryItems.length} к публикации «${post?.title || ''}»`
-              : `Иллюстрация к публикации «${post?.title || ''}»`}
-            loading="lazy"
-            onError={() => setFailedMediaIds((current) => new Set([...current, activeMedia.key]))}
-            sx={{
-              display: 'block',
-              width: '100%',
-              height: '100%',
-              objectFit: 'contain',
-            }}
-          />
-          {visibleGalleryItems.length > 1 ? (
-            <>
-              <Typography
-                component="span"
-                aria-live="polite"
-                sx={{
-                  position: 'absolute',
-                  top: 12,
-                  right: 12,
-                  px: 0.9,
-                  py: 0.35,
-                  borderRadius: '999px',
-                  bgcolor: 'rgba(15,17,20,0.72)',
-                  color: '#fff',
-                  fontSize: '0.76rem',
-                  fontWeight: 800,
-                  fontVariantNumeric: 'tabular-nums',
-                  backdropFilter: 'blur(6px)',
-                }}
-              >
-                {activeMediaIndex + 1}/{visibleGalleryItems.length}
-              </Typography>
-              <IconButton
-                aria-label="Предыдущее изображение"
-                onClick={showPreviousMedia}
-                sx={{
-                  position: 'absolute',
-                  left: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 40,
-                  height: 40,
-                  bgcolor: 'rgba(15,17,20,0.56)',
-                  color: '#fff',
-                  '&:hover': { bgcolor: 'rgba(15,17,20,0.76)' },
-                }}
-              >
-                <ChevronLeftRoundedIcon />
-              </IconButton>
-              <IconButton
-                aria-label="Следующее изображение"
-                onClick={showNextMedia}
-                sx={{
-                  position: 'absolute',
-                  right: 10,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  width: 40,
-                  height: 40,
-                  bgcolor: 'rgba(15,17,20,0.56)',
-                  color: '#fff',
-                  '&:hover': { bgcolor: 'rgba(15,17,20,0.76)' },
-                }}
-              >
-                <ChevronRightRoundedIcon />
-              </IconButton>
-            </>
-          ) : null}
-        </Box>
-      ) : null}
-
-      <Box sx={{ px: { xs: 1.5, sm: 2 }, pt: activeMedia ? 1.5 : 0.25, pb: 1.15 }}>
+      <Box sx={{ px: { xs: 1.5, sm: 2 }, pt: 0.25, pb: 1.15 }}>
         <Typography
           component="h2"
           id={`feed-post-title-${post?.id}`}
-          sx={{ m: 0, fontSize: { xs: '1rem', sm: '1.02rem' }, fontWeight: 800, lineHeight: 1.4, textWrap: 'pretty' }}
+          sx={{ m: 0, fontSize: { xs: '1.25rem', sm: '1.48rem' }, fontWeight: 750, lineHeight: 1.2, letterSpacing: '-0.025em', overflowWrap: 'anywhere', textWrap: 'pretty' }}
         >
           <Box
             component={detailView || !onOpen ? 'span' : 'button'}
@@ -516,6 +433,114 @@ export default function FeedPostCard({
           </Stack>
         ) : null}
 
+        {!activeMedia && galleryItems.length > 0 ? (
+          <Box
+            role="img"
+            aria-label={`Изображения к публикации «${post?.title || ''}» недоступны`}
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 0.75,
+              py: 4,
+              bgcolor: 'action.hover',
+              color: 'text.secondary',
+            }}
+          >
+            <AttachFileOutlinedIcon sx={{ fontSize: 28, opacity: 0.6 }} />
+            <Typography variant="body2">Изображение недоступно</Typography>
+          </Box>
+        ) : null}
+
+        {photoCount > 0 && (
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: photoCount === 1 ? '1fr' : photoCount === 2 ? '1fr 1fr' : '1.85fr 1fr',
+              gridTemplateRows: photoCount > 2 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)',
+              gap: '4px',
+              aspectRatio: { xs: '3 / 2', sm: '1.95 / 1' },
+              mt: 1.25, mb: 1, overflow: 'hidden', borderRadius: '12px',
+            }}
+          >
+            {visibleGalleryItems.slice(0, 3).map((photo, index) => (
+              <Box
+                key={photo.key}
+                component="button"
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={`Увеличить фото ${index + 1} из ${photoCount}: ${post.title}`}
+                onClick={() => {
+                  setActiveMediaIndex(index);
+                  setViewerOpen(true);
+                }}
+                sx={{
+                  position: 'relative', p: 0, border: 0, minWidth: 0, overflow: 'hidden',
+                  gridRow: !index && photoCount > 2 ? 'span 2' : 'auto',
+                  bgcolor: ui.panelBg, color: '#fff', cursor: 'zoom-in',
+                  '&:focus-visible::after': {
+                    content: '""', position: 'absolute', inset: 3,
+                    border: '2px solid white', boxShadow: '0 0 0 2px black',
+                  },
+                }}
+              >
+                <Box
+                  component="img"
+                  src={photo.url}
+                  alt={`Иллюстрация к публикации «${post.title}»`}
+                  loading="lazy"
+                  onError={() => hideFailedPhoto(photo.key)}
+                  sx={{ display: 'block', width: '100%', height: '100%', objectFit: photoCount === 1 ? 'contain' : 'cover' }}
+                />
+                {index === 2 && photoCount > 3 && (
+                  <Typography component="span" sx={{
+                    position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
+                    bgcolor: 'rgba(7,25,46,0.58)', fontSize: '1.55rem', fontWeight: 700,
+                  }}>
+                    +{photoCount - 3}
+                  </Typography>
+                )}
+                {photoCount === 1 && (
+                  <ZoomInRoundedIcon sx={{ position: 'absolute', right: 10, top: 10, p: 0.5, boxSizing: 'content-box', bgcolor: 'rgba(15,17,20,0.72)', borderRadius: '50%' }} />
+                )}
+              </Box>
+            ))}
+          </Box>
+        )}
+        {viewerOpen && activeMedia && (
+          <Dialog
+            fullScreen
+            open={viewerOpen}
+            aria-label={`Фотографии: ${post.title}`}
+            onClose={() => setViewerOpen(false)}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (visibleGalleryItems.length < 2 || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (event.key === 'ArrowLeft') showPreviousMedia();
+              else showNextMedia();
+            }}
+            sx={{ '& .MuiDialog-paper': { bgcolor: '#101114', color: '#fff' } }}
+          >
+            <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 1, py: 0.5 }}>
+              <Typography noWrap sx={{ flex: 1 }}>{post.title}</Typography>
+              {visibleGalleryItems.length > 1 && (
+                <>
+                  <IconButton color="inherit" aria-label="Предыдущее фото" onClick={showPreviousMedia}><ChevronLeftRoundedIcon /></IconButton>
+                  <Typography aria-live="polite">{activeMediaIndex + 1}/{visibleGalleryItems.length}</Typography>
+                  <IconButton color="inherit" aria-label="Следующее фото" onClick={showNextMedia}><ChevronRightRoundedIcon /></IconButton>
+                </>
+              )}
+              <IconButton color="inherit" aria-label="Закрыть просмотр" onClick={() => setViewerOpen(false)}><CloseRoundedIcon /></IconButton>
+            </Stack>
+            <Box component="img" src={activeMedia.url} alt={`Фото ${activeMediaIndex + 1}: ${post.title}`}
+              onError={() => hideFailedPhoto(activeMedia.key)}
+              sx={{ flex: 1, minHeight: 0, width: '100%', objectFit: 'contain' }} />
+          </Dialog>
+        )}
+
         {post?.poll ? <FeedPoll poll={post.poll} preview={!onPollVote} onVote={(optionIds) => onPollVote?.(post, optionIds)} /> : null}
 
         {post?.is_ack_pending ? (
@@ -530,128 +555,117 @@ export default function FeedPostCard({
           </Button>
         ) : null}
 
-        {post?.category || post?.tags?.length ? (
+        {post?.tags?.length ? (
           <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" sx={{ mt: 1 }}>
-            {post?.category ? <Typography component="span" sx={{ px: 1, py: 0.35, borderRadius: '999px', bgcolor: alpha(theme.palette.primary.main, 0.12), color: 'primary.main', fontSize: '0.76rem', fontWeight: 700 }}>{post.category.name}</Typography> : null}
             {(post?.tags || []).map((tag) => <Typography key={tag.id || tag.slug} component="span" color="text.secondary" sx={{ fontSize: '0.78rem' }}>#{tag.name}</Typography>)}
           </Stack>
         ) : null}
 
         {reactionGroups.length || onReaction ? (
           <>
-            <Stack
-              direction="row"
-              alignItems="center"
-              spacing={0.5}
-              useFlexGap
-              flexWrap="nowrap"
-              aria-label="Реакции на публикацию"
-              sx={{ mt: 0.75, minWidth: 0, overflow: 'hidden' }}
-            >
-              {reactionGroups.map((reaction, index) => {
-                const selected = viewerReaction?.id === reaction.id;
-                const canReact = Boolean(onReaction);
-                const accessibleAction = canReact
-                  ? `${selected ? 'Снять' : 'Поставить'} реакцию «${reaction.label}». Сейчас: ${reaction.count}`
-                  : `${reaction.label}: ${reaction.count}. Показать сотрудников`;
-                return (
+            {reactionGroups.length > 0 && (
+              <Stack
+                direction="row"
+                alignItems="center"
+                spacing={0.5}
+                useFlexGap
+                flexWrap="nowrap"
+                aria-label="Реакции на публикацию"
+                sx={{ mt: 0.75, minWidth: 0, overflow: 'hidden' }}
+              >
+                {reactionGroups.map((reaction, index) => {
+                  const selected = viewerReaction?.id === reaction.id;
+                  const canReact = Boolean(onReaction);
+                  const accessibleAction = canReact
+                    ? `${selected ? 'Снять' : 'Поставить'} реакцию «${reaction.label}». Сейчас: ${reaction.count}`
+                    : `${reaction.label}: ${reaction.count}. Показать сотрудников`;
+                  return (
+                    <Button
+                      key={reaction.id}
+                      color="inherit"
+                      size="small"
+                      aria-label={accessibleAction}
+                      aria-pressed={canReact ? selected : undefined}
+                      title={selected ? `${reaction.label} — ваша реакция` : reaction.label}
+                      onClick={() => (canReact
+                        ? onReaction(post, selected ? null : reaction.id)
+                        : onOpenReactions?.(post, reaction.id))}
+                      sx={{
+                        display: {
+                          xs: index < MOBILE_VISIBLE_REACTIONS ? 'inline-flex' : 'none',
+                          sm: index < DESKTOP_VISIBLE_REACTIONS ? 'inline-flex' : 'none',
+                        },
+                        flex: '0 0 auto',
+                        minWidth: { xs: 44, sm: 36 },
+                        minHeight: { xs: 44, sm: 36 },
+                        px: 0.8,
+                        gap: 0.45,
+                        borderRadius: '999px',
+                        border: '1px solid',
+                        borderColor: selected ? alpha(theme.palette.primary.main, 0.5) : 'transparent',
+                        color: selected ? 'primary.main' : 'text.secondary',
+                        bgcolor: selected
+                          ? alpha(theme.palette.primary.main, ui.isDark ? 0.22 : 0.13)
+                          : alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05),
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        textTransform: 'none',
+                        '&:hover': {
+                          borderColor: alpha(theme.palette.primary.main, 0.42),
+                          bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.2 : 0.11),
+                          color: 'primary.main',
+                        },
+                        '@media (prefers-reduced-motion: no-preference)': {
+                          transition: 'color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out',
+                          '&:active': { transform: 'scale(0.96)' },
+                        },
+                      }}
+                    >
+                      <Box component="span" aria-hidden="true" sx={{ fontSize: 17, lineHeight: 1 }}>{reaction.emoji}</Box>
+                      {reaction.count}
+                    </Button>
+                  );
+                })}
+
+                {reactionGroups.length > MOBILE_VISIBLE_REACTIONS && onOpenReactions ? (
                   <Button
-                    key={reaction.id}
                     color="inherit"
                     size="small"
-                    aria-label={accessibleAction}
-                    aria-pressed={canReact ? selected : undefined}
-                    title={selected ? `${reaction.label} — ваша реакция` : reaction.label}
-                    onClick={() => (canReact
-                      ? onReaction(post, selected ? null : reaction.id)
-                      : onOpenReactions?.(post, reaction.id))}
-                    sx={{
-                      display: {
-                        xs: index < MOBILE_VISIBLE_REACTIONS ? 'inline-flex' : 'none',
-                        sm: index < DESKTOP_VISIBLE_REACTIONS ? 'inline-flex' : 'none',
-                      },
-                      flex: '0 0 auto',
-                      minWidth: { xs: 44, sm: 36 },
-                      minHeight: { xs: 44, sm: 36 },
-                      px: 0.8,
-                      gap: 0.45,
-                      borderRadius: '999px',
-                      border: '1px solid',
-                      borderColor: selected ? alpha(theme.palette.primary.main, 0.5) : 'transparent',
-                      color: selected ? 'primary.main' : 'text.secondary',
-                      bgcolor: selected
-                        ? alpha(theme.palette.primary.main, ui.isDark ? 0.22 : 0.13)
-                        : alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05),
-                      fontSize: '0.8rem',
-                      fontWeight: 700,
-                      fontVariantNumeric: 'tabular-nums',
-                      textTransform: 'none',
-                      '&:hover': {
-                        borderColor: alpha(theme.palette.primary.main, 0.42),
-                        bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.2 : 0.11),
-                        color: 'primary.main',
-                      },
-                      '@media (prefers-reduced-motion: no-preference)': {
-                        transition: 'color 120ms ease-out, background-color 120ms ease-out, border-color 120ms ease-out, transform 120ms ease-out',
-                        '&:active': { transform: 'scale(0.96)' },
-                      },
-                    }}
-                  >
-                    <Box component="span" aria-hidden="true" sx={{ fontSize: 17, lineHeight: 1 }}>{reaction.emoji}</Box>
-                    {reaction.count}
-                  </Button>
-                );
-              })}
-
-              {reactionGroups.length > MOBILE_VISIBLE_REACTIONS && onOpenReactions ? (
-                <Button
-                  color="inherit"
-                  size="small"
-                  aria-label={`Показать ещё ${reactionGroups.length - MOBILE_VISIBLE_REACTIONS} вида реакций`}
-                  onClick={() => onOpenReactions(post, '')}
-                  sx={{ display: { xs: 'inline-flex', sm: 'none' }, flex: '0 0 auto', minWidth: 44, minHeight: 44, px: 0.75, borderRadius: '999px', color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), fontWeight: 700, textTransform: 'none' }}
-                >
-                  +{reactionGroups.length - MOBILE_VISIBLE_REACTIONS}
-                </Button>
-              ) : null}
-              {reactionGroups.length > DESKTOP_VISIBLE_REACTIONS && onOpenReactions ? (
-                <Button
-                  color="inherit"
-                  size="small"
-                  aria-label={`Показать ещё ${reactionGroups.length - DESKTOP_VISIBLE_REACTIONS} вид реакций`}
-                  onClick={() => onOpenReactions(post, '')}
-                  sx={{ display: { xs: 'none', sm: 'inline-flex' }, flex: '0 0 auto', minWidth: 36, minHeight: 36, px: 0.75, borderRadius: '999px', color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), fontWeight: 700, textTransform: 'none' }}
-                >
-                  +{reactionGroups.length - DESKTOP_VISIBLE_REACTIONS}
-                </Button>
-              ) : null}
-
-              {onReaction ? (
-                <Tooltip title="Добавить реакцию">
-                  <IconButton
-                    aria-label="Выбрать другую реакцию"
-                    aria-haspopup="menu"
-                    aria-expanded={Boolean(reactionAnchor)}
-                    onClick={(event) => setReactionAnchor(event.currentTarget)}
-                    sx={{ flex: '0 0 auto', width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 }, color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), '&:hover': { color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.2 : 0.11) } }}
-                  >
-                    <AddReactionOutlinedIcon aria-hidden="true" sx={{ fontSize: 19 }} />
-                  </IconButton>
-                </Tooltip>
-              ) : null}
-
-              {reactionGroups.length && onOpenReactions ? (
-                <Tooltip title="Кто отреагировал">
-                  <IconButton
-                    aria-label="Показать всех отреагировавших сотрудников"
+                    aria-label={`Показать ещё ${reactionGroups.length - MOBILE_VISIBLE_REACTIONS} вида реакций`}
                     onClick={() => onOpenReactions(post, '')}
-                    sx={{ flex: '0 0 auto', width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 }, color: 'text.secondary', '&:hover': { color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.16 : 0.08) } }}
+                    sx={{ display: { xs: 'inline-flex', sm: 'none' }, flex: '0 0 auto', minWidth: 44, minHeight: 44, px: 0.75, borderRadius: '999px', color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), fontWeight: 700, textTransform: 'none' }}
                   >
-                    <PeopleAltOutlinedIcon aria-hidden="true" sx={{ fontSize: 19 }} />
-                  </IconButton>
-                </Tooltip>
-              ) : null}
-            </Stack>
+                    +{reactionGroups.length - MOBILE_VISIBLE_REACTIONS}
+                  </Button>
+                ) : null}
+                {reactionGroups.length > DESKTOP_VISIBLE_REACTIONS && onOpenReactions ? (
+                  <Button
+                    color="inherit"
+                    size="small"
+                    aria-label={`Показать ещё ${reactionGroups.length - DESKTOP_VISIBLE_REACTIONS} вид реакций`}
+                    onClick={() => onOpenReactions(post, '')}
+                    sx={{ display: { xs: 'none', sm: 'inline-flex' }, flex: '0 0 auto', minWidth: 36, minHeight: 36, px: 0.75, borderRadius: '999px', color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, ui.isDark ? 0.07 : 0.05), fontWeight: 700, textTransform: 'none' }}
+                  >
+                    +{reactionGroups.length - DESKTOP_VISIBLE_REACTIONS}
+                  </Button>
+                ) : null}
+
+                {reactionPicker}
+
+                {reactionGroups.length && onOpenReactions ? (
+                  <Tooltip title="Кто отреагировал">
+                    <IconButton
+                      aria-label="Показать всех отреагировавших сотрудников"
+                      onClick={() => onOpenReactions(post, '')}
+                      sx={{ flex: '0 0 auto', width: { xs: 44, sm: 36 }, height: { xs: 44, sm: 36 }, color: 'text.secondary', '&:hover': { color: 'primary.main', bgcolor: alpha(theme.palette.primary.main, ui.isDark ? 0.16 : 0.08) } }}
+                    >
+                      <PeopleAltOutlinedIcon aria-hidden="true" sx={{ fontSize: 19 }} />
+                    </IconButton>
+                  </Tooltip>
+                ) : null}
+              </Stack>
+            )}
 
             <Menu
               anchorEl={reactionAnchor}
@@ -683,6 +697,7 @@ export default function FeedPostCard({
           spacing={{ xs: 1, sm: 1.5 }}
           sx={{ mt: 0.9, minHeight: 40 }}
         >
+          {!reactionGroups.length && reactionPicker}
           {!onReaction && onLike ? (
             <Button
               aria-label={post?.viewer_has_liked ? 'Убрать отметку «Нравится»' : 'Поставить отметку «Нравится»'}
@@ -724,12 +739,6 @@ export default function FeedPostCard({
             />
           </Tooltip>
           {onBookmark ? <Tooltip title={post?.viewer_bookmarked ? 'Убрать из сохранённых' : 'Сохранить'}><IconButton aria-label={post?.viewer_bookmarked ? 'Убрать из сохранённых' : 'Сохранить публикацию'} aria-pressed={Boolean(post?.viewer_bookmarked)} onClick={() => onBookmark(post)} sx={{ width: 40, height: 40, color: post?.viewer_bookmarked ? 'primary.main' : 'text.secondary' }}>{post?.viewer_bookmarked ? <BookmarkRoundedIcon /> : <BookmarkBorderRoundedIcon />}</IconButton></Tooltip> : null}
-          <Typography
-            color="text.secondary"
-            sx={{ ml: 'auto !important', fontSize: '0.78rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}
-          >
-            {publishedAt}
-          </Typography>
         </Stack>
       </Box>
     </Card>

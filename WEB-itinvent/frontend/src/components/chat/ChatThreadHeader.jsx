@@ -14,6 +14,7 @@ import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import DeleteRoundedIcon from '@mui/icons-material/DeleteRounded';
 import ForwardRoundedIcon from '@mui/icons-material/ForwardRounded';
+import OpenInFull from '@mui/icons-material/OpenInFull';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 
@@ -21,7 +22,7 @@ import ConversationCallButtons from './calls/ConversationCallButtons';
 import { ConversationAvatar } from './ChatCommon';
 import { getConversationDisplayTitle } from './chatHelpers';
 import { CHAT_DEFAULT_FONT_SIZES, CHAT_FONT_FAMILY } from './chatUiTokens';
-import { TaskDiscussionToolbarContext } from './TaskDiscussionToolbarContext';
+import { TaskDiscussionInlineContext, TaskDiscussionToolbarContext } from './TaskDiscussionToolbarContext';
 
 export const CHAT_CONNECTION_INDICATOR_DELAY_MS = 2_000;
 
@@ -165,9 +166,11 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
   const isAi = activeConversation?.kind === 'ai';
   const headerTitle = isAi ? 'HUB Ассистент' : getConversationDisplayTitle(activeConversation);
   const taskToolbar = useContext(TaskDiscussionToolbarContext);
+  const inline = useContext(TaskDiscussionInlineContext);
   const connectionLabel = useChatConnectionLabel(socketStatus);
   const notice = connectionLabel || (typingLine && !isAi ? <TypingLine text={typingLine} /> : typingLine);
-  const resolvedSubtitle = notice || headerSubtitle;
+  const resolvedSubtitle = notice || (inline && activeConversation?.member_count
+    ? `Участники: ${activeConversation.member_count}` : headerSubtitle);
   const openHeaderPrimary = () => {
     if (taskId && typeof onOpenTask === 'function') {
       onOpenTask(taskId);
@@ -185,6 +188,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
     zIndex: 5,
     boxShadow: theme.palette.mode === 'dark' ? 'none' : `0 1px 0 ${ui.borderSoft}, 0 6px 14px ${alpha('#000', 0.06)}`,
     borderBottom: theme.palette.mode === 'dark' ? `0.5px solid ${ui.borderSoft}` : 'none',
+    ...(inline && { px: 1.25, py: 0.75, minHeight: 50, flexShrink: 0, display: 'flex', alignItems: 'center' }),
   };
   const headerContentSx = {
     maxWidth: compactMobile || fullWidth ? '100%' : `${Number(density.contentMaxWidth || ui.contentMaxWidth || 980) + 56}px`,
@@ -291,7 +295,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
 
   const headerIdentity = (
     <Box
-      {...(isAi ? {} : {
+      {...(isAi || inline ? {} : {
         component: 'button',
         type: 'button',
         onClick: openHeaderPrimary,
@@ -306,7 +310,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
         bgcolor: 'transparent',
         color: theme.palette.text.primary,
         textAlign: 'left',
-        cursor: isAi ? 'default' : 'pointer',
+        cursor: isAi || inline ? 'default' : 'pointer',
         minWidth: 0,
         '&:active': compactMobile && !isAi ? {
           opacity: 0.72,
@@ -316,13 +320,17 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
       <ConversationAvatar
         conversation={activeConversation}
         online={Boolean(activeConversation?.kind === 'direct' && activeConversation?.direct_peer?.presence?.is_online)}
-        size={compactMobile ? 40 : (density.threadHeaderAvatar || 42)}
+        size={inline ? 34 : compactMobile ? 40 : (density.threadHeaderAvatar || 42)}
       />
       <Box sx={{ minWidth: 0 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.1, color: theme.palette.text.primary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerTitleMobile : (density.threadHeaderTitleFontSize || CHAT_DEFAULT_FONT_SIZES.desktopPrimary), letterSpacing: '-0.01em', fontFamily: CHAT_FONT_FAMILY }} noWrap>
+        <Typography key={activeConversation?.id} className="hub-content-title" variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.1, color: theme.palette.text.primary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerTitleMobile : (density.threadHeaderTitleFontSize || CHAT_DEFAULT_FONT_SIZES.desktopPrimary), letterSpacing: '-0.01em', fontFamily: CHAT_FONT_FAMILY }} noWrap>
           {headerTitle}
         </Typography>
-        <Typography variant="caption" sx={{ color: ui.textSecondary, fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerSubtitleMobile : (density.threadHeaderSubtitleFontSize || '0.82rem'), lineHeight: 1.12, fontFamily: CHAT_FONT_FAMILY }} noWrap>
+        <Typography variant="caption" role={inline ? 'status' : undefined} noWrap sx={{
+          color: ui.textSecondary, lineHeight: 1.12, fontFamily: CHAT_FONT_FAMILY,
+          fontSize: compactMobile ? CHAT_DEFAULT_FONT_SIZES.headerSubtitleMobile : (density.threadHeaderSubtitleFontSize || '0.82rem'),
+          ...(inline && { display: 'block', fontSize: 12, mt: 0.25 }),
+        }}>
           {resolvedSubtitle}
         </Typography>
       </Box>
@@ -430,7 +438,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
         }}
       >
         <Stack direction="row" spacing={compactMobile ? 0.75 : 1} alignItems="center" sx={{ minWidth: 0 }}>
-          {isMobile ? (
+          {isMobile && !inline ? (
             <IconButton
               size="small"
               onClick={onBack}
@@ -454,13 +462,18 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
           {headerIdentity}
         </Stack>
 
-        <Stack direction="row" spacing={0.1} alignItems="center">
-          <ConversationCallButtons
+        <Stack direction="row" spacing={0.1} alignItems="center" sx={inline ? { flexShrink: 0 } : undefined}>
+          {!inline && <ConversationCallButtons
             conversation={activeConversation}
             ActionComponent={HeaderAction}
             compactMobile={compactMobile}
             density={density}
-          />
+          />}
+          {inline?.canWrite && (
+            <HeaderAction title="Развернуть" disabled={!inline.onExpand} onClick={inline.onExpand} density={density}>
+              <OpenInFull fontSize="small" />
+            </HeaderAction>
+          )}
           <HeaderAction title="Поиск по сообщениям" onClick={onOpenSearch} compactMobile={compactMobile} hidden={compactMobile && !isAi} density={density}>
             <SearchRoundedIcon fontSize="small" />
           </HeaderAction>

@@ -9,6 +9,7 @@ import {
 
 export const loadWarehouseMovementFilePreview = async ({
   registrarRef,
+  branchNo,
   file,
   api,
   createObjectUrl,
@@ -24,14 +25,14 @@ export const loadWarehouseMovementFilePreview = async ({
     const metadata = await waitForAttachmentPreview({
       previewAPI: {
         getAttachmentPreview: (_registrarRef, _fileRef, { signal: pollSignal } = {}) => (
-          api.getMovementFilePreview(registrarRef, fileRef, { signal: pollSignal })
+          api.getMovementFilePreview(registrarRef, fileRef, { signal: pollSignal, ...(branchNo ? { branchNo } : {}) })
         ),
       },
       parentId: registrarRef,
       attachmentId: fileRef,
       signal,
     });
-    const response = await api.downloadMovementFilePreviewPdf(registrarRef, fileRef);
+    const response = await api.downloadMovementFilePreviewPdf(registrarRef, fileRef, ...(branchNo ? [branchNo] : []));
     const { blob, filename: responsePdfFilename, contentType: pdfContentType } = buildAttachmentBlobPayload({
       response,
       attachment: {
@@ -60,7 +61,7 @@ export const loadWarehouseMovementFilePreview = async ({
     };
   }
 
-  const response = await api.downloadMovementFile(registrarRef, fileRef);
+  const response = await api.downloadMovementFile(registrarRef, fileRef, ...(branchNo ? [branchNo] : []));
   const preview = await buildAttachmentPreviewState({
     response,
     attachment: {

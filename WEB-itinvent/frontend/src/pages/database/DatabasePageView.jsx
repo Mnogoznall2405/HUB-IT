@@ -776,9 +776,8 @@ export default function DatabasePageView({ vm }) {
           />
         </DatabaseScopeContent>
         </OneCMarksProvider>
-        </EmployeeCompareProvider>
-
         <DatabaseDialogsLayer {...dialogsLayerProps} />
+        </EmployeeCompareProvider>
 
         <OneCMismatchDialog
           open={Boolean(mismatchTarget)}

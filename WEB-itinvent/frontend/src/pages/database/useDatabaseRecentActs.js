@@ -34,7 +34,11 @@ export function useDatabaseRecentActs({
   const hasWarmCacheRef = useRef(false);
   const requestIdRef = useRef(0);
 
+  const catalogRef = useRef(dbName);
+
   useEffect(() => {
+    catalogRef.current = dbName;
+    requestIdRef.current += 1;
     hasWarmCacheRef.current = false;
     setRecentActs([]);
   }, [dbName]);
@@ -89,6 +93,7 @@ export function useDatabaseRecentActs({
         actionType,
         snapshot,
       });
+      if (catalogRef.current !== dbName || (dbName && item?.db_id && item.db_id !== dbName)) return item;
       setRecentActs((prev) => upsertRecentAct(prev, item));
       hasWarmCacheRef.current = true;
       return item;
@@ -96,7 +101,7 @@ export function useDatabaseRecentActs({
       console.warn('Failed to record recent equipment act activity', error);
       return null;
     }
-  }, [enabled]);
+  }, [dbName, enabled]);
 
   const removeRecentAct = useCallback(async (docNo) => {
     const normalizedDocNo = normalizeDocNo(docNo);

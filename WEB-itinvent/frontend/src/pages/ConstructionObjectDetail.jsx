@@ -83,7 +83,7 @@ export default function ConstructionObjectDetail() {
       return response;
     } catch (error) {
       if (!controller.signal.aborted && objectAbortRef.current === controller && !isConstructionRequestCancelled(error)) {
-        setObjectError(getConstructionErrorMessage(error, 'Не удалось загрузить карточку объекта'));
+        setObjectError(getConstructionErrorMessage(error, 'Не удалось загрузить карточку площадки'));
       }
       return null;
     } finally {
@@ -108,12 +108,13 @@ export default function ConstructionObjectDetail() {
       if (controller.signal.aborted || statsAbortRef.current !== controller) return null;
       setDirectionStats(Array.isArray(response?.direction_stats) ? response.direction_stats : []);
       setAsOf(String(response?.as_of || ''));
-      setStatsUnavailable(false);
+      setStatsUnavailable(Boolean(response?.truncated));
+      if (response?.truncated) setStatsError('Сводка неполная из-за ограничения в 6 000 заявок');
       lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
       if (!controller.signal.aborted && statsAbortRef.current === controller && !isConstructionRequestCancelled(error)) {
-        setStatsError(getConstructionErrorMessage(error, 'Не удалось загрузить счётчики направлений'));
+        setStatsError(getConstructionErrorMessage(error, 'Не удалось загрузить счётчики проектов'));
         setStatsUnavailable(true);
         setDirectionStats(null);
       }
@@ -151,7 +152,7 @@ export default function ConstructionObjectDetail() {
         }
       } catch (error) {
         if (!cancelled && !isConstructionRequestCancelled(error)) {
-          setObjectError(getConstructionErrorMessage(error, 'Не удалось определить направление заявки'));
+          setObjectError(getConstructionErrorMessage(error, 'Не удалось определить проект заявки'));
         }
       }
     })();
@@ -163,8 +164,8 @@ export default function ConstructionObjectDetail() {
 
   const refreshAll = useCallback(async ({ forceRefresh = false } = {}) => {
     if (document.visibilityState !== 'visible') return;
-    await loadObject();
     await loadDirectionStats({ silent: true, forceRefresh });
+    await loadObject();
   }, [loadDirectionStats, loadObject]);
 
   useEffect(() => {
@@ -192,7 +193,7 @@ export default function ConstructionObjectDetail() {
 
   const objectName = object?.name
     || (object?.groups || []).map((group) => group.group_name).filter(Boolean).join(' + ')
-    || 'Объект строительства';
+    || 'Площадка';
   const groups = object?.groups || [];
 
   return (
@@ -216,7 +217,7 @@ export default function ConstructionObjectDetail() {
               <Tabs
                 value={activeTab}
                 onChange={(_, value) => setSearchParams(value === 'directions' ? {} : { tab: value }, { replace: true })}
-                aria-label="Разделы объекта"
+                aria-label="Разделы площадки"
                 variant="scrollable"
                 allowScrollButtonsMobile
                 sx={{ minWidth: 0, maxWidth: '100%', minHeight: 40, '& .MuiTab-root': { minHeight: 40, py: 0.5 } }}
@@ -226,6 +227,7 @@ export default function ConstructionObjectDetail() {
             )}
             actions={(
               <>
+                <Chip size="small" label="1С 3.0" variant="outlined" />
                 {object?.managed ? (
                   <Chip size="small" color="success" label="Карточка HUB" sx={{ height: 22 }} />
                 ) : null}
@@ -239,10 +241,10 @@ export default function ConstructionObjectDetail() {
                   {asOf ? `Обновлено ${formatConstructionDate(asOf, true)}` : objectLoading ? <Skeleton variant="text" width={170} /> : 'Данные ещё не загружены'}
                 </Typography>
                 {canWrite && object ? (
-                  <Tooltip title={object.managed ? 'Настройки объекта' : 'Вести отдельно'}>
+                  <Tooltip title={object.managed ? 'Настройки площадки' : 'Настроить команду'}>
                     <IconButton
                       size="small"
-                      aria-label={object.managed ? 'Настройки объекта' : 'Вести отдельно'}
+                      aria-label={object.managed ? 'Настройки площадки' : 'Настроить команду'}
                       onClick={() => setSettingsOpen(true)}
                       sx={{ width: 36, height: 36 }}
                     >
@@ -263,12 +265,12 @@ export default function ConstructionObjectDetail() {
                     </IconButton>
                   </span>
                 </Tooltip>
-                <Tooltip title="К объектам">
+                <Tooltip title="К площадкам">
                   <IconButton
                     component={RouterLink}
                     to="/construction"
                     size="small"
-                    aria-label="К объектам"
+                    aria-label="К площадкам"
                     sx={{ width: 36, height: 36 }}
                   >
                     <ArrowBackRoundedIcon fontSize="small" />
@@ -280,22 +282,22 @@ export default function ConstructionObjectDetail() {
 
           {objectError ? <Alert severity="warning" action={<Button disabled={objectLoading} onClick={() => void loadObject()}>Повторить</Button>}>{objectError}</Alert> : null}
           {statsError && activeTab === 'directions' ? (
-            <Alert severity="warning">{statsError}. Карточки направлений доступны без счётчиков заявок.</Alert>
+            <Alert severity="warning">{statsError}. Карточки проектов доступны без счётчиков заявок.</Alert>
           ) : null}
           {objectLoading || statsLoading || refreshing ? (
-            <LinearProgress aria-label={refreshing ? 'Обновление объекта' : 'Загрузка объекта'} />
+            <LinearProgress aria-label={refreshing ? 'Обновление площадки' : 'Загрузка площадки'} />
           ) : null}
 
           {activeTab === 'overview' ? (
             <Box sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
               {object?.managed ? <ConstructionWorkCharts objectId={objectId} onOpenWork={(ref) => navigate(`${constructionDirectionPath(objectId, ref)}?tab=work`)} />
-                : <Alert severity="info" action={canWrite ? <Button onClick={() => setSettingsOpen(true)}>Вести отдельно</Button> : undefined}>Этот проект можно вести самостоятельно: со своей командой, планом работ и диаграммами.{!canWrite ? ' Настройку выполняет ответственный с правом управления объектами.' : ''}</Alert>}
+                : <Alert severity="info" action={canWrite ? <Button onClick={() => setSettingsOpen(true)}>Настроить команду</Button> : undefined}>Настройте команду площадки, чтобы вести план работ по проектам.{!canWrite ? ' Настройку выполняет ответственный с правом управления площадками.' : ''}</Alert>}
             </Box>
           ) : null}
           {activeTab === 'directions' ? (
             <Box
               component="section"
-              aria-label="Направления объекта"
+              aria-label="Проекты площадки"
               data-testid="construction-directions-scroll"
               tabIndex={0}
               sx={{ ...SCROLL_PANE_SX, pr: { lg: 0.5 }, pb: 0.5 }}
@@ -307,21 +309,13 @@ export default function ConstructionObjectDetail() {
                 loading={objectLoading}
                 statsUnavailable={statsUnavailable}
               />
-              {!object?.managed && groups[0]?.group_ref ? (
-                <Button
-                  sx={{ mt: 1.5, minHeight: 44 }}
-                  onClick={() => navigate(constructionDirectionPath(objectId, groups[0].group_ref))}
-                >
-                  Открыть направление
-                </Button>
-              ) : null}
             </Box>
           ) : null}
 
           {activeTab === 'structure' ? (
             <Box
               component="section"
-              aria-label="Структура объекта"
+              aria-label="Структура площадки"
               data-testid="construction-structure-scroll"
               tabIndex={0}
               sx={{ ...SCROLL_PANE_SX, pr: { lg: 0.5 }, pb: 0.5 }}
@@ -341,7 +335,7 @@ export default function ConstructionObjectDetail() {
           open={settingsOpen}
           item={object ? {
             managed_object_id: object.managed ? object.id : undefined,
-            object_ref: object.groups?.[0]?.group_ref || object.id,
+            object_ref: object.id,
             name: object.name,
             kind: 'project',
             managed: object.managed,
@@ -349,12 +343,8 @@ export default function ConstructionObjectDetail() {
             team: object.team,
           } : null}
           onClose={() => setSettingsOpen(false)}
-          onSaved={async (saved) => {
+          onSaved={async () => {
             setSettingsOpen(false);
-            if (!object?.managed && saved?.id) {
-              navigate(`/construction/objects/${encodeURIComponent(saved.id)}`, { replace: true });
-              return;
-            }
             await refreshAll({ forceRefresh: false });
           }}
         />

@@ -508,7 +508,7 @@ export default function useTasksPageController() {
     navigate(uploadUrl);
   }, [navigate]);
 
-  const onOpenTaskDetails = useCallback((task) => {
+  const onOpenTaskDetails = useCallback((task, options) => {
     const taskId = String(task?.id || '').trim();
     taskOpenTriggerIdRef.current = taskId;
     if (typeof document !== 'undefined') {
@@ -521,7 +521,7 @@ export default function useTasksPageController() {
           || null;
       }
     }
-    details.openTaskDetails(task);
+    details.openTaskDetails(task, options?.view === 'discussion' ? { view: 'discussion' } : undefined);
   }, [details.openTaskDetails]);
 
   const openTaskById = useCallback((taskId) => {
@@ -833,6 +833,8 @@ export default function useTasksPageController() {
     observerAutocompleteProps,
     analyticsAccentColor,
     analyticsGridStroke,
+    taskViewerId: user?.id,
+    canReadChat,
     loading: list.loading,
     error,
     setError,

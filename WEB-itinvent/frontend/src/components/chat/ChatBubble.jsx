@@ -1,6 +1,6 @@
 import AttachmentOpen from '../aiAgent/AttachmentOpen';
 import { chatAttachmentsAPI } from '../../api/chatAttachments';
-import { ReviewHeading, ReviewMail, ReviewTask, reviewButtons, reviewStyle } from '../aiAgent/AssistantReview';
+import { ReviewFile, ReviewHeading, ReviewMail, ReviewTask, reviewButtons, reviewStyle } from '../aiAgent/AssistantReview';
 import { keyframes } from '@emotion/react';
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -32,7 +32,7 @@ import { useReducedMotion } from 'framer-motion';
 
 import { AiConversationAvatar, AttachmentCard, PresenceAvatar, TaskShareCard } from './ChatCommon';
 import { formatFileSize } from '../../lib/myFilesPreview';
-import { formatPinnedSavedDocument } from '../../lib/pinnedSavedDocument';
+import { formatPinnedSavedDocument, waitingForDocument } from '../../lib/pinnedSavedDocument';
 import PinnedReports from '../aiAgent/FullReports';
 import { priorityOptions } from '../../pages/tasks/taskConstants';
 import ChatLinkPreview, { extractFirstUrl } from './ChatLinkPreview';
@@ -626,9 +626,10 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
   const isPending = status === 'pending' && !needsCheck && !(embedded && mailOutcomeUnknown);
   // A waiting structured send can never be confirmed or edited: the employee must
   // attach the verified document in the assistant surface first. Cancel stays live.
-  const mailWaitingAttachment = isOfficeMail && status === 'pending' && !(embedded && mailOutcomeUnknown)
-    && mail?.requires_attachment === true
-    && !(mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name);
+  const taskFiles = ['office.task.create', 'helpdesk.request.create'].includes(actionType) ? preview.task : null;
+  const fileTarget = taskFiles || mail;
+  const mailWaitingAttachment = (isOfficeMail || Boolean(taskFiles)) && status === 'pending' && !(embedded && mailOutcomeUnknown)
+    && waitingForDocument(fileTarget, Boolean(taskFiles));
   const historyPins = isOfficeMail && Array.isArray(mail?.history_documents) ? mail.history_documents : null;
   const historyCard = historyPins !== null;
   const historyWaiting = historyCard && mailWaitingAttachment;
@@ -725,7 +726,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
     .map((format) => String(format || '').trim().toLowerCase())
     .filter((format) => supportedDocumentFormats.includes(format));
   const statusLabel = needsCheck && rawStatus === 'pending' ? 'Нужна проверка' : mailOutcomeUnknown ? 'Результат отправки неизвестен' : {
-    pending: mailWaitingAttachment ? (Number(mail?.required_attachment_count) > 1 ? 'Добавьте файлы' : 'Нужно вложение') : review && isOfficeMail ? 'Не отправлено' : 'Ожидает подтверждения',
+    pending: mailWaitingAttachment ? (Number(fileTarget?.required_attachment_count) > 1 ? 'Добавьте файлы' : 'Нужно вложение') : review && isOfficeMail ? 'Не отправлено' : 'Ожидает подтверждения',
     executing: 'Выполняется',
     confirmed: isOfficeMail ? 'Письмо отправлено' : 'Выполнено',
     cancelled: 'Отменено',
@@ -1013,6 +1014,13 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
         {(actionType.startsWith('office.task.') || actionType === 'helpdesk.request.create') && preview.task && (
           <TaskActionDetails task={preview.task} actionType={actionType} ui={ui} review={review} />
         )}
+        {taskFiles?.saved_document && [
+          taskFiles.saved_document, ...(Array.isArray(taskFiles.additional_documents) ? taskFiles.additional_documents : []),
+        ].map((file, index) => file?.file_name && (
+          <ReviewFile key={[card.id, index, file.sha256, isPending].join(':')} saved file={file}
+            actionId={isPending && previewActive ? card.id : null} index={index} />
+        ))}
+        {taskFiles && mailWaitingAttachment && isPending && !busy && attachmentPicker?.(setAttaching)}
         {mail ? (
           <Stack spacing={review ? 1 : 0.35} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
             {review ? (
@@ -1077,7 +1085,7 @@ export function AiActionCard({ actionCard, message, theme, ui, compactMobile, on
                 ) : null}
                 {mail.saved_document && typeof mail.saved_document === 'object' && mail.saved_document.file_name ? (
                   <Typography aria-label="Закреплённый документ" sx={{ fontSize: 12.5, color: ui.textSecondary, overflowWrap: 'anywhere' }}>
-                    {`Вложение из Моих файлов: ${formatPinnedSavedDocument(mail.saved_document)}`}
+                    {`${mail.from_mail ? 'Вложение из письма' : 'Вложение из Моих файлов'}: ${formatPinnedSavedDocument(mail.saved_document)}`}
                   </Typography>
                 ) : null}
                 {Array.isArray(mail.additional_documents) ? mail.additional_documents.map((pin) => (

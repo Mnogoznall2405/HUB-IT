@@ -23,7 +23,10 @@ function Harness({ loadBalances }) {
             error: '',
             meta: null,
             rows: ref === 'wh-1'
-              ? [{ nomenclature_ref: 'n1', nomenclature_code: 'К-1', nomenclature_name: 'Мышь USB', qty_balance: 2 }]
+              ? [
+                { nomenclature_ref: 'n1', nomenclature_code: 'К-1', nomenclature_name: 'Мышь USB', qty_balance: 2 },
+                { nomenclature_ref: 'n2', nomenclature_code: 'К-2', nomenclature_name: 'Монитор', series_number: '001-SN', qty_balance: 1 },
+              ]
               : [],
           },
         }));
@@ -40,6 +43,9 @@ describe('WarehouseCandidateAccordions', () => {
     expect(screen.queryByText('Мышь USB')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Рябов А\.С\. \(офис\)/ }));
     expect(await screen.findByText('Мышь USB')).toBeTruthy();
+    const serialColumn = screen.getByRole('columnheader', { name: 'Серийный номер' }).cellIndex;
+    expect(screen.getByText('Монитор').closest('tr').cells[serialColumn]).toHaveTextContent('001-SN');
+    expect(screen.getByText('Мышь USB').closest('tr').cells[serialColumn]).toHaveTextContent('—');
     expect(loadBalances).toHaveBeenCalledTimes(1);
     expect(loadBalances).toHaveBeenCalledWith('wh-1');
 

@@ -10,6 +10,7 @@ import { MovementDetailDialog } from './warehouse1cMovementDetail';
 // preview, Hub↔1C nomenclature match, movement detail + attachment preview,
 // equipment transfer history and the inventory task form.
 export default function EmployeeEquipmentSubDialogs({
+  branchNo,
   isMobile,
   stackAboveParent,
   ownerNo,
@@ -52,6 +53,7 @@ export default function EmployeeEquipmentSubDialogs({
       />
 
       <HubNomenclatureMatchDialog
+        branchNo={branchNo}
         open={hubMatchOpen}
         row={hubMatchRow}
         warehouse={hubMatchWarehouse}

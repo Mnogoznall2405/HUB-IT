@@ -428,6 +428,12 @@ export default function TasksCreateDialog({
                       />
                     </Collapse>
                   ) : null}
+                  {isEditing && editData.original_due_at && editData.due_at !== editData.original_due_at && (
+                    <TextField fullWidth size="small" label="Причина изменения срока"
+                      placeholder="Необязательно" value={editData.deadline_reason || ''}
+                      inputProps={{ maxLength: 500 }}
+                      onChange={(e) => setEditData(prev => ({ ...prev, deadline_reason: e.target.value }))} />
+                  )}
                 </Stack>
 
                 <Divider sx={{ my: 1.25, borderColor: ui.borderSoft }} />

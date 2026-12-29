@@ -172,6 +172,7 @@ export function useDatabasePageViewModel() {
   });
 
   const employee = useDatabaseEmployeeFlow({
+    selectedBranchNo: list.branchOptions?.find((branch) => branch.branch_name === list.selectedBranch)?.branch_no,
     canViewWarehouse1C,
     dbName: db_name,
     currentDb,

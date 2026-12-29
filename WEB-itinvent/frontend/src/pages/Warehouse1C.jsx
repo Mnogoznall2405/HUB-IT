@@ -198,6 +198,31 @@ const sumNumericField = (rows, key) => (
   }, 0)
 );
 
+export function StockAvailability({ meta }) {
+  const groups = meta?.availability;
+  if (!groups?.length || isWarehouse1cListIncomplete(meta)) return null;
+  const rows = groups.map(({ name, warehouse, reserved, available }, index) => (
+    <Typography key={index} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+      {name} · {warehouse} · {Number.isFinite(reserved) && Number.isFinite(available)
+        ? `В резерве ${formatNumber(reserved, 3)} · Свободно ${formatNumber(available, 3)}`
+        : 'Свободный остаток не подтверждён'}
+    </Typography>
+  ));
+  return (
+    <Paper variant="outlined" sx={{ p: 1.25, mb: 1 }}>
+      {rows.slice(0, 3)}
+      {rows.length > 3 && (
+        <details>
+          <Box component="summary" sx={{ cursor: 'pointer', color: 'primary.main', mt: 0.5 }}>
+            Ещё {rows.length - 3}
+          </Box>
+          {rows.slice(3)}
+        </details>
+      )}
+    </Paper>
+  );
+}
+
 const buildBalancesTotals = (rows) => {
   const list = Array.isArray(rows) ? rows : [];
   if (!list.length) return null;
@@ -1130,16 +1155,23 @@ function Warehouse1C() {
   const isTouchMobile = useMediaQuery('(hover: none) and (pointer: coarse)', { defaultMatches: false });
   const isMobile = isNarrowMobile || isTouchMobile;
   const [searchParams, setSearchParams] = useSearchParams();
+  const branchNo = Number(searchParams.get('branchNo')) || undefined;
+  const searchNomenclature = useCallback((q, limit) => warehouse1cAPI.searchNomenclature(
+    q, limit, ...(branchNo ? [branchNo] : []),
+  ), [branchNo]);
+  const searchWarehouses = useCallback((q, limit) => warehouse1cAPI.searchWarehouses(
+    q, limit, ...(branchNo ? [branchNo] : []),
+  ), [branchNo]);
   const [tab, setTab] = useState('balances');
   const [deepLinkRequest, setDeepLinkRequest] = useState(null);
   const deepLinkHandledRef = useRef(false);
 
   const balNomenclatureField = useEntityAutocomplete(
-    warehouse1cAPI.searchNomenclature,
+    searchNomenclature,
     NOMENCLATURE_AUTOCOMPLETE_LIMIT,
   );
   const [balNomenclatureValue, setBalNomenclatureValue] = useState(null);
-  const balWarehouseField = useEntityAutocomplete(warehouse1cAPI.searchWarehouses, 50);
+  const balWarehouseField = useEntityAutocomplete(searchWarehouses, 50);
   const [balWarehouseValue, setBalWarehouseValue] = useState(null);
   const [balTextQuery, setBalTextQuery] = useState('');
 
@@ -1150,11 +1182,11 @@ function Warehouse1C() {
   const [balancesSearched, setBalancesSearched] = useState(false);
 
   const movNomenclatureField = useEntityAutocomplete(
-    warehouse1cAPI.searchNomenclature,
+    searchNomenclature,
     NOMENCLATURE_AUTOCOMPLETE_LIMIT,
   );
   const [movNomenclatureValue, setMovNomenclatureValue] = useState(null);
-  const movWarehouseField = useEntityAutocomplete(warehouse1cAPI.searchWarehouses, 50);
+  const movWarehouseField = useEntityAutocomplete(searchWarehouses, 50);
   const [movWarehouseValue, setMovWarehouseValue] = useState(null);
   const [movSeriesFilter, setMovSeriesFilter] = useState(null);
   const [dateFrom, setDateFrom] = useState(UNBOUNDED_MOVEMENT_PERIOD.dateFrom);
@@ -1303,6 +1335,7 @@ function Warehouse1C() {
       ownerNo,
       employeeName,
       employeeWarehouseRef,
+      employeeBranchNo: reopenEmployee?.branchNo,
       detailTab,
       detailSnapshot,
       uiSnapshot,
@@ -1326,6 +1359,7 @@ function Warehouse1C() {
     setBalancesMeta({});
     try {
       const data = await warehouse1cAPI.getBalances({
+        ...(branchNo ? { branchNo } : {}),
         nomenclatureRef: balNomenclatureValue?.ref || '',
         warehouseRef: balWarehouseValue?.ref || '',
         q: balTextQuery.trim(),
@@ -1343,7 +1377,7 @@ function Warehouse1C() {
     } finally {
       if (isCurrent()) setBalancesLoading(false);
     }
-  }, [beginBalances, balNomenclatureValue, balWarehouseValue, balTextQuery, canSearchBalances]);
+  }, [branchNo, beginBalances, balNomenclatureValue, balWarehouseValue, balTextQuery, canSearchBalances]);
 
   const runMovementsSearch = useCallback(async (overrides = {}) => {
     const isCurrent = beginMovements();
@@ -1364,6 +1398,7 @@ function Warehouse1C() {
     setMovementsMeta({});
     try {
       const data = await warehouse1cAPI.getMovements({
+        ...(branchNo ? { branchNo } : {}),
         nomenclatureRef: nomenclature.ref,
         warehouseRef: warehouse?.ref || '',
         seriesRef: series?.ref || '',
@@ -1383,7 +1418,7 @@ function Warehouse1C() {
     } finally {
       if (isCurrent()) setMovementsLoading(false);
     }
-  }, [beginMovements, movNomenclatureValue, movWarehouseValue, movSeriesFilter, dateFrom, dateTo]);
+  }, [branchNo, beginMovements, movNomenclatureValue, movWarehouseValue, movSeriesFilter, dateFrom, dateTo]);
 
   const handleSearchMovementsClick = useCallback(() => {
     void runMovementsSearch();
@@ -1488,6 +1523,7 @@ function Warehouse1C() {
       setBalancesSearched(true);
       setBalancesMeta({});
       warehouse1cAPI.getBalances({
+        ...(branchNo ? { branchNo } : {}),
         nomenclatureRef: request.nomenclature?.ref || '',
         warehouseRef: request.warehouse?.ref || '',
       })
@@ -1517,7 +1553,7 @@ function Warehouse1C() {
         series: request.series || null,
       });
     }
-  }, [beginBalances, deepLinkRequest, runMovementsSearch]);
+  }, [branchNo, beginBalances, deepLinkRequest, runMovementsSearch]);
 
   useEffect(() => {
     // Avoid wiping deep-link query params before they are applied to state.
@@ -1549,6 +1585,7 @@ function Warehouse1C() {
     }
     const next = new URLSearchParams();
     next.set('tab', tab);
+    if (branchNo) next.set('branchNo', String(branchNo));
     if (tab === 'balances') {
       if (balNomenclatureValue?.ref) {
         next.set('nomenclatureRef', balNomenclatureValue.ref);
@@ -1588,6 +1625,7 @@ function Warehouse1C() {
     movNomenclatureValue,
     movWarehouseValue,
     movSeriesFilter,
+    branchNo,
     searchParams,
     setSearchParams,
     location.state,
@@ -1701,6 +1739,7 @@ function Warehouse1C() {
         state: {
           ...sharedState,
           reopenEmployee: {
+            ...(returnContext.employeeBranchNo ? { branchNo: returnContext.employeeBranchNo } : {}),
             ownerNo: returnContext.ownerNo,
             employeeName: returnContext.employeeName || '',
             warehouseRef: returnContext.employeeWarehouseRef || '',
@@ -1752,7 +1791,7 @@ function Warehouse1C() {
     setMovementDetailLoading(true);
     setMovementDetailOpen(true);
 
-    warehouse1cAPI.getMovementDetail(row.registrar_ref)
+    warehouse1cAPI.getMovementDetail(row.registrar_ref, ...(branchNo ? [branchNo] : []))
       .then((data) => {
         if (!isCurrent()) return;
         setMovementDetailData(data);
@@ -1765,7 +1804,7 @@ function Warehouse1C() {
       .finally(() => {
         if (isCurrent()) setMovementDetailLoading(false);
       });
-  }, [beginMovementDetail]);
+  }, [branchNo, beginMovementDetail]);
 
   const handleDownloadMovementFile = useCallback(async (registrarRef, file) => {
     const fileRef = String(file?.ref || '').trim();
@@ -1773,7 +1812,7 @@ function Warehouse1C() {
     if (!registrarRef || !fileRef) return;
     setDownloadingFileRef(fileKey);
     try {
-      const response = await warehouse1cAPI.downloadMovementFile(registrarRef, fileRef);
+      const response = await warehouse1cAPI.downloadMovementFile(registrarRef, fileRef, ...(branchNo ? [branchNo] : []));
       downloadBlobResponse(response, file?.name || 'file.bin');
     } catch (err) {
       console.error('Failed to download movement file:', err);
@@ -1781,7 +1820,7 @@ function Warehouse1C() {
     } finally {
       setDownloadingFileRef('');
     }
-  }, []);
+  }, [branchNo]);
 
   const handlePreviewMovementFile = useCallback(async (registrarRef, file) => {
     const fileRef = String(file?.ref || '').trim();
@@ -1806,6 +1845,7 @@ function Warehouse1C() {
         registrarRef,
         file,
         api: warehouse1cAPI,
+        branchNo,
         createObjectUrl: (blob) => {
           const objectUrl = typeof window !== 'undefined' && window.URL?.createObjectURL
             ? window.URL.createObjectURL(blob)
@@ -1833,7 +1873,7 @@ function Warehouse1C() {
     } finally {
       if (filePreviewSequenceRef.current === sequence) setPreviewingFileRef('');
     }
-  }, [revokeFilePreviewUrl]);
+  }, [branchNo, revokeFilePreviewUrl]);
 
   const balancesResultLabel = useMemo(() => {
     if (!balancesSearched) return '';
@@ -1956,7 +1996,7 @@ function Warehouse1C() {
             onClick={() => {
               setCameFromBalances(false);
               setTab('dismissed');
-              setSearchParams({ tab: 'dismissed' }, { replace: true, state: location.state });
+              setSearchParams({ tab: 'dismissed', ...(branchNo ? { branchNo } : {}) }, { replace: true, state: location.state });
             }}
           >
             Склады уволенных
@@ -2025,6 +2065,9 @@ function Warehouse1C() {
               <WarehouseListMetadataNotice meta={balancesMeta} entityLabel="остатков" />
             ) : null}
 
+            {balancesSearched && !balancesLoading && balances.length > 0 && (
+              <StockAvailability meta={balancesMeta} />
+            )}
             {balancesSearched && !balancesLoading ? (
               balances.length === 0 && !isWarehouse1cListIncomplete(balancesMeta) ? (
                 <Paper variant="outlined" sx={{ p: 2 }}>
@@ -2332,17 +2375,18 @@ function Warehouse1C() {
         />
 
         <HubNomenclatureMatchDialog
+          branchNo={tab === 'reconcile' ? undefined : branchNo}
           open={hubMatchOpen}
           row={hubMatchRow}
           warehouse={
             hubMatchRow?.warehouse_ref
               ? { ref: hubMatchRow.warehouse_ref, name: hubMatchRow.warehouse_name || '' }
-              : (balWarehouseValue || null)
+              : (tab === 'reconcile' ? null : balWarehouseValue || null)
           }
           ownerNo={returnContext?.ownerNo || null}
           warehouseName={
             hubMatchRow?.warehouse_name
-            || balWarehouseValue?.name
+            || (tab !== 'reconcile' && balWarehouseValue?.name)
             || returnContext?.employeeName
             || ''
           }

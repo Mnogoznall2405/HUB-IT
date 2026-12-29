@@ -53,7 +53,11 @@ export default function FeedSidebar({
       sx={{
         display: { xs: 'none', lg: 'flex' },
         position: 'sticky',
-        top: 8,
+        top: 64,
+        pt: 1,
+        maxHeight: 'calc(100dvh - 92px)',
+        overflowY: 'auto',
+        '& > *': { flexShrink: 0 },
         minWidth: 0,
       }}
     >
@@ -94,7 +98,7 @@ export default function FeedSidebar({
         }}
       >
         <Typography component="h2" sx={{ px: 2, pt: 1.7, pb: 1, fontSize: '1.2rem', fontWeight: 800 }}>
-          Разделы ленты
+          Лента
         </Typography>
         <Stack>
           {FILTERS.filter((filter) => !filter.managerOnly || canManage).map((filter) => {
@@ -104,6 +108,8 @@ export default function FeedSidebar({
             return (
               <ButtonBase
                 key={filter.id}
+                className="hub-choice"
+                data-active={selected}
                 aria-pressed={selected}
                 onClick={() => onFilterChange(filter.id)}
                 sx={{
@@ -114,7 +120,6 @@ export default function FeedSidebar({
                   justifyContent: 'flex-start',
                   color: selected ? 'primary.main' : 'text.primary',
                   bgcolor: selected ? alpha(theme.palette.primary.main, ui.isDark ? 0.16 : 0.08) : 'transparent',
-                  transition: 'background-color 120ms ease-out, color 120ms ease-out',
                   '&:hover': { bgcolor: selected ? alpha(theme.palette.primary.main, ui.isDark ? 0.2 : 0.11) : ui.actionHover },
                   '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: -2 },
                 }}
@@ -122,10 +127,10 @@ export default function FeedSidebar({
                 <Box sx={{ width: 28, height: 28, display: 'grid', placeItems: 'center', flexShrink: 0 }}>
                   <Icon sx={{ fontSize: filter.id === 'unread' ? 12 : 20 }} />
                 </Box>
-                <Typography sx={{ ml: 1, flex: 1, textAlign: 'start', fontSize: '0.92rem', fontWeight: selected ? 800 : 600 }}>
+                <Typography sx={{ ml: 1, flex: 1, textAlign: 'start', fontSize: '0.92rem', fontWeight: 700 }}>
                   {filter.label}
                 </Typography>
-                {Number.isFinite(Number(count)) ? (
+                {count != null && Number.isFinite(Number(count)) ? (
                   <Typography
                     component="span"
                     sx={{
@@ -147,7 +152,7 @@ export default function FeedSidebar({
       </Paper>
 
       <Paper elevation={0} sx={{ p: 2, borderRadius: '16px', bgcolor: ui.panelSolid, boxShadow: 'none', border: 0 }}>
-        <Typography component="h2" sx={{ mb: 1.25, fontSize: '0.95rem', fontWeight: 800 }}>Фильтры</Typography>
+        <Typography component="h2" sx={{ mb: 1.25, fontSize: '0.95rem', fontWeight: 800 }}>Рубрики</Typography>
         {taxonomyError ? (
           <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.25 }}>
             <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>Не удалось загрузить категории и теги.</Typography>
@@ -155,13 +160,33 @@ export default function FeedSidebar({
           </Stack>
         ) : null}
         <Stack spacing={1.25}>
-          <FormControl fullWidth size="small">
-            <InputLabel shrink id="feed-sidebar-category-label">Категория</InputLabel>
-            <Select labelId="feed-sidebar-category-label" label="Категория" displayEmpty value={categoryId} onChange={(event) => onCategoryChange?.(event.target.value)} inputProps={{ 'aria-label': 'Фильтр по категории' }} sx={{ minHeight: 44, borderRadius: '10px' }}>
-              <MenuItem value="">Все категории</MenuItem>
-              {categories.map((category) => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
-            </Select>
-          </FormControl>
+          {categories.length > 0 && categories.length <= 8 ? (
+            <Stack spacing={0.5}>
+              {[{ id: '', name: 'Все рубрики' }, ...categories].map((category) => (
+                <Button
+                  key={category.id}
+                  aria-pressed={category.id === categoryId}
+                  onClick={() => onCategoryChange?.(category.id)}
+                  sx={{
+                    justifyContent: 'flex-start', textTransform: 'none', textAlign: 'start',
+                    minHeight: 40, borderRadius: '10px', overflowWrap: 'anywhere',
+                    bgcolor: category.id === categoryId ? 'action.selected' : 'transparent',
+                    color: category.id === categoryId ? 'primary.main' : 'text.primary',
+                  }}
+                >
+                  {category.name}
+                </Button>
+              ))}
+            </Stack>
+          ) : (
+            <FormControl fullWidth size="small">
+              <InputLabel shrink id="feed-sidebar-category-label">Категория</InputLabel>
+              <Select labelId="feed-sidebar-category-label" label="Категория" displayEmpty value={categoryId} onChange={(event) => onCategoryChange?.(event.target.value)} inputProps={{ 'aria-label': 'Фильтр по категории' }} sx={{ minHeight: 44, borderRadius: '10px' }}>
+                <MenuItem value="">Все категории</MenuItem>
+                {categories.map((category) => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
+              </Select>
+            </FormControl>
+          )}
           <FormControl fullWidth size="small">
             <InputLabel shrink id="feed-sidebar-tag-label">Тег</InputLabel>
             <Select labelId="feed-sidebar-tag-label" label="Тег" displayEmpty value={tag} onChange={(event) => onTagChange?.(event.target.value)} inputProps={{ 'aria-label': 'Фильтр по тегу' }} sx={{ minHeight: 44, borderRadius: '10px' }}>

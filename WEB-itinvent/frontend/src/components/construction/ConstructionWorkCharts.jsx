@@ -85,12 +85,12 @@ export default function ConstructionWorkCharts({ objectId, groupRef, onOpenWork 
   const Bar = sourceBars ? Box : ButtonBase;
   return (
     <Paper component="section" aria-label="Ход выполненных работ" variant="outlined"
-      sx={{ borderRadius: 3, minWidth: 0, maxWidth: '100%', overflow: 'hidden', backgroundImage: 'none', '& .MuiButton-root': { textTransform: 'none', fontWeight: 600 } }}>
+      sx={{ boxShadow: 'none', minWidth: 0, maxWidth: '100%', overflow: 'hidden', backgroundImage: 'none', '& .MuiButton-root': { textTransform: 'none', fontWeight: 600 } }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1.5} flexWrap="wrap"
         sx={{ px: 1.5, py: 1, borderBottom: '1px solid', borderColor: 'divider' }}>
         <Box sx={{ minWidth: 0 }}>
           <Typography variant="h6" component="h2" sx={{ fontWeight: 750, letterSpacing: '-0.02em', lineHeight: 1.3 }}>Ход выполненных работ</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{calculation ? `Расчёт по первому листу «${calculation.source_sheet}»` : `Готовность ${groupRef ? 'направления' : 'объекта'} и динамика выполнения`}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{calculation ? `Расчёт по первому листу «${calculation.source_sheet}»` : `Готовность ${groupRef ? 'проекта' : 'площадки'} и динамика выполнения`}</Typography>
         </Box>
         <Button size="small" startIcon={<RefreshRoundedIcon />} onClick={() => setReload((n) => n + 1)} disabled={loading}>Обновить показатели</Button>
       </Stack>
@@ -114,7 +114,7 @@ export default function ConstructionWorkCharts({ objectId, groupRef, onOpenWork 
                 { label: 'Всего работ', value: summary.total, Icon: FormatListBulletedRoundedIcon, color: 'text.secondary' },
                 { label: 'Завершено', value: summary.completed, Icon: CheckCircleOutlineRoundedIcon, color: 'success.main' },
                 { label: 'Просрочено', value: summary.overdue, Icon: ScheduleRoundedIcon, color: summary.overdue ? 'warning.main' : 'text.secondary' },
-              ].map(({ label, value, Icon, color }) => <Box key={label} sx={(theme) => ({ p: 1.25, borderRadius: 2, bgcolor: alpha(theme.palette.text.primary, 0.035), minWidth: 0 })}>
+              ].map(({ label, value, Icon, color }) => <Box key={label} sx={(theme) => ({ p: 1.25, borderRadius: '10px', bgcolor: alpha(theme.palette.text.primary, 0.035), minWidth: 0 })}>
                 <Icon sx={{ color, fontSize: 20, mb: 0.5 }} />
                 <Typography sx={{ fontSize: { xs: '1.75rem', sm: '2rem' }, fontWeight: 700, lineHeight: 1.2, fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, overflowWrap: 'anywhere' }}>{label}</Typography>
@@ -123,18 +123,18 @@ export default function ConstructionWorkCharts({ objectId, groupRef, onOpenWork 
           </Box>
           {calculation && summary.percent == null ? <Alert severity="info">{calculation.missing_works ? `В расчёте отсутствуют или архивированы ${calculation.missing_works} работ исходного листа.` : 'На выбранную дату нет полного исходного среза или плановый объём раздела равен нулю.'}</Alert> : null}
           {calculation?.notes?.length ? <Box component="details"><Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>Особенности исходного расчёта</Typography>{calculation.notes.map((note) => <Typography key={note} variant="caption" component="p">{note}</Typography>)}</Box> : null}
-          {!summary.total ? <Alert severity="info" variant="outlined">Добавьте план работ во вкладке «Ход работ» направления.</Alert> : null}
-          {summary.total > 0 && summary.percent == null && !calculation ? <Alert severity="info" variant="outlined">Для общего процента заполните плановые объёмы и положительные веса всех работ. У каждого направления должен быть план.</Alert> : null}
+          {!summary.total ? <Alert severity="info" variant="outlined">Добавьте план работ во вкладке «Ход работ» проекта.</Alert> : null}
+          {summary.total > 0 && summary.percent == null && !calculation ? <Alert severity="info" variant="outlined">Для общего процента заполните плановые объёмы и положительные веса всех работ. У каждого проекта должен быть план.</Alert> : null}
           {summary.over_plan > 0 ? <Alert severity="warning" variant="outlined">Превышен план по {summary.over_plan} работам. Проверьте объёмы; {calculation ? 'перевыполнение учитывается в общем проценте, как в исходном листе.' : 'вклад одной работы в общую готовность ограничен 100%.'}</Alert> : null}
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1fr) minmax(0, 1.15fr)' }, gap: 1.5, pt: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
             <Stack spacing={1.25} sx={{ minWidth: 0, maxHeight: sourceBars ? 480 : undefined, overflowY: sourceBars ? 'auto' : undefined }}>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.5 }}>
-                <Typography component="h3" variant="subtitle1" fontWeight={700}>{sourceBars ? 'Разделы первого листа' : groupRef ? 'Готовность разделов' : 'Готовность направлений'}</Typography>
+                <Typography component="h3" variant="subtitle1" fontWeight={700}>{sourceBars ? 'Разделы первого листа' : groupRef ? 'Готовность разделов' : 'Готовность проектов'}</Typography>
                 <Chip size="small" label={bars?.length || 0} sx={{ height: 22, fontWeight: 600 }} />
               </Stack>
               {bars?.map((bar, index) => (
                 <Bar key={`${bar.group_ref}-${bar.name}`} onClick={sourceBars ? undefined : () => onOpenWork?.(bar.group_ref, groupRef ? bar.name : '')}
-                  aria-label={sourceBars ? undefined : `Открыть ход работ: ${bar.name}`} sx={(theme) => ({ display: 'block', textAlign: 'left', p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 2, width: '100%', transition: 'background-color 120ms, border-color 120ms', '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.04), borderColor: alpha(theme.palette.primary.main, 0.35) }, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 } })}>
+                  aria-label={sourceBars ? undefined : `Открыть ход работ: ${bar.name}`} sx={(theme) => ({ display: 'block', textAlign: 'left', p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '10px', width: '100%', transition: 'background-color 120ms, border-color 120ms', '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.04), borderColor: alpha(theme.palette.primary.main, 0.35) }, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 } })}>
                   <Stack direction="row" alignItems="center" gap={1.25}>
                     <Box sx={{ width: 26, height: 26, flexShrink: 0, display: 'grid', placeItems: 'center', borderRadius: 1, bgcolor: 'action.hover', color: 'text.secondary', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{String(index + 1).padStart(2, '0')}</Box>
                     <Typography variant="body2" fontWeight={600} sx={{ flex: 1, overflowWrap: 'anywhere', minWidth: 0 }}>{bar.name}</Typography>

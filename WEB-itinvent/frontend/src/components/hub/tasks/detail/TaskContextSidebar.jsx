@@ -78,6 +78,7 @@ export function TaskContextSidebar({
   formatDateTime,
   actionState,
   actions,
+  expanded = false,
   mobile = false,
 }) {
   const summaryRows = [
@@ -195,8 +196,10 @@ export function TaskContextSidebar({
   }
 
   return (
-    <Stack spacing={1.1} sx={{ position: { lg: 'sticky' }, top: { lg: 16 }, alignSelf: 'start' }}>
-      <Box
+    <Stack spacing={expanded ? 0 : 1.1} sx={expanded
+      ? { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: 1 }
+      : { position: { lg: 'sticky' }, top: { lg: 16 }, alignSelf: 'start' }}>
+      {actions && <Box
         sx={{
           p: 1.2,
           borderRadius: '14px',
@@ -208,7 +211,7 @@ export function TaskContextSidebar({
       >
         <Typography sx={{ fontWeight: 800, mb: 0.8 }}>Действия</Typography>
         {actions}
-      </Box>
+      </Box>}
 
       <Box
         sx={{

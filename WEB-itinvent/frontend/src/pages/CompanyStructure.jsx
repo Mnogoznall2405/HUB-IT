@@ -28,6 +28,7 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import SearchIcon from '@mui/icons-material/Search';
 import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
+import { usePanelReveal } from '../components/brand/FlowMotion';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
@@ -342,6 +343,8 @@ const CompanyStructure = () => {
 
   const refreshButtonNode = (
     <Button
+      className="hub-refresh"
+      aria-busy={loading}
       aria-label="Обновить структуру"
       startIcon={<RefreshIcon />}
       onClick={() => void loadTree()}
@@ -420,6 +423,7 @@ const CompanyStructure = () => {
     <ToggleButtonGroup
       exclusive
       size="small"
+      className="hub-filter-group"
       value={isMobile ? 'focus' : explorerView}
       onChange={(_, value) => changeExplorerView(value)}
       aria-label="Вид структуры"
@@ -438,7 +442,9 @@ const CompanyStructure = () => {
     </ToggleButtonGroup>
   );
 
-  const exploreControlsVisible = !loading && mode === 'explore';
+  const initialLoading = loading && !tree.length;
+  const exploreControlsVisible = !initialLoading && mode === 'explore';
+  const stageRef = usePanelReveal(`${explorerView}:${selectedId}`, exploreControlsVisible && Boolean(selectedId));
 
   return (
     <MainLayout headerMode="integrated">
@@ -476,14 +482,14 @@ const CompanyStructure = () => {
           )}
 
           {error ? <Alert severity="error">{error}</Alert> : null}
-          {loading ? (
+          {initialLoading ? (
             <Stack alignItems="center" justifyContent="center" spacing={1.5} sx={{ py: 10 }}>
               <CircularProgress />
               <Typography color="text.secondary">Загружаем структуру…</Typography>
             </Stack>
           ) : null}
 
-          {!loading && mode === 'explore' ? (
+          {exploreControlsVisible ? (
             <>
               {isPhone ? (
                 <Paper
@@ -519,7 +525,7 @@ const CompanyStructure = () => {
                 </Paper>
               ) : null}
 
-              <Box component="section" data-testid="company-structure-stage" sx={{ minHeight: 0, pt: 0.5 }}>
+              <Box ref={stageRef} aria-busy={loading} component="section" data-testid="company-structure-stage" sx={{ minHeight: 0, pt: 0.5 }}>
                 {selectedNode ? (
                   explorerView === 'overview' && !isMobile ? (
                     <Suspense fallback={<Box role="status" sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress size={28} /></Box>}>

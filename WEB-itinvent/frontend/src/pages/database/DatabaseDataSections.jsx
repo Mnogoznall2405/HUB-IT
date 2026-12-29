@@ -1,7 +1,6 @@
 import { memo, useCallback } from 'react';
-import { Box, Collapse, Typography } from '@mui/material';
+import { Box, Collapse, Typography, useMediaQuery } from '@mui/material';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 
 import EquipmentTable from './EquipmentTable';
 import ModernEquipmentCard from './ModernEquipmentCard';
@@ -52,6 +51,8 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
   onToggleBranch,
   onToggleLocation,
 }) {
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const collapseDuration = reducedMotion ? 0 : { enter: 180, exit: 140 };
   const isConsumablesMode = dataMode === DATA_MODE_CONSUMABLES;
 
   const isAllSelected = useCallback((items) => {
@@ -183,6 +184,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
         <Box
           component="button"
           type="button"
+          className="hub-disclosure-button"
           aria-expanded={isBranchExpanded}
           aria-controls={branchContentId}
           onClick={() => onToggleBranch(branchName)}
@@ -208,7 +210,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
           }}
         >
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-            {isBranchExpanded ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+            <ChevronRightIcon className="hub-disclosure" fontSize="small" />
             <Typography variant={isMobile ? 'subtitle1' : 'h6'} sx={{ fontSize: isMobile ? '0.78rem' : undefined }}>
               {branchName}
             </Typography>
@@ -219,7 +221,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
           </Typography>
         </Box>
 
-        <Collapse in={isBranchExpanded} timeout="auto" unmountOnExit id={branchContentId}>
+        <Collapse in={isBranchExpanded} timeout={collapseDuration} unmountOnExit id={branchContentId}>
           {Object.keys(locations)
             .sort((a, b) => locationNameCollator.compare(String(a || ''), String(b || '')))
             .map((locationName, locationIndex) => {
@@ -233,6 +235,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
                   <Box
                     component="button"
                     type="button"
+                    className="hub-disclosure-button"
                     aria-expanded={isLocationExpanded}
                     aria-controls={locationContentId}
                     onClick={() => onToggleLocation(branchName, locationName)}
@@ -258,7 +261,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
                     }}
                   >
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                      {isLocationExpanded ? <ExpandMoreIcon fontSize="small" /> : <ChevronRightIcon fontSize="small" />}
+                      <ChevronRightIcon className="hub-disclosure" fontSize="small" />
                       <Typography variant="body2" sx={{ fontWeight: 600, fontSize: isMobile ? '0.75rem' : undefined }}>
                         {locationName}
                       </Typography>
@@ -272,7 +275,7 @@ const DatabaseDataSections = memo(function DatabaseDataSections({
                       {formatPhotoStats(photoStats?.byLocation?.get(locationKey), isMobile)}
                     </Typography>
                   </Box>
-                  <Collapse in={isLocationExpanded} timeout="auto" unmountOnExit id={locationContentId}>
+                  <Collapse in={isLocationExpanded} timeout={collapseDuration} unmountOnExit id={locationContentId}>
                     <Box sx={{
                       p: isMobile ? 0 : 1,
                       borderTop: '1px solid ' + theme.palette.divider,

@@ -77,7 +77,7 @@ function buildDefaultSearchPlan(data) {
   };
 }
 
-export async function filterSuggestionsWithPositiveBalances(items) {
+export async function filterSuggestionsWithPositiveBalances(items, branchNo) {
   const list = Array.isArray(items) ? items.filter((item) => isMeaningful1cRef(item?.ref)) : [];
   if (!list.length) return { items: [], hasUnverified: false };
 
@@ -87,6 +87,7 @@ export async function filterSuggestionsWithPositiveBalances(items) {
 
   try {
     const data = await warehouse1cAPI.getBalancesBatch({
+      ...(branchNo ? { branchNo } : {}),
       nomenclatureRefs: requestedRefs,
       limitPerNomenclature: BALANCE_BATCH_PER_NOMENCLATURE_LIMIT,
     });
@@ -146,6 +147,7 @@ export default function EquipmentDetailWarehouse1CTab({
 }) {
   const navigate = useNavigate();
   const theme = useTheme();
+  const branchNo = Number(data?.branch_no ?? data?.BRANCH_NO) || undefined;
   const searchPlan = useMemo(() => buildDefaultSearchPlan(data), [data]);
   const defaultSearchText = searchPlan.primaryQuery || searchPlan.fallbackQuery || '';
   const invNo = String(readFirst(data, ['INV_NO', 'inv_no'], '')).trim();
@@ -199,7 +201,7 @@ export default function EquipmentDetailWarehouse1CTab({
   const applySuggestionResults = useCallback(async (rows, tried) => {
     const list = Array.isArray(rows) ? rows : [];
     setRawResultCount(list.length);
-    const filteredResult = await filterSuggestionsWithPositiveBalances(list);
+    const filteredResult = await filterSuggestionsWithPositiveBalances(list, branchNo);
     const filtered = filteredResult.items;
     setTriedQuery(tried);
     setSuggestions(filtered);
@@ -219,19 +221,19 @@ export default function EquipmentDetailWarehouse1CTab({
       ? 'Часть позиций показана без проверки остатка: 1С вернула неполный ответ или не ответила вовремя.'
       : '');
     return { found: true, tried, onlyWithStock: true };
-  }, []);
+  }, [branchNo]);
 
   const searchNomenclatureFull = useCallback(async (text) => {
     const normalized = String(text || '').trim();
     if (!normalized) return { rows: [], tried: '' };
     const response = normalizeWarehouse1cListResponse(
-      await warehouse1cAPI.searchNomenclature(normalized, NOMENCLATURE_SEARCH_LIMIT),
+      await warehouse1cAPI.searchNomenclature(normalized, NOMENCLATURE_SEARCH_LIMIT, ...(branchNo ? [branchNo] : [])),
     );
     return {
       rows: response.items,
       tried: normalized,
     };
-  }, []);
+  }, [branchNo]);
 
   const runNomenclatureSearch = useCallback(async (text, { allowFallback = false } = {}) => {
     const normalized = String(text || '').trim();
@@ -273,7 +275,7 @@ export default function EquipmentDetailWarehouse1CTab({
       }
 
       if (!applied.onlyWithStock) {
-        const suggestResult = await warehouse1cAPI.suggestNomenclature(normalized, NOMENCLATURE_SEARCH_LIMIT);
+        const suggestResult = await warehouse1cAPI.suggestNomenclature(normalized, NOMENCLATURE_SEARCH_LIMIT, ...(branchNo ? [branchNo] : []));
         const suggestRows = Array.isArray(suggestResult?.results) ? suggestResult.results : [];
         if (suggestRows.length) {
           const suggestApplied = await applySuggestionResults(
@@ -299,6 +301,7 @@ export default function EquipmentDetailWarehouse1CTab({
       setSearchLoading(false);
     }
   }, [
+    branchNo,
     applySuggestionResults,
     searchNomenclatureFull,
     searchPlan.fallbackQuery,
@@ -341,6 +344,7 @@ export default function EquipmentDetailWarehouse1CTab({
     const source = usablePartNo ? 'part_no' : 'model';
     try {
       const data = await warehouse1cAPI.getBalancesWithHub({
+        ...(branchNo ? { branchNo } : {}),
         nomenclatureRef: item.ref,
         partNo: usablePartNo,
         nomenclatureCode: usableNomenclatureCode,
@@ -365,6 +369,7 @@ export default function EquipmentDetailWarehouse1CTab({
       }
     }
   }, [
+    branchNo,
     data,
     defaultSearchText,
     hubQuerySource,
@@ -403,6 +408,7 @@ export default function EquipmentDetailWarehouse1CTab({
           reopenDetail: fallbackState.reopenDetail,
         })
         : fallbackState;
+      if (branchNo) params.set('branchNo', String(branchNo));
       navigate(`/warehouse-1c?${params.toString()}`, { state });
       return;
     }
@@ -436,8 +442,9 @@ export default function EquipmentDetailWarehouse1CTab({
         reopenDetail: fallbackState.reopenDetail,
       })
       : fallbackState;
+    if (branchNo) params.set('branchNo', String(branchNo));
     navigate(`/warehouse-1c?${params.toString()}`, { state });
-  }, [buildReturnContext, data, navigate, selected, selectedWarehouse, invNo]);
+  }, [branchNo, buildReturnContext, data, navigate, selected, selectedWarehouse, invNo]);
 
   const resultsTruncated = rawResultCount >= NOMENCLATURE_SEARCH_LIMIT;
 
@@ -619,6 +626,7 @@ export default function EquipmentDetailWarehouse1CTab({
                             {hubOwnerNo ? (
                               <EmployeeNameLink
                                 name={row.warehouse_name || employeeDisplayName}
+                                branchNo={branchNo}
                                 ownerNo={hubOwnerNo}
                                 onOpenEmployee={onOpenEmployee}
                                 variant="body2"
@@ -630,6 +638,7 @@ export default function EquipmentDetailWarehouse1CTab({
                               && row.hub_employee_name !== row.warehouse_name ? (
                               <EmployeeNameLink
                                 name={row.hub_employee_name}
+                                branchNo={branchNo}
                                 ownerNo={hubOwnerNo}
                                 onOpenEmployee={onOpenEmployee}
                                 variant="caption"

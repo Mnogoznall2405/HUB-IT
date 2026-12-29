@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
-import { MemoryRouter } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
+import AssistantOutlet from '../components/layout/AssistantOutlet';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
@@ -42,7 +43,11 @@ const bindingState = vi.hoisted(() => ({
   sessionGeneration: 4,
   sharedOpenCode: false,
   openCodeHistory: false,
+  serverWork: false,
 }));
+
+const notices = vi.hoisted(() => ({ notifySuccess: vi.fn(), notifyInfo: vi.fn(), notifyWarning: vi.fn() }));
+vi.mock('../contexts/NotificationContext', async (original) => ({ ...await original(), useNotification: () => notices }));
 
 const socketState = vi.hoisted(() => ({ instances: [] }));
 
@@ -159,7 +164,7 @@ const activeSession = (token, sessionId) => ({ version: 1, type: 'opencode.activ
 
 // The stock GUI reports its painted composer; the host hands over the (empty) startup draft and
 // fades its startup surface out. Returns the handoff the frame received.
-async function revealStockGui(frame, token, { text = '' } = {}) {
+async function revealStockGui(frame, token, { text = '', suggestions } = {}) {
   const sent = vi.spyOn(frame.contentWindow, 'postMessage');
   try {
     act(() => {
@@ -177,6 +182,9 @@ async function revealStockGui(frame, token, { text = '' } = {}) {
       }));
     });
     await act(() => new Promise((resolve) => { setTimeout(resolve, 400); }));
+    if (suggestions) {
+      suggestions.push(...sent.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.suggestions'));
+    }
     return handoff;
   } finally {
     sent.mockRestore();
@@ -218,6 +226,7 @@ describe('HUB Assistant host', () => {
     bindingState.sessionGeneration = 4;
     bindingState.sharedOpenCode = false;
     bindingState.openCodeHistory = false;
+    bindingState.serverWork = false;
     socketState.instances.length = 0;
     vi.stubGlobal('WebSocket', FakeWebSocket);
     assistantApi.get.mockReset();
@@ -229,6 +238,7 @@ describe('HUB Assistant host', () => {
         bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
         ...(bindingState.sharedOpenCode ? { sharedOpenCode: true } : {}),
         ...(bindingState.openCodeHistory ? { openCodeHistory: true } : {}),
+        ...(bindingState.serverWork ? { serverWork: true } : {}),
       },
     }));
     assistantApi.post.mockReset();
@@ -343,48 +353,17 @@ describe('HUB Assistant host', () => {
     ]);
   });
 
-  it('opens only the corporate assistant on the web without requesting a desktop grant or loading OpenCode', async () => {
-    localStorage.setItem('user', JSON.stringify(authState.user));
-    assistantApi.hasPermission.mockImplementation((permission) => permission !== 'chat.ai.sandbox');
-    assistantApi.listAiBots.mockResolvedValue({ items: [
-      { id: 'legacy', slug: 'general-ai' }, { id: 'one', slug: 'corp-assistant' },
-    ] });
-    assistantApi.openAiBotConversation.mockResolvedValue({ kind: 'ai', id: 'server-selected' });
-    renderPage('/ai-agent?conversation=stale');
-    expect(await screen.findByRole('log')).toHaveTextContent('server-selected');
-    expect(assistantApi.openAiBotConversation).toHaveBeenCalledExactlyOnceWith('one');
-    expect(assistantApi.get).not.toHaveBeenCalled();
-    expect(assistantApi.post).not.toHaveBeenCalled();
-    expect(screen.queryByTitle('HUB Assistant')).toBeNull();
-    localStorage.removeItem('user');
-  });
-
-  it('does not fall back to a legacy bot or follow a stale account after retry', async () => {
-    localStorage.setItem('user', JSON.stringify(authState.user));
-    let resolve;
-    assistantApi.listAiBots.mockRejectedValueOnce(new Error('offline'))
-      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    await renderSettledPage('/ai-agent');
-    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
-    localStorage.setItem('user', JSON.stringify({ id: 8 }));
-    await act(async () => resolve({ items: [{ id: 'one', slug: 'corp-assistant' }] }));
-    expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
-    localStorage.removeItem('user');
-  });
-
-  it('never picks the first available legacy bot when the corporate assistant is absent', async () => {
-    localStorage.setItem('user', JSON.stringify(authState.user));
-    assistantApi.listAiBots.mockResolvedValue({ items: [{ id: 'legacy', slug: 'it-helper' }] });
-    await renderSettledPage('/ai-agent');
-    expect(screen.getByRole('alert')).toHaveTextContent('недоступен в каталоге');
-    assistantApi.listAiBots.mockRejectedValueOnce({ response: { status: 403 } });
-    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
-    await flushAssistantGrant();
-    expect(screen.getByRole('alert')).toHaveTextContent('Нет доступа');
-    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
-    expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
-    localStorage.removeItem('user');
-  });
+  it.each(['/ai-agent', '/ai-agent?mode=shared', '/ai-agent?replyConversation=1&replyMessage=2'])(
+    'does not query the former chat or mint a grant without sandbox access at %s', async entry => {
+      assistantApi.hasPermission.mockImplementation(permission => permission !== 'chat.ai.sandbox');
+      await renderSettledPage(entry);
+      expect(screen.getByText('OpenCode недоступен')).toBeVisible();
+      expect(assistantApi.listAiBots).not.toHaveBeenCalled();
+      expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+      expect(assistantApi.get).not.toHaveBeenCalled();
+      expect(assistantApi.post).not.toHaveBeenCalled();
+    },
+  );
 
   it('ignores the removed hubTransport=mock query parameter completely', async () => {
     installWebViewHost();
@@ -1278,7 +1257,7 @@ describe('HUB Assistant host', () => {
         expect(frame).not.toHaveAttribute('inert');
         expect(screen.queryByTestId('assistant-startup')).toBeNull();
         expect(readAssistantStartupDraft(7)).toBe('Не отправлять автоматически');
-        expect(screen.getByTestId('assistant-startup-orphan')).toBeInTheDocument();
+        expect(screen.queryByTestId('assistant-startup-orphan')).toBeNull();
       } finally {
         vi.useRealTimers();
       }
@@ -1327,7 +1306,7 @@ describe('HUB Assistant host', () => {
       sent.mockRestore();
     });
 
-    it('reveals the GUI but keeps an unacknowledged draft available to copy', async () => {
+    it('reveals the GUI but keeps an unacknowledged draft for retry without a copy banner', async () => {
       const host = installWebViewHost();
       await renderSettledPage();
       const { frame, fromFrame, native, open } = await startFrame(host);
@@ -1344,10 +1323,8 @@ describe('HUB Assistant host', () => {
       }
       expect(screen.queryByTestId('assistant-startup')).not.toBeInTheDocument();
       expect(frame).not.toHaveAttribute('inert');
-      expect(screen.getByTestId('assistant-startup-orphan')).toHaveTextContent('не удалось перенести');
+      expect(screen.queryByTestId('assistant-startup-orphan')).toBeNull();
       expect(readAssistantStartupDraft(7)).toBe('черновик');
-      fireEvent.click(screen.getByRole('button', { name: 'Скрыть' }));
-      expect(readAssistantStartupDraft(7)).toBe('');
     });
 
     it('keeps the draft through a runtime failure and hands it to the retried instance', async () => {
@@ -1410,7 +1387,7 @@ describe('HUB Assistant host', () => {
     });
   });
 
-  it('secondary workspace window never opens local tools and falls back to the shared chat only', async () => {
+  it('pre-sharing secondary keeps the main-window hint when shared OpenCode is unavailable', async () => {
     const host = installWebViewHost();
     const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
     try {
@@ -1426,24 +1403,16 @@ describe('HUB Assistant host', () => {
       const view = await renderSettledPage('/ai-agent?mode=local');
       expect(screen.getByRole('heading', { name: /доступны в главном окне/ })).toBeVisible();
       expect(assistantApi.listAiBots).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('button', { name: 'Открыть общий чат' }));
-      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
-      expect(screen.queryByRole('button', { name: 'Локальные инструменты' })).toBeNull();
-      // The way back is the default route: one binding probe decides the corporate
-      // fallback for the pre-sharing secondary, and no grant is ever requested for it.
-      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      fireEvent.click(screen.getByRole('button', { name: 'Открыть общий OpenCode' }));
+      await waitFor(() => expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything()));
+      expect(await screen.findByRole('heading', { name: /доступны в главном окне/ })).toBeVisible();
       expect(assistantApi.post).not.toHaveBeenCalled();
       view.unmount();
 
-      // The default route is never the warning: the pre-sharing secondary falls back to
-      // the corporate thread after one binding probe, and never requests a grant for it.
-      assistantApi.hasPermission.mockImplementation((id) => ['chat.ai.sandbox', 'chat.ai.use', 'chat.read'].includes(id));
       const restricted = await renderSettledPage('/ai-agent');
-      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
-      expect(screen.queryByRole('heading', { name: /доступны в главном окне/ })).toBeNull();
       expect(screen.queryByTitle('HUB Assistant')).toBeNull();
-      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
-      expect(assistantApi.post).not.toHaveBeenCalled();
+      expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Открыть общий OpenCode' })).toBeNull();
       restricted.unmount();
     } finally {
       act(() => host.listeners.forEach((handler) => handler({
@@ -1537,6 +1506,23 @@ describe('HUB Assistant host', () => {
     }
   });
 
+  it('uses the server on a primary desktop with the server work hint, retaining explicit local mode', async () => {
+    installWebViewHost();
+    bindingState.openCodeHistory = true;
+    bindingState.sharedOpenCode = true;
+    bindingState.serverWork = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    try {
+      const view = await renderSettledPage('/ai-agent');
+      expect(frameUrl(await screen.findByTitle('HUB Assistant')).searchParams.get('hubShared')).toBe('1');
+      expect(screen.queryByText('На этом ПК · Общая история')).toBeNull();
+      view.unmount();
+      await renderSettledPage('/ai-agent?mode=local');
+      expect(frameUrl(await screen.findByTitle('HUB Assistant')).origin).toBe('https://hub-opencode.local');
+      expect(assistantApi.get.mock.calls.some(([path]) => path === '/assistant/work')).toBe(false);
+    } finally { localStorage.removeItem('user'); }
+  });
+
   it('explicit local mode stays private even when the server advertises the shared transcript', async () => {
     installWebViewHost();
     bindingState.openCodeHistory = true;
@@ -1574,19 +1560,13 @@ describe('HUB Assistant host', () => {
       expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', expect.anything(), expect.anything());
       modern.unmount();
 
-      // The corporate thread with its archive opener is the explicit ?mode=shared surface:
-      // no binding probe and no grant ever reach it.
+      // A saved shared link must use the same verified OpenCode route.
       assistantApi.get.mockClear();
-      assistantApi.post.mockClear();
-      chatPageContentProps.last = null;
-      const corporate = await renderSettledPage('/ai-agent?mode=shared');
-      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
-      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
-      expect(assistantApi.get).not.toHaveBeenCalled();
-      expect(assistantApi.post).not.toHaveBeenCalled();
-      expect(typeof chatPageContentProps.last?.onOpenDesktopHistory).toBe('function');
-      corporate.unmount();
-      chatPageContentProps.last = null;
+      const saved = await renderSettledPage('/ai-agent?mode=shared');
+      expect(await screen.findByTitle('HUB Assistant')).toBeTruthy();
+      expect(assistantApi.get).toHaveBeenCalledWith('/assistant/session-binding', expect.anything());
+      expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+      saved.unmount();
 
       // The explicit compatibility deep link still starts local tooling in the modern
       // secondary window, with a single back button to the same server thread.
@@ -1608,7 +1588,7 @@ describe('HUB Assistant host', () => {
     }
   });
 
-  it('passes no archive opener to the thread without chat.write even in the shared-capability window', async () => {
+  it('does not revive the old shared thread when chat.write is unavailable', async () => {
     const host = installWebViewHost();
     const emit = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
     try {
@@ -1627,9 +1607,9 @@ describe('HUB Assistant host', () => {
       chatPageContentProps.last = null;
 
       await renderSettledPage('/ai-agent?mode=shared');
-      expect(await screen.findByRole('log')).toHaveTextContent('same-thread');
-      expect(chatPageContentProps.last?.onOpenDesktopHistory).toBeUndefined();
-      expect(screen.queryByTitle('HUB Assistant')).toBeNull();
+      expect(await screen.findByTitle('HUB Assistant')).toBeTruthy();
+      expect(assistantApi.openAiBotConversation).not.toHaveBeenCalled();
+      expect(screen.queryByRole('log')).toBeNull();
     } finally {
       act(() => host.listeners.forEach((handler) => handler({
         data: { type: 'desktop.capabilities', version: 1, capabilities: [] },
@@ -1770,6 +1750,35 @@ describe('HUB Assistant shared runtime transport', () => {
     }
   });
 
+  it('only advertises permitted next steps after startup and excludes the assistant grant', async () => {
+    bindingState.sharedOpenCode = true;
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    assistantApi.hasPermission.mockImplementation((p) => ['chat.ai.sandbox', 'chat.ai.use', 'tasks.read', 'mail.access'].includes(p));
+    assistantApi.post.mockResolvedValueOnce({ data: {
+      ...assistantGrant, shared_inline_actions: true, shared_mail_actions: true, shared_mail_thread_drafts: true,
+    } });
+    const view = await renderSettledPage('/ai-agent');
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      act(() => window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow, data: { version: 1, token, type: 'opencode.hello', transport: 'bridge' },
+      })));
+      await flushAssistantGrant();
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      const suggestions = [];
+      await revealStockGui(frame, token, { suggestions });
+      expect(suggestions.at(-1)).toEqual({
+        version: 1, token, type: 'opencode.suggestions', flags: ['active', 'tasks', 'mailRead', 'mail', 'thread'],
+      });
+    } finally {
+      view.unmount();
+      localStorage.removeItem('user');
+    }
+  });
+
   const openSharedChat = async (pageProps = {}) => {
     bindingState.sharedOpenCode = true;
     localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
@@ -1786,6 +1795,151 @@ describe('HUB Assistant shared runtime transport', () => {
     fromFrame(activeSession(token, sessionA));
     return { view, frame, socket, fromFrame };
   };
+
+  const work = (status, changes = {}) => ({ data: { work: {
+    session_id: sessionA, input_id: 'msg_turn1', position: 1, status, steps: 3, files: 1,
+    created_ms: 100, completed_ms: ['done', 'interrupted', 'stopped'].includes(status) ? 200 : null,
+    can_stop: status === 'running', ...changes,
+  } } });
+
+  const watchWork = (read) => {
+    bindingState.serverWork = true;
+    const fallback = assistantApi.get.getMockImplementation();
+    assistantApi.get.mockImplementation((path, options) => path === '/assistant/work'
+      ? read(options) : fallback(path, options));
+  };
+
+  it('tracks work on the phone and stops the exact turn once without rolling back earlier actions', async () => {
+    const read = vi.fn().mockResolvedValue(work('running'));
+    watchWork(read);
+    const { view } = await openSharedChat({ mobileEmbedded: true });
+    try {
+      const stop = await screen.findByRole('button', { name: 'Остановить' });
+      expect(read).toHaveBeenCalledWith(expect.objectContaining({
+        params: { session_id: sessionA }, headers: { 'X-Hub-Binding-Id': 'u7:g4' },
+      }));
+      expect(screen.getByText(/3 шага/)).toHaveTextContent('1 файл');
+      let finish;
+      assistantApi.post.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      fireEvent.click(stop);
+      fireEvent.click(stop);
+      expect(assistantApi.post.mock.calls.filter(([url]) => url === '/assistant/work/stop')).toHaveLength(1);
+      expect(assistantApi.post).toHaveBeenLastCalledWith('/assistant/work/stop',
+        { session_id: sessionA, input_id: 'msg_turn1' },
+        expect.objectContaining({ headers: { 'X-Hub-Binding-Id': 'u7:g4' } }));
+      await act(async () => finish(work('stopped')));
+      expect(await screen.findByText(/Выполненные действия сохранены/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Остановить' })).toBeNull();
+    } finally { view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('drops stale work when the active conversation or account changes', async () => {
+    let finish;
+    watchWork(({ params }) => params.session_id === sessionA
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve(work('waiting', { session_id: sessionB, input_id: 'msg_other' })));
+    const { view, frame, fromFrame } = await openSharedChat();
+    try {
+      fromFrame(activeSession(frameUrl(frame).searchParams.get('hubBridgeToken'), sessionB));
+      expect(await screen.findByText('Нужно подтверждение')).toBeInTheDocument();
+      await act(async () => finish(work('running')));
+      expect(screen.queryByRole('button', { name: 'Остановить' })).toBeNull();
+      localStorage.setItem('user', JSON.stringify({ id: 8 }));
+      act(() => window.dispatchEvent(new StorageEvent('storage', { key: 'user' })));
+      expect(screen.queryByText('Нужно подтверждение')).toBeNull();
+    } finally { view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('refreshes a stop conflict and never issues a second stop on the new turn', async () => {
+    const read = vi.fn().mockResolvedValue(work('running'));
+    watchWork(read);
+    const { view } = await openSharedChat();
+    try {
+      const stop = await screen.findByRole('button', { name: 'Остановить' });
+      assistantApi.post.mockRejectedValueOnce({ response: { status: 409 } });
+      read.mockResolvedValue(work('waiting', { position: 2, input_id: 'msg_newer' }));
+      fireEvent.click(stop);
+      expect(await screen.findByText('Нужно подтверждение')).toBeInTheDocument();
+      expect(screen.getByText(/Состояние поручения изменилось/)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Остановить' })).toBeNull();
+      expect(assistantApi.post.mock.calls.filter(([url]) => url === '/assistant/work/stop')).toHaveLength(1);
+    } finally { view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it('updates interrupted work after a restart even when the turn ID stays the same', async () => {
+    const read = vi.fn().mockResolvedValue(work('interrupted'));
+    watchWork(read);
+    const { view } = await openSharedChat();
+    try {
+      expect(await screen.findByText('Работа прервана')).toBeInTheDocument();
+      read.mockResolvedValue(work('running'));
+      act(() => window.dispatchEvent(new Event('focus')));
+      await screen.findByRole('button', { name: 'Остановить' });
+      read.mockResolvedValue(work('interrupted'));
+      act(() => window.dispatchEvent(new Event('focus')));
+      expect(await screen.findByText('Работа прервана')).toBeInTheDocument();
+      read.mockResolvedValue(work('done'));
+      act(() => window.dispatchEvent(new Event('focus')));
+      await waitFor(() => expect(screen.queryByText('Работа прервана')).toBeNull());
+      expect(screen.queryByText('Ответ готов')).toBeNull();
+      expect(screen.queryByText('Документы диалога')).toBeNull();
+      fireEvent.click(await screen.findByRole('button', { name: 'Файлы и история' }));
+      expect(await screen.findByRole('menuitem', { name: 'Документы диалога' })).toBeVisible();
+    } finally { view.unmount(); localStorage.removeItem('user'); }
+  });
+
+  it.each(['running', 'waiting', 'confirmed'])('notifies once on a live completion after leaving the assistant (%s)', async (mode) => {
+    function Workspace() {
+      const { pathname } = useLocation();
+      return <><Link to="/tasks">Задачи</Link><Link to="/ai-agent">К ассистенту</Link>
+        <AssistantOutlet owner="7" scope="shared">{pathname === '/ai-agent' ? <AiAgent /> : <div>Раздел задач</div>}</AssistantOutlet>
+      </>;
+    }
+    notices.notifySuccess.mockClear();
+    bindingState.sharedOpenCode = true;
+    const read = vi.fn().mockResolvedValue(work('done'));
+    watchWork(read);
+    localStorage.setItem('user', JSON.stringify({ id: 7, username: 'admin' }));
+    const view = render(<MemoryRouter initialEntries={['/ai-agent']}><Workspace /></MemoryRouter>);
+    try {
+      const frame = await screen.findByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow, data: { version: 1, token, ...data },
+      })));
+      fromFrame({ type: 'opencode.hello', transport: 'bridge' });
+      await flushAssistantGrant();
+      const socket = socketState.instances[0];
+      socket.open();
+      act(() => socket.receive(openResultFor(socket.sent[0])));
+      await revealStockGui(frame, token);
+      fromFrame(activeSession(token, sessionA));
+      await flushAssistantGrant();
+      expect(notices.notifySuccess).not.toHaveBeenCalled();
+      expect(screen.queryByText('Ответ готов')).toBeNull();
+      const next = { position: 2, input_id: 'msg_next' };
+      read.mockResolvedValue(mode === 'confirmed'
+        ? work('running', { ...next, completed_ms: 200 })
+        : work(mode, { ...next, can_stop: true }));
+      act(() => window.dispatchEvent(new Event('focus')));
+      await screen.findByRole('button', { name: 'Остановить' });
+      fireEvent.click(screen.getByRole('link', { name: 'Задачи' }));
+      expect(screen.getByText('Раздел задач')).toBeInTheDocument();
+      // A server continuation can finish before the next monitor tick.
+      const result = mode !== 'running' ? { position: 3, input_id: 'msg_hub' + 'a'.repeat(32) } : next;
+      read.mockResolvedValue(work('done', result));
+      act(() => window.dispatchEvent(new Event('focus')));
+      await flushAssistantGrant();
+      act(() => window.dispatchEvent(new Event('focus')));
+      await flushAssistantGrant();
+      expect(notices.notifySuccess).toHaveBeenCalledTimes(1);
+      expect(notices.notifySuccess.mock.calls[0][0]).toContain('Ответ ассистента готов');
+      read.mockResolvedValue(work('running', { position: 4, input_id: 'msg_latest' }));
+      fireEvent.click(screen.getByRole('link', { name: 'К ассистенту' }));
+      await screen.findByRole('button', { name: 'Остановить' });
+      expect(notices.notifySuccess).toHaveBeenCalledTimes(1);
+    } finally { view.unmount(); localStorage.removeItem('user'); }
+  });
 
   const utf8b64local = (text) => btoa(unescape(encodeURIComponent(text)));
 

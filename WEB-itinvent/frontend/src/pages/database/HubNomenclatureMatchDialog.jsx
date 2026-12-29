@@ -212,6 +212,7 @@ function MatchSection({
 }
 
 export default function HubNomenclatureMatchDialog({
+  branchNo,
   open,
   row = null,
   warehouse = null,
@@ -237,6 +238,7 @@ export default function HubNomenclatureMatchDialog({
   const [matchedCount, setMatchedCount] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [reconcileWriteEnabled, setReconcileWriteEnabled] = useState(false);
+  const [sourceBase, setSourceBase] = useState('');
   const [reconcileWriteKnown, setReconcileWriteKnown] = useState(false);
 
   useEffect(() => {
@@ -275,6 +277,7 @@ export default function HubNomenclatureMatchDialog({
     }
 
     let cancelled = false;
+    setSourceBase('');
     setLoading(true);
     setError('');
     setExact([]);
@@ -293,6 +296,7 @@ export default function HubNomenclatureMatchDialog({
     const qtyBalance = qtyRaw == null || qtyRaw === '' ? null : Number(qtyRaw);
 
     warehouse1cAPI.matchNomenclatureToHub({
+      ...(branchNo ? { branchNo } : {}),
       nomenclatureCode: row.nomenclature_code || '',
       nomenclatureName: row.nomenclature_name || '',
       nomenclatureRef: row.nomenclature_ref || '',
@@ -303,6 +307,7 @@ export default function HubNomenclatureMatchDialog({
     })
       .then((data) => {
         if (cancelled) return;
+        setSourceBase(data?.source_base || '');
         setExact(Array.isArray(data?.exact) ? data.exact : []);
         setCandidates(Array.isArray(data?.candidates) ? data.candidates : []);
         setNeedMore(Boolean(data?.need_more));
@@ -320,13 +325,14 @@ export default function HubNomenclatureMatchDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, row, ownerNo, warehouse, warehouseName, employeeName, reloadToken]);
+  }, [branchNo, open, row, ownerNo, warehouse, warehouseName, employeeName, reloadToken]);
 
   const canOpenWarehouse = Boolean(onOpenInWarehouse1C && row?.nomenclature_ref);
   const nomenclatureCode = String(row?.nomenclature_code || '').trim();
   const nomenclatureRef = String(row?.nomenclature_ref || '').trim();
   const canWriteReconcile = (
-    reconcileWriteEnabled
+    (!branchNo || sourceBase === 'buh20')
+    && reconcileWriteEnabled
     &&
     hasPermission('warehouse_1c.reconcile.write')
     && hasPermission('database.write')
@@ -402,7 +408,9 @@ export default function HubNomenclatureMatchDialog({
         {error ? <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert> : null}
         {!canWriteReconcile ? (
           <Alert severity="info" sx={{ mb: 2 }}>
-            {!reconcileWriteKnown || !reconcileWriteEnabled
+            {sourceBase === 'bsbf'
+              ? 'Сверка с 1С 3.0 доступна для просмотра.'
+              : !reconcileWriteKnown || !reconcileWriteEnabled
               ? 'Сверка запущена в audit-only режиме: изменение связей временно выключено на сервере.'
               : 'Сверка доступна в режиме просмотра. Для изменения связи нужны права «Склад 1С: изменение сверки» и «База: изменения».'}
           </Alert>

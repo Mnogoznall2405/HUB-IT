@@ -1,5 +1,5 @@
 export const OBJECT_TEAM_ROLES = [
-  { key: 'project_lead', label: 'Руководитель проекта', hint: 'Отвечает за объект и итоговые решения' },
+  { key: 'project_lead', label: 'Руководитель проекта', hint: 'Отвечает за площадку и итоговые решения' },
   { key: 'pto_manager', label: 'Менеджер ПТО', hint: 'Координирует техническую подготовку' },
   { key: 'umto_coordinator', label: 'Координатор УМТО', hint: 'Ведёт снабжение и движение заявок' },
   { key: 'chief_project_engineer', label: 'ГИП — главный инженер проекта', hint: 'Техническое руководство проектом' },
@@ -9,7 +9,7 @@ export const EMPTY_FILTER_VALUE = '__empty__';
 
 export const OBJECT_PAGE_TABS = [
   ['overview', 'Обзор'],
-  ['directions', 'Направления'],
+  ['directions', 'Проекты'],
   ['structure', 'Структура'],
 ];
 

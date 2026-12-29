@@ -202,6 +202,35 @@ async function expectFocusOutline(page, label) {
   expect(outline.outlineColor).not.toBe('rgba(0, 0, 0, 0)');
 }
 
+test('Выбор сотрудника с клавиатуры не двигает список и сохраняет фокус', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await stubThemeMode(page, 'dark');
+  const items = ['Иванов Иван', 'Миронова Анна', 'Орлов Илья'].map((full_name, i) =>
+    employee({ full_name, employee_code: 'E-521' + i, department: 'Отдел разработки' }));
+  await openAddressBook(page, stubAddressBook(page, { items }).routes);
+  const rows = page.locator('[data-testid^="address-book-entry-row"]');
+  const detail = page.getByTestId('address-book-entry-detail');
+  await expect(detail).toContainText(items[0].full_name);
+  const before = await rows.first().boundingBox();
+  await rows.first().focus();
+  for (const [key, index] of [['ArrowDown', 1], ['ArrowDown', 2], ['ArrowUp', 1]]) {
+    await page.keyboard.press(key);
+    await expect(rows.nth(index)).toBeFocused();
+    await expect(rows.nth(index)).toHaveAttribute('aria-current', 'true');
+    await expect(detail).toContainText(items[index].full_name);
+    expect(await rows.first().boundingBox()).toEqual(before);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await rows.first().click();
+  await expect(detail).toContainText(items[0].full_name);
+  await detail.getByTestId('address-book-favorite-toggle').click();
+  await expect(page.getByTestId('address-book-mode-favorites')).toBeVisible();
+  await expect(page.getByTestId('address-book-mode-recent')).toBeVisible();
+  expect(await rows.first().boundingBox()).toEqual(before);
+  expect(await detail.evaluate(el => el.getAnimations({ subtree: true })
+    .some(anim => anim.effect.getKeyframes().some(frame => frame.transform)))).toBe(false);
+});
+
 test('desktop 1280: integrated header, rail, menu, notifications, no overflow', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await stubThemeMode(page, 'light');

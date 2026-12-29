@@ -1,16 +1,27 @@
-import { Button, Stack } from '@mui/material';
+import { Button, IconButton, Stack, Tooltip, Typography } from '@mui/material';
+import ClearAllRounded from '@mui/icons-material/ClearAllRounded';
 import StarIcon from '@mui/icons-material/Star';
 
-// P1/P2/P3: favorites and recents are list modes now, not a chip strip.
-// The row renders nothing when both code sets are empty (zero height).
+// Reserve the desktop row before the first selection creates a recent contact.
+const rowSize = { flexShrink: 0, height: 36, '@media (pointer: coarse)': { height: 44 } };
 export default function AddressBookListModes({
+  fixedRow = false,
   mode = 'all',
   favoritesCount = 0,
   recentsCount = 0,
   onChange,
   onClearRecent,
 }) {
-  if (favoritesCount <= 0 && recentsCount <= 0) return null;
+  if (favoritesCount <= 0 && recentsCount <= 0) {
+    return fixedRow ? (
+      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ ...rowSize, px: 1 }}>
+        <Typography variant="body2" fontWeight={650}>Все сотрудники</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ '@media (pointer: coarse)': { display: 'none' } }}>
+          Выбор ↑ ↓
+        </Typography>
+      </Stack>
+    ) : null;
+  }
 
   const segments = [
     { key: 'all', label: 'Все', testId: 'address-book-mode-all' },
@@ -32,11 +43,11 @@ export default function AddressBookListModes({
       direction="row"
       spacing={0.5}
       useFlexGap
-      flexWrap="wrap"
+      flexWrap={fixedRow ? 'nowrap' : 'wrap'}
       alignItems="center"
       role="group"
       aria-label="Показать"
-      sx={{ flexShrink: 0 }}
+      sx={fixedRow ? rowSize : { flexShrink: 0 }}
       data-testid="address-book-list-modes"
     >
       {segments.map((segment) => {
@@ -60,18 +71,27 @@ export default function AddressBookListModes({
                 minHeight: { xs: 44, sm: 36 },
                 '@media (pointer: coarse)': { minHeight: 44 },
               },
-              px: 1.25,
+              px: fixedRow ? 0.75 : 1.25,
+              ...(fixedRow && { minWidth: segment.key === 'all' ? 44 : 0, flexGrow: 1,
+                '& .MuiButton-startIcon': { display: 'none' } }),
               textTransform: 'none',
               fontSize: '0.8125rem',
               fontWeight: 600,
               whiteSpace: 'nowrap',
             }}
           >
-            {segment.label}
+            <Typography component="span" variant="inherit" noWrap>{segment.label}</Typography>
           </Button>
         );
       })}
-      {mode === 'recent' ? (
+      {mode === 'recent' && fixedRow ? (
+        <Tooltip title="Очистить недавние">
+          <IconButton aria-label="Очистить недавние" onClick={onClearRecent}
+            data-testid="address-book-clear-recent" sx={{ ml: 'auto', p: 0.75 }}>
+            <ClearAllRounded fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      ) : mode === 'recent' ? (
         <Button
           size="small"
           onClick={onClearRecent}

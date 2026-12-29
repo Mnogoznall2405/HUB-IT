@@ -1,9 +1,10 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Box,
   Button,
   ButtonBase,
   Chip,
+  TextField,
   Stack,
   Typography,
 } from '@mui/material';
@@ -11,6 +12,7 @@ import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import { alpha, useTheme } from '@mui/material/styles';
 import { DEFAULT_MOBILE_BOTTOM_NAV_ITEMS } from '../../../contexts/PreferencesContext';
 import { buildOfficeUiTokens, getOfficeSubtlePanelSx } from '../../../theme/officeUiTokens';
+import { TaskCheck } from '../../../components/brand/FlowMotion';
 import SectionCard from '../shared/SectionCard';
 
 export function MobileBottomNavSettingsCard({
@@ -33,6 +35,12 @@ export function MobileBottomNavSettingsCard({
   );
   const selectedPathSet = useMemo(() => new Set(visibleSelectedPaths), [visibleSelectedPaths]);
 
+  const [query, setQuery] = useState('');
+  const term = query.trim().toLowerCase().replaceAll('ё', 'е');
+  const matches = (item) => [item.label, item.shortLabel].some(label =>
+    label?.toLowerCase().replaceAll('ё', 'е').includes(term));
+  const options = term ? availableItems.filter(item => selectedPathSet.has(item.path) || matches(item)) : availableItems;
+
   const toggleItem = useCallback((path) => {
     if (selectedPathSet.has(path)) {
       onChange(visibleSelectedPaths.filter((selectedPath) => selectedPath !== path));
@@ -45,20 +53,26 @@ export function MobileBottomNavSettingsCard({
   return (
     <SectionCard
       title="Нижнее меню"
-      description="Выберите до четырёх разделов. Пункт «Меню» всегда остаётся пятым."
+      description="На телефоне можно закрепить до четырёх разделов. Чтобы заменить пункт, снимите с него отметку."
       contentSx={{ p: 1.5 }}
     >
-      <Stack spacing={1.25}>
-        <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
+      <Box sx={{
+        display: 'grid', gap: 1.25, alignItems: 'start',
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(290px, 30%)' },
+      }}>
+        <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1} sx={{ gridColumn: '1 / -1' }}>
+          <TextField type="search" size="small" label="Найти раздел меню" value={query}
+            onChange={event => setQuery(event.target.value)} sx={{ flex: '1 1 200px', maxWidth: { sm: 340 }, '& input': { boxSizing: 'border-box', height: { xs: 44, sm: 36 } } }} />
           <Chip
             size="small"
             color={visibleSelectedPaths.length === 4 ? 'primary' : 'default'}
             label={`Выбрано ${visibleSelectedPaths.length} из 4`}
-            sx={{ fontWeight: 800 }}
+            sx={{ fontWeight: 800, color: 'text.primary' }}
           />
           <Button
             size="small"
-            onClick={() => onChange([...DEFAULT_MOBILE_BOTTOM_NAV_ITEMS])}
+            sx={{ marginInlineStart: 'auto', minHeight: 36 }}
+            onClick={() => { setQuery(''); onChange([...DEFAULT_MOBILE_BOTTOM_NAV_ITEMS]); }}
             disabled={DEFAULT_MOBILE_BOTTOM_NAV_ITEMS.every((path) => selectedPaths.includes(path))}
           >
             По умолчанию
@@ -68,11 +82,14 @@ export function MobileBottomNavSettingsCard({
         <Box
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' },
-            gap: 0.85,
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))',
+            gap: 0.75,
           }}
         >
-          {availableItems.map((item) => {
+          {term && !availableItems.some(matches) && (
+            <Typography role="status" variant="body2" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>Совпадений нет</Typography>
+          )}
+          {options.map((item) => {
             const selected = selectedPathSet.has(item.path);
             const disabled = !selected && visibleSelectedPaths.length >= 4;
             return (
@@ -83,9 +100,10 @@ export function MobileBottomNavSettingsCard({
                 disabled={disabled}
                 onClick={() => toggleItem(item.path)}
                 sx={{
-                  minHeight: 70,
-                  p: 1,
-                  borderRadius: '14px',
+                  minHeight: { xs: 44, md: 38 },
+                  p: 0.75,
+                  borderRadius: '10px',
+                  '&.Mui-focusVisible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: '-2px' },
                   border: '1px solid',
                   borderColor: selected ? theme.palette.primary.main : ui.borderSoft,
                   bgcolor: selected
@@ -94,8 +112,8 @@ export function MobileBottomNavSettingsCard({
                   color: selected ? theme.palette.primary.main : ui.iconMuted,
                   justifyContent: 'flex-start',
                   textAlign: 'left',
-                  opacity: disabled ? 0.48 : 1,
-                  transition: theme.transitions.create(['border-color', 'background-color', 'transform'], {
+                  opacity: disabled ? 0.65 : 1,
+                  transition: theme.transitions.create(['border-color', 'background-color', 'opacity', 'color'], {
                     duration: theme.transitions.duration.shorter,
                   }),
                   '&:hover': {
@@ -110,16 +128,23 @@ export function MobileBottomNavSettingsCard({
               >
                 <Stack direction="row" spacing={0.9} alignItems="center" sx={{ minWidth: 0 }}>
                   <Box sx={{ lineHeight: 0, flexShrink: 0 }}>{item.icon}</Box>
-                  <Typography sx={{ color: 'text.primary', fontWeight: 800, lineHeight: 1.15 }} noWrap>
+                  <Typography variant="body2" sx={{ color: 'text.primary', fontWeight: 700, textAlign: 'start', overflowWrap: 'anywhere', lineHeight: 1.2 }}>
                     {item.shortLabel || item.label}
                   </Typography>
                 </Stack>
+                <Box component="span" sx={{
+                  ml: 'auto', pl: 0.5, flexShrink: 0, lineHeight: 0,
+                  visibility: selected ? 'visible' : 'hidden',
+                  '& .hub-check': { width: 18, height: 18 },
+                }}>
+                  <TaskCheck checked={selected} />
+                </Box>
               </ButtonBase>
             );
           })}
         </Box>
 
-        <Box sx={getOfficeSubtlePanelSx(ui, { p: 1, borderRadius: '16px', bgcolor: ui.panelInset })}>
+        <Box sx={getOfficeSubtlePanelSx(ui, { p: 1.25, borderRadius: '12px', bgcolor: ui.panelInset })}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.75 }}>
             Предпросмотр
           </Typography>
@@ -177,28 +202,22 @@ export function MobileBottomNavSettingsCard({
               </Stack>
             ))}
           </Stack>
+          <Stack spacing={1} sx={{ mt: 1.5 }}>
+            <Typography variant="caption" color="text.secondary">
+              Пункт «Меню» всегда остаётся последним.
+            </Typography>
+            <Button
+              variant="contained"
+              startIcon={<SaveOutlinedIcon />}
+              onClick={onSave}
+              disabled={saving || !onSave}
+              sx={{ minHeight: 44, flexShrink: 0 }}
+            >
+              {saving ? 'Сохранение...' : 'Сохранить нижнее меню'}
+            </Button>
+          </Stack>
         </Box>
-
-        <Stack
-          direction={{ xs: 'column', sm: 'row' }}
-          alignItems={{ xs: 'stretch', sm: 'center' }}
-          justifyContent="space-between"
-          spacing={1}
-        >
-          <Typography variant="caption" color="text.secondary">
-            Состав нижнего меню обновится после сохранения.
-          </Typography>
-          <Button
-            variant="contained"
-            startIcon={<SaveOutlinedIcon />}
-            onClick={onSave}
-            disabled={saving || !onSave}
-            sx={{ minHeight: 44, width: { xs: '100%', sm: 'auto' }, flexShrink: 0 }}
-          >
-            {saving ? 'Сохранение...' : 'Сохранить нижнее меню'}
-          </Button>
-        </Stack>
-      </Stack>
+      </Box>
     </SectionCard>
   );
 }

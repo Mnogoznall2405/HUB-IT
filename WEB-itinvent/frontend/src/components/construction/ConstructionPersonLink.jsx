@@ -65,6 +65,7 @@ export default function ConstructionPersonLink({ member }) {
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
+        color="inherit"
         underline="hover"
         onClick={(event) => { event.stopPropagation(); setOpen(true); }}
         sx={{ font: 'inherit', textAlign: 'left', overflowWrap: 'anywhere', verticalAlign: 'baseline', borderRadius: 0.5, py: 0.25, '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 3 } }}

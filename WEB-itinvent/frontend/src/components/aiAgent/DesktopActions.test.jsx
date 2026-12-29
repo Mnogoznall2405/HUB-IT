@@ -92,6 +92,63 @@ describe('DesktopActions result auto-dismiss', () => {
     localStorage.removeItem('user');
   });
 
+  it.each(['confirm', 'check'])('keeps the result of %s through navigation without a second submit', async (step) => {
+    let finish;
+    const handoff = { resume: vi.fn().mockResolvedValue(true), release: vi.fn() };
+    const controller = { beginActionConfirmation: vi.fn(() => handoff) };
+    const page = (foreground) => <DesktopActions foreground={foreground} bindingId="u7:g4"
+      userId={7} activeSessionId="ses_test" getSharedController={() => controller} />;
+    const view = render(page(true));
+    try {
+      api.confirmAiAction.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+      const button = await screen.findByRole('button', { name: 'Выполнить' });
+      vi.useFakeTimers();
+      trustedClick(button);
+      if (step === 'check') {
+        api.listDesktopActions.mockResolvedValue({ items: [] });
+        finish({ ...pendingCard, status: 'executing' });
+        await flush();
+        api.hydrateThreadMessages.mockImplementationOnce(() => new Promise((resolve) => {
+          finish = (result) => resolve({ items: [{ message_id: 'm1', action_card: result }] });
+        }));
+        trustedClick(screen.getByRole('button', { name: 'Проверить статус' }));
+        await flush();
+      }
+      view.rerender(page(false));
+      const result = { ...pendingCard, status: 'confirmed', result: { success: true, ok: true } };
+      finish(result);
+      await flush();
+      expect(handoff.resume).toHaveBeenCalledWith(result, result.id);
+      view.rerender(page(true));
+      await flush();
+      expect(handoff.resume).toHaveBeenCalledTimes(1);
+      expect(api.confirmAiAction).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('matches a replaced card to its original receipt and reports failed admission without resending', async () => {
+    const resumeConfirmedAction = vi.fn().mockRejectedValue(new Error('conflict'));
+    const controller = { beginActionConfirmation: (sessionId) => ({
+      resume: (result, parent) => resumeConfirmedAction(sessionId, result, parent), release: vi.fn(),
+    }) };
+    const view = render(<DesktopActions bindingId="u7:g4" userId={7} activeSessionId="ses_test"
+      getSharedController={() => controller} />);
+    try {
+      const result = { ...pendingCard, status: 'confirmed', result: { success: true, ok: true },
+        attachment_parent_id: 'waiting-card' };
+      await confirmPendingCard(result);
+      expect(resumeConfirmedAction).toHaveBeenCalledWith('ses_test', result, 'waiting-card');
+      expect(screen.getByText(/Не удалось продолжить поручение/)).toBeInTheDocument();
+      await flush(5000);
+      expect(resumeConfirmedAction).toHaveBeenCalledTimes(1);
+      expect(api.confirmAiAction).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('auto-dismisses only a confirmed successful mail send result after 4500ms', async () => {
     const view = render(<DesktopActions bindingId="u7:g4" userId={7} activeSessionId="ses_test" />);
     try {
@@ -159,12 +216,14 @@ describe('DesktopActions waiting attachment wiring', () => {
     }
   };
 
-  it('renders the attach panel only under a waiting card and refreshes after a successful attach', async () => {
+  it.each(['office.mail.send', 'office.task.create', 'helpdesk.request.create'])(
+    'renders the attach panel under a waiting %s card and refreshes after success', async (actionType) => {
     const waitingCard = {
       ...pendingCard,
-      preview: { mail: { recipient: 'ivanov@example.org', subject: 'Перенос', requires_attachment: true } },
+      action_type: actionType,
+      preview: { [actionType === 'office.mail.send' ? 'mail' : 'task']: { requires_attachment: true } },
     };
-    api.listDesktopActions.mockResolvedValue({ items: [link] });
+    api.listDesktopActions.mockResolvedValue({ items: [{ ...link, action_type: actionType }] });
     api.hydrateThreadMessages.mockResolvedValue({ items: [{ message_id: 'm1', action_card: waitingCard }] });
     api.attachDesktopMailDocument.mockResolvedValue({ id: 'a2', status: 'pending', conversation_id: 'corp', message_id: 'm2' });
     const documents = [{ fileId: 'f1', sha256: 'ab'.repeat(32), fileName: 'приказ.docx', size: 100 }];
@@ -184,6 +243,22 @@ describe('DesktopActions waiting attachment wiring', () => {
       view.unmount();
     }
   });
+
+  it.each(['office.task.create', 'helpdesk.request.create'])(
+    'retains the picker for a stale task pin on %s', async (actionType) => {
+      const task = { requires_attachment: true, saved_document: { file_name: 'scan.pdf', size: 12, sha256: 'a'.repeat(64) } };
+      const card = { ...pendingCard, action_type: actionType, preview: { task } };
+      api.listDesktopActions.mockResolvedValue({ items: [{ ...link, action_type: actionType }] });
+      api.hydrateThreadMessages.mockResolvedValue({ items: [{ message_id: 'm1', action_card: card }] });
+      const view = render(<DesktopActions bindingId="u7:g4" userId={7} activeSessionId="ses_test" />);
+      try {
+        expect(await screen.findByTestId('attach-panel-a1')).toBeVisible();
+        expect(api.attachDesktopMailDocument).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+      }
+    },
+  );
 
   it('renders no attach panel once the pinned document is present', async () => {
     const boundCard = {

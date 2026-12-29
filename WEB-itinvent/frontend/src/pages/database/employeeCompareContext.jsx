@@ -14,8 +14,11 @@ import {
   isEmployeeCompareSnapshotFresh,
   resolveNoWarehouse,
   resolvePartCompare,
+  projectLabel,
+  projectDescription,
 } from './employeeCompareModel';
 import { formatWarehouseQty } from './warehouse1cShared';
+import { summaryForBranch } from './inventoryComparison';
 
 const EmployeeCompareContext = createContext(null);
 
@@ -36,10 +39,10 @@ export function EmployeeCompareProvider({ summaries, children }) {
   );
 }
 
-export function useEmployeeCompare(ownerNo) {
+export function useEmployeeCompare(ownerNo, branchNo) {
   const map = useContext(EmployeeCompareContext);
   if (!map) return null;
-  return map.get(Number(ownerNo)) || null;
+  return summaryForBranch(map.get(Number(ownerNo)), branchNo);
 }
 
 const RELIABLE_SUMMARY_STATUS = new Set(['match', 'diff', 'only_hub', 'only_1c']);
@@ -63,16 +66,29 @@ const NO_AUTO_BADGE = { node: null, matched: false };
  * without `partNo` → the whole owner's list matches and has no unlinked items.
  * Returns NO_AUTO_BADGE when there is nothing to show.
  */
-function renderAutoCompareBadge({ summary, partNo = null, manualMark = null }) {
+function renderAutoCompareBadge({ item, summary, partNo = null, manualMark = null }) {
   const counts = summary?.counts || {};
   const summaryStatus = String(summary?.status || '');
   const summaryReliable = isEmployeeCompareSnapshotFresh(summary?.as_of)
     && RELIABLE_SUMMARY_STATUS.has(summaryStatus);
 
   if (partNo !== null && partNo !== undefined) {
-    const compare = resolvePartCompare(summary, partNo);
+    const compare = resolvePartCompare(summary, partNo, item);
+    if (compare?.result) {
+      const { result, matched } = compare;
+      const warning = !matched || result.code_changed || result.owner_match === false;
+      return {
+        matched,
+        node: (
+          <Tooltip title={projectDescription(result)}>
+            <Chip size="small" sx={chipSx} color={warning ? 'warning' : 'success'}
+              data-compare-status={matched ? 'match' : 'diff'} label={projectLabel(result)} />
+          </Tooltip>
+        ),
+      };
+    }
     if (!compare) {
-      const gap = resolveNoWarehouse(summary, partNo);
+      const gap = resolveNoWarehouse(summary, partNo, item);
       if (!gap) return NO_AUTO_BADGE;
       return {
         matched: false,
@@ -248,14 +264,15 @@ function NotInNomenclatureChip({ partNo }) {
  * «1С ⟳» (синий) — после ручной отметки изменились парт. № или модель: отметка устарела и
  * заменяет «1С ✎»/«1С ✕», пока контролёр не отметит карточку заново.
  */
-export function EmployeeCompareBadge({ summary, partNo = null, invNo = null, modelName = undefined }) {
+export function EmployeeCompareBadge({ item, branchNo, summary, partNo = null, invNo = null, modelName = undefined }) {
   const oneC = useOneCMarks();
   const mark = invNo !== null && invNo !== undefined && invNo !== '' ? getOneCMark(oneC, invNo) : null;
   const kind = getOneCMarkKind(mark);
   // Парт. № или модель поменялись после отметки: вердикт устарел, контролёру нужно проверить снова.
   const staleChanges = mark ? getOneCMarkChanges(mark, { partNo: partNo ?? undefined, modelName }) : null;
-  const notInNomenclature = partNo !== null && partNo !== undefined && isPartNoMissingIn1C(oneC?.missingPartNos, partNo);
+  const notInNomenclature = partNo !== null && partNo !== undefined && isPartNoMissingIn1C(oneC?.missingPartNos, partNo, { branch_no: branchNo });
   const { node: auto, matched, gap } = renderAutoCompareBadge({
+    item,
     summary,
     partNo,
     manualMark: kind === MARK_KIND_OK ? mark : null,

@@ -1,12 +1,13 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Stack } from '@mui/material';
 import { chatAPI } from '../../api/client';
 import { HISTORY_UPDATED } from '../../api/assistantDocumentHistory';
 
+import { TaskDiscussionUploadContext } from '../../components/chat/TaskDiscussionToolbarContext';
 import useReadReceipts from '../../components/chat/useReadReceipts';
 import useChatSidebarSearch from '../../components/chat/useChatSidebarSearch';
 import { isAiConversation } from '../../components/chat/chatFolderUtils';
-import { HUB_ASSISTANT_TITLE } from '../../components/chat/chatHelpers';
+import { CHAT_MESSAGE_BODY_MAX_LENGTH, HUB_ASSISTANT_TITLE } from '../../components/chat/chatHelpers';
 import useChatTaskSharing from '../../components/chat/useChatTaskSharing';
 import useChatPageComposerStack from './useChatPageComposerStack';
 import useChatPageAnchorScrollBridge from './useChatPageAnchorScrollBridge';
@@ -113,6 +114,9 @@ export function ChatPageContent({
   embedded = false,
   embeddedAssistant = false,
   embeddedTaskId = '',
+  inlineTask = false,
+  taskDraftRequest,
+  onTaskDraftHandled,
   embeddedConversationId = '',
   embeddedMessageId = '',
   onEmbeddedMessageUnavailable,
@@ -1217,8 +1221,44 @@ export function ChatPageContent({
   });
 
   useEffect(() => {
-    latestMessageTextRef.current = messageText;
-  }, [latestMessageTextRef, messageText]);
+    // Restoring an embedded conversation publishes its saved draft synchronously.
+    // The render before restoration still has an empty messageText. An unmount
+    // flush (including StrictMode's cleanup) must see the editor's newer value.
+    latestMessageTextRef.current = taskDiscussion ? (setMessageText.getSnapshot?.() ?? messageText) : messageText;
+  }, [latestMessageTextRef, messageText, setMessageText, taskDiscussion]);
+
+  // Let conversation restoration and any existing local draft win before prefilling.
+  useEffect(() => {
+    if (!taskDraftRequest || !taskDiscussion || !onTaskDraftHandled
+      || activeConversation?.id !== embeddedConversationId || activeConversationId !== embeddedConversationId) return;
+    const frame = window.requestAnimationFrame(() => {
+      const field = composerRef.current;
+      if (!field || activeConversationIdRef.current !== embeddedConversationId) return;
+      if (taskDraftRequest.fromAssistant) {
+        const current = setMessageText.getSnapshot?.() ?? latestMessageTextRef.current ?? messageText;
+        // A task can acquire a chat while its first message is still a draft.
+        // Never mix that parked draft into a different restored chat draft.
+        const prefix = current || taskDraftRequest.pendingText;
+        const combined = prefix ? prefix + '\n\n' + taskDraftRequest.text : taskDraftRequest.text;
+        if (editingMessage || combined.length > CHAT_MESSAGE_BODY_MAX_LENGTH) {
+          notifyWarning(editingMessage ? 'Завершите правку сообщения и повторите вставку.'
+            : 'Ответ не помещается в черновик. Сократите текст или попросите ассистента ответить короче.');
+          onTaskDraftHandled(true);
+          return;
+        }
+        setMessageText(combined);
+        onTaskDraftHandled(Boolean(current && taskDraftRequest.pendingText));
+      } else {
+        const occupied = Boolean(messageText || field.value || editingMessage || replyMessage || latestMessageTextRef.current);
+        if (!occupied) setMessageText(previous => previous || taskDraftRequest.text);
+        onTaskDraftHandled(occupied);
+      }
+      focusComposer();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeConversation?.id, activeConversationId, activeConversationIdRef, composerRef, editingMessage,
+    embeddedConversationId, focusComposer, latestMessageTextRef, messageText, notifyWarning, onTaskDraftHandled, replyMessage,
+    setMessageText, taskDiscussion, taskDraftRequest]);
 
   useChatUrlConversationBootstrap({
     activeConversationId,
@@ -1544,6 +1584,14 @@ export function ChatPageContent({
     clearReplyMessage,
     handleComposerKeyDown,
   } = composer;
+
+  const lockTaskPane = useContext(TaskDiscussionUploadContext);
+  const uploadingInTask = inlineTask && (preparingFiles || sendingFiles);
+  useLayoutEffect(() => {
+    if (!lockTaskPane || !uploadingInTask) return undefined;
+    lockTaskPane(true);
+    return () => lockTaskPane(false);
+  }, [lockTaskPane, uploadingInTask]);
 
   const messageActions = useChatMessageActionsController({
     activeConversationId,

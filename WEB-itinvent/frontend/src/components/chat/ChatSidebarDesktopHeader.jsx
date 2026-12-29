@@ -1,4 +1,5 @@
 import { Badge } from '@mui/material';
+import { TourButton } from '../tours/TourProvider';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
@@ -146,6 +147,7 @@ export default function ChatSidebarDesktopHeader({
       <div data-testid="chat-sidebar-desktop-header" className="flex flex-col items-center gap-1 py-2">
         {menuAction ? action('Открыть главное меню', shell.openDrawer, <MenuRoundedIcon fontSize="small" />) : null}
         {action('Развернуть список чатов', expand, <ChevronRightRoundedIcon fontSize="small" />)}
+        <TourButton />
         {action('Поиск чатов', onSearch, <SearchRoundedIcon fontSize="small" />)}
         {railFolders.length > 0 ? <CollapsedFolderRail items={railFolders} /> : null}
         {typeof onOpenFolderManager === 'function'
@@ -256,6 +258,7 @@ export default function ChatSidebarDesktopHeader({
             ? <span className="min-w-0 flex-1 font-semibold text-[color:var(--chat-text-strong)]">Чаты</span>
             : <span className="min-w-0 flex-1" />
         )}
+        {!searchActive && !compact && <TourButton />}
         {!searchActive && !compact && shellActions && shell.showNotificationsButton ? action('Уведомления', shell.openNotifications,
           <Badge badgeContent={shell.notificationsBadgeValue} color="error" max={99}><NotificationsOutlinedIcon fontSize="small" /></Badge>) : null}
         {!searchActive && setMode && !compact ? action('Компактный список чатов', () => setMode('compact'), <ViewCompactAltRoundedIcon fontSize="small" />) : null}
@@ -264,6 +267,7 @@ export default function ChatSidebarDesktopHeader({
       {/* Compact 176px: действия уходят во вторую строку — поиск не теснится. */}
       {compact ? (
         <div className="mt-1 flex items-center justify-end gap-1">
+          <TourButton />
           {shellActions && shell.showNotificationsButton ? action('Уведомления', shell.openNotifications,
             <Badge badgeContent={shell.notificationsBadgeValue} color="error" max={99}><NotificationsOutlinedIcon fontSize="small" /></Badge>) : null}
           {setMode ? action('Развернуть список чатов', () => setMode('expanded'), <OpenInFullRoundedIcon fontSize="small" />) : null}

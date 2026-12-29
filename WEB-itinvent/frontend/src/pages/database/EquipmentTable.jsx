@@ -102,7 +102,7 @@ const EquipmentRow = memo(function EquipmentRow({
   const isConsumablesMode = dataMode === DATA_MODE_CONSUMABLES;
   const employeeName = String(item.OWNER_DISPLAY_NAME || item.employee_name || '-');
   const employeeOwnerNo = item.EMPL_NO ?? item.empl_no ?? item.OWNER_NO ?? item.owner_no ?? null;
-  const compareSummary = useEmployeeCompare(employeeOwnerNo);
+  const compareSummary = useEmployeeCompare(employeeOwnerNo, item.branch_no ?? item.BRANCH_NO);
   const oneCMarks = useOneCMarks();
   const oneCMark = getOneCMark(oneCMarks, invNo);
   const oneCKind = getOneCMarkKind(oneCMark);
@@ -110,7 +110,7 @@ const EquipmentRow = memo(function EquipmentRow({
     partNo: item.PART_NO ?? item.part_no ?? '',
     modelName: item.MODEL_NAME ?? item.model_name,
   }));
-  const partNoMissingIn1C = isPartNoMissingIn1C(oneCMarks?.missingPartNos, item.PART_NO || item.part_no || '');
+  const partNoMissingIn1C = isPartNoMissingIn1C(oneCMarks?.missingPartNos, item.PART_NO || item.part_no || '', item);
   const canMarkOneC = Boolean(oneCMarks?.canMark);
   const employeeDept = String(item.OWNER_DEPT || item.employee_dept || '').trim();
   const modelName = String(item.MODEL_NAME || item.model_name || '-');
@@ -247,6 +247,7 @@ const EquipmentRow = memo(function EquipmentRow({
       <TableCell sx={{ width: isMobile ? TABLE_WIDTHS.equipmentMobile.employee : TABLE_WIDTHS.equipment.employee }}>
         <Box title={employeeDept ? `Отдел: ${employeeDept}` : undefined} sx={{ minWidth: 0 }}>
           <EmployeeNameLink
+            branchNo={item.branch_no ?? item.BRANCH_NO}
             name={employeeName}
             ownerNo={employeeOwnerNo}
             onOpenEmployee={onOpenEmployee}
@@ -273,6 +274,8 @@ const EquipmentRow = memo(function EquipmentRow({
             sx={{ width: isMobile ? TABLE_WIDTHS.equipmentMobile.compare : TABLE_WIDTHS.equipment.compare }}
           >
             <EmployeeCompareBadge
+              item={item}
+              branchNo={item.branch_no ?? item.BRANCH_NO}
               summary={compareSummary}
               partNo={item.PART_NO || item.part_no || ''}
               invNo={invNo}

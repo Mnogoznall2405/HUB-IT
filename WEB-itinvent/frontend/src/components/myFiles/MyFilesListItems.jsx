@@ -350,6 +350,8 @@ export const FolderRow = memo(function FolderRow({
   const sharedWithMe = Boolean(folder.shared_with_me);
   return (
     <Box
+      data-active={isSelected ? 'true' : 'false'}
+      className="hub-choice"
       data-testid={`my-files-folder-${folder.id}`}
       {...(isTrashView || sharedWithMe ? {} : folderDropProps(folder))}
       {...(isTrashView || sharedWithMe ? {} : folderDragProps(folder))}
@@ -368,6 +370,7 @@ export const FolderRow = memo(function FolderRow({
       sx={{
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
+        '--hub-marker-color': theme.palette.primary.main,
         display: 'grid',
         ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
@@ -385,7 +388,7 @@ export const FolderRow = memo(function FolderRow({
         outline: isDropTarget ? `2px dashed ${theme.palette.primary.main}` : 'none',
         outlineOffset: -2,
         transition: 'background-color 0.15s ease',
-        '&:hover': { bgcolor: 'action.hover' },
+        '&:hover': { bgcolor: isSelected ? 'action.selected' : 'action.hover' },
         '&:hover .row-quick-actions, &:focus-within .row-quick-actions': {
           opacity: 1,
           visibility: 'visible',
@@ -599,6 +602,8 @@ export const FileRow = memo(function FileRow({
   const rowKey = `file:${item.id}`;
   return (
     <Box
+      data-active={isSelected ? 'true' : 'false'}
+      className="hub-choice"
       data-testid={`my-files-card-${item.id}`}
       {...(isTrashView || sharedWithMe ? {} : fileDragProps(item))}
       onClick={() => {
@@ -621,6 +626,7 @@ export const FileRow = memo(function FileRow({
       sx={{
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
+        '--hub-marker-color': theme.palette.primary.main,
         display: 'grid',
         ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
@@ -634,7 +640,7 @@ export const FileRow = memo(function FileRow({
         borderBottom: `1px solid ${theme.palette.divider}`,
         bgcolor: isSelected ? 'action.selected' : 'transparent',
         transition: 'background-color 0.15s ease',
-        '&:hover': { bgcolor: 'action.hover' },
+        '&:hover': { bgcolor: isSelected ? 'action.selected' : 'action.hover' },
         '&:hover .row-quick-actions, &:focus-within .row-quick-actions': {
           opacity: 1,
           visibility: 'visible',
@@ -912,6 +918,8 @@ export const FolderCard = memo(function FolderCard({
   return (
     <Paper
       variant="outlined"
+      data-active={isSelected ? 'true' : 'false'}
+      className="hub-choice"
       data-testid={`my-files-folder-${folder.id}`}
       {...(isTrashView || sharedWithMe ? {} : folderDropProps(folder))}
       {...(isTrashView || sharedWithMe ? {} : folderDragProps(folder))}
@@ -929,6 +937,7 @@ export const FolderCard = memo(function FolderCard({
       sx={{
         ...VIRTUALIZED_CARD_SX,
         position: 'relative',
+        '--hub-marker-color': theme.palette.primary.main,
         display: 'flex',
         alignItems: 'center',
         gap: 1,
@@ -944,7 +953,7 @@ export const FolderCard = memo(function FolderCard({
           ? alpha(theme.palette.primary.main, 0.16)
           : isSelected ? 'action.selected' : undefined,
         transition: 'box-shadow 0.15s ease, background-color 0.15s ease',
-        '&:hover': { bgcolor: 'action.hover', boxShadow: 1 },
+        '&:hover': { bgcolor: isSelected ? 'action.selected' : 'action.hover', boxShadow: 1 },
         '&:hover [data-folder-fav]': { opacity: 1 },
         '&:focus-visible': {
           outline: `2px solid ${theme.palette.primary.main}`,
@@ -1078,6 +1087,8 @@ export const FileCard = memo(function FileCard({
   return (
     <Paper
       variant="outlined"
+      data-active={isSelected ? 'true' : 'false'}
+      className="hub-choice"
       data-testid={`my-files-card-${item.id}`}
       {...(isTrashView || sharedWithMe ? {} : fileDragProps(item))}
       ref={(node) => {
@@ -1105,6 +1116,7 @@ export const FileCard = memo(function FileCard({
       sx={{
         ...VIRTUALIZED_CARD_SX,
         position: 'relative',
+        '--hub-marker-color': theme.palette.primary.main,
         p: 1,
         pb: 1.25,
         // Fixed height keeps the window virtualizer's spacer math exact.
@@ -1115,7 +1127,7 @@ export const FileCard = memo(function FileCard({
         cursor: !isTrashView && (previewSupported || sharedWithMe) ? 'pointer' : 'default',
         bgcolor: isSelected ? 'action.selected' : undefined,
         transition: 'box-shadow 0.15s ease, background-color 0.15s ease',
-        '&:hover': { bgcolor: 'action.hover', boxShadow: 2 },
+        '&:hover': { bgcolor: isSelected ? 'action.selected' : 'action.hover', boxShadow: 2 },
         '&:hover [data-card-hover]': { opacity: 1 },
         '&:focus-visible': {
           outline: `2px solid ${theme.palette.primary.main}`,

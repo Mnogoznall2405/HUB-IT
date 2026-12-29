@@ -1,3 +1,4 @@
+import { adminActionsSx, adminPanelSx, adminTableSx } from './adminLayout';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -482,11 +483,11 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
   );
 
   return (
-    <Paper variant="outlined" sx={{ p: 2 }}>
-      <Stack spacing={2}>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} alignItems={{ md: 'center' }}>
+    <Paper variant="outlined" sx={adminPanelSx}>
+      <Stack spacing={1.25}>
+        <Stack direction="row" spacing={1} alignItems="center">
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="h6" sx={{ fontWeight: 800 }}>HUB Desktop</Typography>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>Установка на компьютеры</Typography>
             <Typography variant="body2" color="text.secondary">
               {pkg
                 ? `Пакет ${pkg.package_id} · версия ${pkg.version || '?'} · ${formatSize(pkg.size_bytes)} · обновляется из канала stable`
@@ -519,11 +520,16 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
               color={item.color || 'default'}
               variant={filter === item.id ? 'filled' : 'outlined'}
               label={`${item.label}: ${counts[item.id] || 0}`}
+              aria-pressed={filter === item.id}
+              sx={{ minHeight: { xs: 36, sm: 30 } }}
               onClick={() => setFilter(filter === item.id ? 'all' : item.id)}
             />
           ))}
+        </Stack>
+        <Stack sx={adminActionsSx}>
           <TextField
             size="small"
+            inputProps={{ 'aria-label': 'Поиск по имени ПК или филиалу' }}
             placeholder="Поиск по имени ПК или филиалу"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -532,7 +538,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
                 <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>
               ),
             }}
-            sx={{ ml: 'auto', minWidth: 220 }}
+            sx={{ flex: '1 1 230px', minWidth: 0 }}
           />
           <Button
             size="small"
@@ -614,7 +620,7 @@ export default function HubDesktopDeploySection({ canScanTasks }) {
                     </Stack>
                   </Box>
                   <Collapse in={expanded} timeout="auto" unmountOnExit id={contentId}>
-                    <Box sx={{ overflow: 'auto', borderTop: '1px solid', borderColor: 'divider' }}>
+                    <Box data-admin-table="" sx={{ ...adminTableSx(['', 'Агент', 'HUB Desktop', 'Статус', 'Развёртывание', ''], 960, [1, 4, 5, 6]), borderTop: '1px solid', borderColor: 'divider' }}>
                       <Table size="small">
                         <TableHead>
                           <TableRow>

@@ -1,4 +1,5 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import './taskMotion.css';
+import { lazy, Suspense, useContext, useMemo, useState, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   Box,
   Button,
@@ -7,6 +8,9 @@ import {
   Tabs,
   Typography,
 } from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import AttachFile from '@mui/icons-material/AttachFile';
+import SubjectRounded from '@mui/icons-material/SubjectRounded';
 import DownloadIcon from '@mui/icons-material/Download';
 import MarkdownRenderer from '../MarkdownRenderer';
 import {
@@ -16,6 +20,11 @@ import {
   TaskMobileDetailScreen,
   TaskPrimaryActions,
 } from './detail';
+import { TaskControlHeader, TaskAssistant } from './detail/TaskControl';
+import useFirstTaskMessage from './detail/useFirstTaskMessage';
+import TaskSideDiscussion from './detail/TaskSideDiscussion';
+import { DayAssistantContext } from '../../dashboard/DayAssistantContext';
+import { taskPerspective } from '../../dashboard/taskPerspective';
 import TaskDetailShell from './TaskDetailShell';
 import TaskDiscussionFiles from './detail/TaskDiscussionFiles';
 import TaskDetailChecklist from './TaskDetailChecklist';
@@ -25,7 +34,6 @@ import TaskPresenceIndicator from './TaskPresenceIndicator';
 import { TaskDiscussionToolbarContext } from '../../chat/TaskDiscussionToolbarContext';
 import { getOfficeSubtlePanelSx } from '../../../theme/officeUiTokens';
 import { hideMobileScrollbarSx } from '../../../pages/tasks/taskFormatters';
-import { buildMobileTaskActionState } from '../../../pages/tasksViewModel';
 
 const LazyTaskCanvasWorkspace = lazy(() => import('./TaskCanvasWorkspace'));
 const LazyTaskDiscussionWorkspace = lazy(() => import('./TaskDiscussionWorkspace'));
@@ -39,8 +47,12 @@ function TaskDetailOverviewSections({
   statusMeta,
   onOpenTask,
   onCreateSubtask,
+  upload,
+  uploading,
 }) {
   if (!task) return null;
+  const quickSubtask = !Number(task.subtasks_total) && !task.subtasks?.length
+    && task.capabilities?.can_create_subtask === true && onCreateSubtask;
 
   return (
     <>
@@ -53,26 +65,51 @@ function TaskDetailOverviewSections({
         </Box>
       )}
 
-      <Box sx={{ ...getOfficeSubtlePanelSx(ui, { p: 1.3, borderRadius: '14px' }) }}>
-        <Typography sx={{ fontWeight: 800, mb: 0.7 }}>Описание задачи</Typography>
-        {String(task.description || '').trim() ? (
-          <MarkdownRenderer value={task.description} />
-        ) : (
-          <Typography variant="body2" sx={{ color: ui.mutedText }}>
-            Описание задачи не заполнено.
+      <Box component="section" aria-label="Описание задачи"
+        sx={getOfficeSubtlePanelSx(ui, { borderRadius: '11px', bgcolor: ui.panelSolid, overflowWrap: 'anywhere' })}>
+        <Box sx={{ px: 2, py: 1.75 }}>
+          <Typography component="h2" sx={{ display: 'flex', alignItems: 'center', gap: 0.9,
+            fontSize: 14, fontWeight: 700, color: ui.textSecondary, mb: 1 }}>
+            <SubjectRounded sx={{ fontSize: 20, color: ui.isDark ? 'primary.light' : 'primary.main' }} />
+            Описание задачи
           </Typography>
-        )}
+          {String(task.description || '').trim() ? (
+            <Box sx={{ overflowX: 'auto', '& > div': { fontSize: 16, lineHeight: 1.55 },
+              '& p': { whiteSpace: 'pre-line' }, '& li::marker': { color: ui.iconMuted } }}>
+              <MarkdownRenderer value={task.description} />
+            </Box>
+          ) : (
+            <Typography variant="body2" sx={{ color: ui.mutedText }}>
+              Описание задачи не заполнено.
+            </Typography>
+          )}
+        </Box>
+        {(quickSubtask || upload) && <Stack direction="row" useFlexGap flexWrap="wrap"
+          sx={{ borderTop: '1px solid', borderColor: ui.borderSoft, bgcolor: ui.panelBg,
+            borderRadius: '0 0 11px 11px', gap: 1, px: 1, py: 0.75,
+            '& .MuiButton-root': { color: ui.textSecondary, px: 1, fontSize: 13 },
+            '& .MuiButton-startIcon': { color: ui.iconMuted } }}>
+          {quickSubtask && <Button startIcon={<AddIcon />} onClick={() => onCreateSubtask(task)}>Подзадача</Button>}
+          {upload && <Button component="label" disabled={uploading} startIcon={<AttachFile />}>
+            {uploading ? 'Загрузка…' : 'Прикрепить файл'}
+            <input type="file" hidden onChange={event => {
+              const file = event.target.files?.[0];
+              if (file) upload(file);
+              event.target.value = '';
+            }} />
+          </Button>}
+        </Stack>}
       </Box>
 
       {renderChecklist(task)}
 
-      <TaskSubtasksSection
+      {!quickSubtask && <TaskSubtasksSection
         task={task}
         ui={ui}
         statusMeta={statusMeta}
         onOpenTask={onOpenTask}
         onCreateSubtask={onCreateSubtask}
-      />
+      />}
 
       {task.latest_report && (
         <Box sx={{ ...getOfficeSubtlePanelSx(ui, { p: 1.2, borderRadius: '14px' }) }}>
@@ -108,6 +145,12 @@ function TaskDetailOverviewSections({
 
 export default function TasksDetailWorkspace({
   task,
+  viewer,
+  canWriteChat = false,
+  assistantAllowed,
+  drafts,
+  discussionUploading = false,
+  defaultDiscussion = true,
   loading = false,
   isMobile = false,
   ui,
@@ -177,6 +220,8 @@ export default function TasksDetailWorkspace({
 }) {
   const attachmentPreview = useTaskAttachmentPreview();
   const [toolbar, setToolbar] = useState(null);
+  const [presenceHost, setPresenceHost] = useState(null);
+  const presenceSlot = <Box ref={setPresenceHost} sx={{ flex: '0 0 auto', width: isMobile ? 40 : 62, height: 32 }} />;
   const discussionAvailable = Boolean(
     taskDiscussionChatEnabled
     && task?.capabilities?.can_open_discussion !== false,
@@ -213,18 +258,6 @@ export default function TasksDetailWorkspace({
     ].filter(Boolean);
   }, [canDeleteTask, canEditTask, onShareLink, task]);
 
-  const mobileActionState = useMemo(() => {
-    if (!task) return null;
-    return buildMobileTaskActionState(task, {
-      canOpenTransferActUpload: canOpenTransferActUpload(task),
-      canStart: canStartTask(task),
-      canSubmit: canSubmitTask(task),
-      canReview: canReviewTask(task),
-      canClose: canCloseTask(task),
-      canReopen: canReopenTask(task),
-    });
-  }, [canCloseTask, canOpenTransferActUpload, canReopenTask, canReviewTask, canStartTask, canSubmitTask, task]);
-
   const mobilePrimaryActions = task ? (
     <TaskPrimaryActions
       task={task}
@@ -251,32 +284,55 @@ export default function TasksDetailWorkspace({
     />
   ) : null;
 
-  const desktopSidebarActions = task ? (
-    <TaskPrimaryActions
-      task={task}
-      canOpenTransferActUpload={canOpenTransferActUpload(task)}
-      canStartTask={canStartTask(task)}
-      canSubmitTask={canSubmitTask(task)}
-      canReviewTask={canReviewTask(task)}
-      canCloseTask={canCloseTask(task)}
-      canReopenTask={canReopenTask(task)}
-      reopening={reopeningTaskId === String(task.id)}
-      canEditTask={canEditTask(task)}
-      canDeleteTask={canDeleteTask(task)}
-      onOpenTransferActReminder={onOpenTransferActReminder}
-      onStartTask={onStartTask}
-      onReopenTask={onReopenTask}
-      onOpenSubmitTask={onOpenSubmitTask}
-      onOpenReviewTask={onOpenReviewTask}
-      onOpenCloseTask={onOpenCloseTask}
-      onOpenEditTask={onOpenEditTask}
-      onDeleteTask={onDeleteTask}
-      onCopyLink={onCopyLink}
-    />
-  ) : null;
+  const desktopOverview = Boolean(task && !isMobile && resolvedTaskView === 'overview');
+  const perspective = task && taskPerspective(task, viewer);
+  const openAssistant = useContext(DayAssistantContext);
+  const [showAssistant, setShowAssistant] = useState(false);
+  const hasAssistant = desktopOverview && assistantAllowed && !!openAssistant && !!viewer?.id;
+  const inlineTab = hasAssistant && showAssistant ? 'assistant'
+    : discussionAvailable && defaultDiscussion ? 'discussion' : selectedTaskTab;
+  function switchPane(value) {
+    if (discussionUploading) return;
+    setShowAssistant(value === 'assistant');
+    if (value !== 'assistant') onTabChange(value);
+  }
+  const [request, setRequest] = useState(null);
+  const firstMessage = useFirstTaskMessage(task?.id, viewer?.id, discussionAvailable && canWriteChat, drafts);
+  const { draft, setDraft } = firstMessage;
+  const canTransferDraft = canWriteChat && !isMobile && !firstMessage.sending && !firstMessage.failed && !firstMessage.files.length;
+  const commentInput = useRef(null);
+  const panel = useRef(null);
+  useEffect(() => {
+    if (request && !archiveComments && inlineTab === 'comments' && commentInput.current) {
+      if (!commentBody) onCommentChange(request.text);
+      commentInput.current.focus();
+      setRequest(null);
+    }
+  }, [archiveComments, inlineTab, request, commentBody, onCommentChange]);
+  // OpenCode can remain open while permissions and upload state change.
+  const replyTarget = useRef(null);
+  const allowReply = hasAssistant && discussionAvailable && canWriteChat && !loading && !discussionUploading && !firstMessage.sending;
+  useLayoutEffect(() => {
+    if (!allowReply || request) return;
+    replyTarget.current = text => {
+      switchPane('discussion');
+      setRequest({ text, fromAssistant: true });
+      requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'nearest' }));
+      return true;
+    };
+    return () => { replyTarget.current = null; };
+  });
+  function askStatus() {
+    switchPane(discussionAvailable ? 'discussion' : 'comments');
+    setRequest({ text: task.is_overdue
+      ? 'Добрый день! Срок по задаче прошёл. Подскажите, что уже готово, что осталось и какой новый срок реалистичен?'
+      : 'Добрый день! Подскажите, как продвигается задача и успеваете ли вы к сроку?' });
+    panel.current?.scrollIntoView({ block: 'nearest' });
+  }
 
   return (
     <TaskDetailShell
+      inlineHeader={desktopOverview}
       task={task}
       ui={ui}
       theme={theme}
@@ -318,7 +374,7 @@ export default function TasksDetailWorkspace({
         }
       }}
       section={selectedMobileTaskView === 'checklist' ? 'checklist' : resolvedTaskView}
-      navigation={task && selectedMobileTaskView !== 'checklist' ? (
+      navigation={!desktopOverview && task && selectedMobileTaskView !== 'checklist' ? (
         <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, px: isMobile ? 0 : 1.25, borderBottom: '1px solid', borderColor: ui.borderSoft }}>
           <Tabs value={resolvedTaskView} onChange={(_, value) => onViewChange(value)} aria-label="Режим карточки задачи"
             sx={{ flex: 1, minWidth: 0, minHeight: 44,
@@ -327,6 +383,7 @@ export default function TasksDetailWorkspace({
             {discussionAvailable ? <Tab value="discussion" label="Обсуждение" /> : null}
             <Tab value="canvas" label="Доска" />
           </Tabs>
+          {presenceSlot}
           <Box ref={setToolbar} sx={{ display: 'flex', alignItems: 'center', minWidth: 0, flexShrink: 0 }} />
         </Box>
       ) : null}
@@ -336,7 +393,8 @@ export default function TasksDetailWorkspace({
         data-testid="task-detail-workspace-content"
         sx={{
           px: isMobile ? 0 : { xs: 1, md: 1.25 },
-          py: isMobile ? 0 : fillSelected ? 0.5 : 1.1,
+          containerType: desktopOverview ? 'inline-size' : undefined,
+          py: isMobile || desktopOverview ? 0 : fillSelected ? 0.5 : 1.1,
           ...(fillSelected ? {
             flex: 1,
             minHeight: 0,
@@ -349,7 +407,7 @@ export default function TasksDetailWorkspace({
         }}
       >
         {task && selectedMobileTaskView !== 'checklist' ? (
-          <TaskPresenceIndicator taskId={task.id} />
+          <TaskPresenceIndicator key={task.id} taskId={task.id} host={presenceHost} compact={isMobile} />
         ) : null}
         {task ? (
           resolvedTaskView === 'discussion' ? (
@@ -365,6 +423,9 @@ export default function TasksDetailWorkspace({
                   <LazyTaskDiscussionWorkspace
                     taskId={task.id}
                     conversationId={discussionConversationId}
+                    draftRequest={canTransferDraft ? request : null}
+                    pendingText={canTransferDraft ? draft : ''}
+                    onDraftHandled={occupied => { setRequest(null); if (!occupied) setDraft(''); }}
                     messageId={discussionMessageId}
                     loading={discussionOpening}
                     error={discussionError}
@@ -419,16 +480,37 @@ export default function TasksDetailWorkspace({
               />
             )
           ) : (
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.35fr) minmax(300px, 360px)' },
-                gap: 1.25,
-                alignItems: 'start',
-              }}
-            >
-              <Stack spacing={1.25} sx={{ minWidth: 0 }}>
+            <>
+              <TaskControlHeader presence={presenceSlot} discussionUploading={discussionUploading} task={task} viewer={viewer} perspective={perspective} ui={ui}
+                onBack={onBack} backLabel={backLabel} onOpenTask={onOpenTask} onCopyLink={onCopyLink}
+                onAsk={!loading && !firstMessage.sending && (!archiveComments || (discussionAvailable && canWriteChat)) ? askStatus : null}
+                onEdit={canEditTask(task) ? () => onOpenEditTask(task) : null}
+                transferLabel={isTransferActUploadTask(task) ? getTransferActReminderLabel(task) : ''}
+                workflow={<TaskPrimaryActions task={task} inline canStartTask={canStartTask(task)}
+                  canSubmitTask={canSubmitTask(task)} canReviewTask={canReviewTask(task)}
+                  canReopenTask={canReopenTask(task)} reopening={reopeningTaskId === String(task.id)}
+                  canOpenTransferActUpload={canOpenTransferActUpload(task)}
+                  onStartTask={onStartTask} onOpenSubmitTask={onOpenSubmitTask} onOpenReviewTask={onOpenReviewTask}
+                  onReopenTask={onReopenTask} onOpenTransferActReminder={onOpenTransferActReminder} />}
+                menu={[
+                  canEditTask(task) && { key: 'edit', label: 'Редактировать', run: () => onOpenEditTask(task) },
+                  { key: 'board', label: 'Доска', run: () => onViewChange('canvas') },
+                  discussionAvailable && canWriteChat && !firstMessage.sending && !firstMessage.files.length && { key: 'chat', label: 'Развернуть обсуждение', run: () => onViewChange('discussion') },
+                  onShareLink && { key: 'share', label: 'Поделиться', run: onShareLink },
+                  canCloseTask(task) && { key: 'close', label: 'Закрыть', run: () => onOpenCloseTask(task) },
+                  canDeleteTask(task) && { key: 'delete', label: 'Удалить', tone: 'danger', run: () => onDeleteTask(task) },
+                ].filter(Boolean)}>
+                <TaskContextSidebar expanded task={task} ui={ui} theme={theme} statusMeta={statusMeta(task.status)}
+                  priorityMeta={priorityMeta(task.priority)} transferLabel={getTransferActReminderLabel(task)}
+                  isTransferReminder={isTransferActUploadTask(task)} formatDateTime={formatDateTime} />
+              </TaskControlHeader>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.04fr) minmax(375px, 1fr)',
+                '@container (max-width: 784px)': { gridTemplateColumns: 'minmax(0,1fr)' },
+                gap: 1.75, alignItems: 'start', minWidth: 0 }}>
+              <Stack className="hub-task-overview" spacing={1.25} sx={{ minWidth: 0 }}>
                 <TaskDetailOverviewSections
+                  upload={canUploadFiles(task) ? file => void onUploadAttachment(task.id, file) : null}
+                  uploading={uploadingAttachment}
                   task={task}
                   ui={ui}
                   formatDateTime={formatDateTime}
@@ -439,9 +521,40 @@ export default function TasksDetailWorkspace({
                   onCreateSubtask={onCreateSubtask}
                 />
 
+                {!!task.attachments?.length && <Stack spacing={0.75} sx={{ p: 1.5, border: 1, borderRadius: '11px',
+                  borderColor: ui.borderSoft, bgcolor: ui.panelSolid }}>
+                  <Stack direction="row" alignItems="center" justifyContent="space-between">
+                    <Typography fontWeight={700}>Вложения · {task.attachments.length}</Typography>
+                    <Button onClick={() => switchPane('files')}>Все файлы</Button>
+                  </Stack>
+                  {task.attachments.slice(0, 3).map(file => (
+                    <Button key={file.id} startIcon={<AttachFile />} color="inherit"
+                      onClick={() => void attachmentPreview.openPreview(task, file)}
+                      sx={{ justifyContent: 'flex-start', bgcolor: 'action.hover', borderRadius: '8px',
+                        px: 1.25, textAlign: 'left', overflowWrap: 'anywhere' }}>
+                      {file.file_name}
+                    </Button>
+                  ))}
+                </Stack>}
+              </Stack>
+              <Box ref={panel} sx={{ minWidth: 0, position: 'sticky', top: 8 }}>
                 <TaskActivityTabs
-                  activeTab={selectedTaskTab}
-                  onTabChange={onTabChange}
+                  activeTab={inlineTab}
+                  uploadingInChat={discussionUploading}
+                  assistant={hasAssistant && <TaskAssistant task={task} userId={viewer.id}
+                    returnFocus={() => panel.current?.querySelector('[role="tab"][aria-selected="true"]')?.focus()}
+                    insertReply={allowReply ? text => replyTarget.current?.(text) : null}
+                    onDiscuss={() => {
+                      switchPane(discussionAvailable ? 'discussion' : 'comments');
+                      requestAnimationFrame(() => panel.current?.scrollIntoView({ block: 'nearest' }));
+                    }}
+                    question={firstMessage.question} setQuestion={firstMessage.setQuestion}
+                    perspective={perspective} ui={ui} />}
+                  commentInputRef={commentInput}
+                  discussion={discussionAvailable && <TaskSideDiscussion taskId={task.id} canWrite={canWriteChat} firstMessage={firstMessage}
+                    onExpand={discussionUploading ? null : () => onViewChange('discussion')} request={canWriteChat && inlineTab === 'discussion' ? request : null} setRequest={setRequest}
+                    draft={draft} setDraft={setDraft} />}
+                  onTabChange={switchPane}
                   comments={comments}
                   commentsCount={Number(task.comments_count) || comments.length}
                   attachments={Array.isArray(task.attachments) ? task.attachments : []}
@@ -465,21 +578,9 @@ export default function TasksDetailWorkspace({
                   theme={theme}
                   taskDiscussionEnabled={archiveComments}
                 />
-              </Stack>
-
-              <TaskContextSidebar
-                task={task}
-                ui={ui}
-                theme={theme}
-                statusMeta={statusMeta(task?.status)}
-                priorityMeta={priorityMeta(task?.priority)}
-                transferLabel={getTransferActReminderLabel(task)}
-                isTransferReminder={isTransferActUploadTask(task)}
-                formatDateTime={formatDateTime}
-                actionState={mobileActionState}
-                actions={desktopSidebarActions}
-              />
-            </Box>
+              </Box>
+              </Box>
+            </>
           )
         ) : (
           <Typography variant="body2" sx={{ color: ui.mutedText }}>

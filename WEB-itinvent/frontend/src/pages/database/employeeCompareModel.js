@@ -191,15 +191,51 @@ function resolveCompareStatus(key, qty1cByCode, countByPartNo) {
 }
 
 /** Row status for a Hub item by its PART_NO: match / diff / only_hub / null. */
-export function resolveHubRowStatus(partNo, maps) {
+export function resolveHubRowStatus(partNo, maps, item) {
+  if (maps?.project) {
+    const status = projectResult(maps.project, item)?.status;
+    return Object.values(ROW_MATCH_STATUS).includes(status) ? status : null;
+  }
   if (!maps || !isUsableHubPartNo(partNo)) return null;
   const key = normalizeCompareKey(partNo);
   if (!key) return null;
   return resolveCompareStatus(key, maps.qty1cByCode, maps.countByPartNo);
 }
 
+function balanceKey(ref, serial, code) {
+  return JSON.stringify([ref, String(serial || '').trim().toUpperCase(), normalizeCompareKey(code)]);
+}
+
+// Project snapshots include all serials and all codes requested by Inventory.
+// Unnumbered rows outside that projection are visible only in the live employee balances.
+export function projectBalanceState(project, rows) {
+  const snapshot = new Map();
+  for (const entry of project.balance_results || []) {
+    const key = balanceKey(entry.warehouse_ref, entry.serial, entry.code);
+    const prev = snapshot.get(key);
+    snapshot.set(key, { status: entry.status, qty: (prev?.qty || 0) + entry.qty });
+  }
+  const actual = new Map();
+  const statuses = new Map();
+  const refs = new Set(project.warehouse_refs || []);
+  for (const row of rows || []) {
+    const key = balanceKey(row.warehouse_ref, row.series_number, row.nomenclature_code);
+    const entry = snapshot.get(key);
+    if (!entry && (row.series_number || !refs.has(row.warehouse_ref))) return null;
+    actual.set(key, (actual.get(key) || 0) + Number(row.qty_balance));
+    statuses.set(key, entry?.status || 'only_1c');
+  }
+  for (const [key, entry] of snapshot) {
+    if (!actual.has(key) || Math.abs(actual.get(key) - entry.qty) > QTY_EPSILON) return null;
+  }
+  return statuses;
+}
+
 /** Row status for a 1C balance row by its nomenclature code: match / diff / only_1c / null. */
-export function resolve1cRowStatus(nomenclatureCode, maps) {
+export function resolve1cRowStatus(nomenclatureCode, maps, row) {
+  if (maps?.project) {
+    return maps.statuses?.get(balanceKey(row?.warehouse_ref, row?.series_number, nomenclatureCode)) || null;
+  }
   if (!maps) return null;
   const key = normalizeCompareKey(nomenclatureCode);
   if (!key) return null;
@@ -208,6 +244,7 @@ export function resolve1cRowStatus(nomenclatureCode, maps) {
 
 /** Both-side quantities for a raw PART_NO / nomenclature code: {hubCount, qty1c} or null. */
 export function compareQtyBreakdown(rawKey, maps) {
+  if (maps?.project) return null;
   if (!maps) return null;
   const key = normalizeCompareKey(rawKey);
   if (!key) return null;
@@ -349,18 +386,58 @@ const RELIABLE_SUMMARY_STATUS = new Set(['match', 'diff', 'only_hub', 'only_1c']
  * 'ambiguous' (too many similar candidates). Only for rows with a usable PART_NO and a fresh
  * summary — otherwise the reviewer would see noise instead of a real gap.
  */
-export function resolveNoWarehouse(summary, partNo) {
+export function resolveNoWarehouse(summary, partNo, item) {
+  if (summary?.item_results) return projectResult(summary, item)?.status === 'no_warehouse' ? 'no_warehouse' : null;
   if (!isEmployeeCompareSnapshotFresh(summary?.as_of) || !isUsableHubPartNo(partNo)) return null;
   const status = String(summary?.status || '');
   return status === 'no_warehouse' || status === 'ambiguous' ? status : null;
 }
 
-/**
- * Automatic per-row comparison with 1C: the row's PART_NO against the owner's 1C balance.
- * Returns { matched, hubCount, qty1c } or null when the summary is stale/unreliable or the
- * PART_NO has no usable counterpart — i.e. nothing to show.
- */
-export function resolvePartCompare(summary, partNo) {
+// An inventory ID is stable across changes to the serial and code. Check both against the snapshot.
+export function projectResult(summary, item) {
+  if (!summary?.item_results || !isEmployeeCompareSnapshotFresh(summary.as_of)) return null;
+  const result = summary.item_results[item?.ID ?? item?.id];
+  if (!result || (summary.branch_no && Number(summary.branch_no) !== Number(item?.branch_no ?? item?.BRANCH_NO))) return null;
+  const serial = String(item?.SERIAL_NO ?? item?.serial_no ?? '').trim().toUpperCase();
+  if (result.serial !== serial) return null;
+  if (result.part_no !== undefined && normalizeCompareKey(result.part_no) !== normalizeCompareKey(item?.PART_NO ?? item?.part_no)) return null;
+  return result;
+}
+
+export function projectLabel(result) {
+  if (!result) return '';
+  if (result.reason === 'duplicate') return 'С/Н · дубль';
+  if (result.reason === 'serial_conflict') return 'С/Н ≠';
+  if (result.method === 'serial') return result.code_changed ? 'С/Н ✓ · код ≠' : 'С/Н ✓';
+  if (result.status === 'match') return 'Код ✓';
+  if (result.status === 'diff') return 'Код · кол-во ≠';
+  if (result.status === 'only_hub') return 'Только в Хабе';
+  if (result.status === 'no_warehouse') return 'Нет склада';
+  return '';
+}
+
+export function projectDescription(result) {
+  if (!result) return '';
+  if (result.reason === 'duplicate') return 'Серийный номер не уникален. Нужна ручная проверка.';
+  if (result.reason === 'serial_conflict') return 'Код совпадает, серийные номера различаются.';
+  if (result.method === 'serial') return [
+    'Совпадение по серийному номеру',
+    result.code_1c && `Код 1С ${result.code_1c}`,
+    result.warehouse_name && `Склад: ${result.warehouse_name}`,
+    result.owner_match === false && 'Ответственный не подтверждён',
+  ].filter(Boolean).join(' · ');
+  if (result.status === 'no_warehouse') return 'Склад сотрудника с остатками в этом проекте не найден.';
+  if (result.reason === 'serial_missing') return 'Серийный номер не найден в остатках проекта.';
+  if (result.method === 'code') return `По коду номенклатуры · Хаб: ${result.hub_count} · 1С: ${result.qty_1c}`;
+  return '';
+}
+
+export function resolvePartCompare(summary, partNo, item) {
+  if (summary?.item_results) {
+    const result = projectResult(summary, item);
+    if (!result || !['match', 'diff', 'only_hub'].includes(result.status)) return null;
+    return { matched: result.status === 'match', result };
+  }
   const summaryReliable = isEmployeeCompareSnapshotFresh(summary?.as_of)
     && RELIABLE_SUMMARY_STATUS.has(String(summary?.status || ''));
   if (!summaryReliable || !isUsableHubPartNo(partNo)) return null;

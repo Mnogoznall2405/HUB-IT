@@ -641,6 +641,16 @@ function RequestItemsList({ request }) {
                 {item.characteristic_name}
               </Typography>
             ) : null}
+            {item.qty_reserved > 0 && (
+              <Typography variant="body2" color="text.secondary">
+                В резерве: {formatQuantity(item.qty_reserved)} {item.unit}
+              </Typography>
+            )}
+            {item.other_reservations?.map((row, i) => (
+              <Typography key={i} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+                {row.different_unit ? 'Резерв в базовых единицах' : 'Резерв по приходу другого товара'}: {row.item} · {formatQuantity(row.qty)} {row.unit}
+              </Typography>
+            ))}
             {Number(item.source_line_count) > 1 ? (
               <Typography variant="caption" color="text.secondary">
                 Объединено строк в 1С: {item.source_line_count}

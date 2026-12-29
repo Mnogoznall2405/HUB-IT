@@ -192,10 +192,12 @@ export function useDatabaseListController({
     loadMoreSearchResults,
   } = search;
 
+  const actCatalog = currentDb?.id || dbName;
   const actSearch = useDatabaseActSearch({
     searchQuery,
     searchScope,
-    enabled: !isConsumablesMode,
+    databaseId: actCatalog,
+    enabled: databaseReady && !isConsumablesMode,
   });
   const { resetActSearch, runActSearchNow } = actSearch;
   const employeeSearchState = useDatabaseEmployeeSearch({
@@ -402,11 +404,12 @@ export function useDatabaseListController({
   const recentActs = useDatabaseRecentActs({
     // Prefetch acts history while still on equipment scope.
     enabled: databaseReady && !isConsumablesMode,
-    dbName,
+    dbName: actCatalog,
   });
   const { refreshRecentCards, touchRecentCard } = recentCards;
   const { refreshRecentActs, touchRecentAct } = recentActs;
   const [seededAct, setSeededAct] = useState(null);
+  useEffect(() => { setSeededAct(null); }, [actCatalog]);
   const handleDetailRecentActivity = useCallback(() => {
     void refreshRecentCards();
   }, [refreshRecentCards]);
@@ -459,6 +462,7 @@ export function useDatabaseListController({
     const items = Array.isArray(snapshot?.items) ? snapshot.items : [];
     return {
       doc_no: docNo,
+      db_id: item?.db_id || snapshot?.db_id || '',
       doc_number: String(item?.doc_number || snapshot?.doc_number || snapshot?.DOC_NUMBER || '').trim(),
       doc_date: snapshot?.doc_date || snapshot?.DOC_DATE || null,
       branch_name: String(snapshot?.branch_name || snapshot?.BRANCH_NAME || '').trim(),

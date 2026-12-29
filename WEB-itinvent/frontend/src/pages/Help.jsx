@@ -200,6 +200,7 @@ export default function Help() {
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const { user, hasPermission } = useAuth();
+  const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [query, setQuery] = useState('');
   const [openTopicId, setOpenTopicId] = useState('');
 
@@ -341,7 +342,7 @@ export default function Help() {
                   '& .MuiOutlinedInput-root': {
                     borderRadius: '999px',
                     bgcolor: 'background.paper',
-                    transition: 'box-shadow 140ms ease, border-color 140ms ease',
+                    transition: reduceMotion ? 'none' : 'box-shadow 140ms ease, border-color 140ms ease',
                     '&.Mui-focused': {
                       boxShadow: (t) => `0 0 0 3px ${t.palette.primary.main}26`,
                     },
@@ -404,10 +405,14 @@ export default function Help() {
                       display: 'flex',
                       gap: 1.25,
                       alignItems: 'flex-start',
-                      transition: 'transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease',
+                      transition: reduceMotion ? 'none' : 'border-color 150ms ease, box-shadow 150ms ease',
+                      ...(!reduceMotion && {
+                        '& .topic-icon': { transition: 'transform 180ms cubic-bezier(.2,.8,.2,1)' },
+                        '&:is(:hover, :focus-visible) .topic-icon': { transform: 'scale(1.1)' },
+                        '&:active .topic-icon': { transform: 'scale(.96)' },
+                      }),
                       '&:hover': {
                         borderColor: `${accent}.main`,
-                        transform: 'translateY(-2px)',
                         boxShadow: ui.shellShadow,
                       },
                       '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
@@ -430,7 +435,7 @@ export default function Help() {
                         };
                       }}
                     >
-                      <Icon fontSize="small" />
+                      <Icon className="topic-icon" fontSize="small" />
                     </Box>
                     <Box sx={{ minWidth: 0, flex: 1 }}>
                       <Typography variant="subtitle2" fontWeight={800}>{topic.title}</Typography>
@@ -492,6 +497,7 @@ export default function Help() {
 
         <Dialog
           open={Boolean(openTopic)}
+          transitionDuration={reduceMotion ? 0 : { enter: 180, exit: 130 }}
           onClose={() => setOpenTopicId('')}
           fullWidth
           maxWidth="sm"

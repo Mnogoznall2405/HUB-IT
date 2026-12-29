@@ -959,6 +959,7 @@
 
 .about-page--embedded {
   min-height: 0;
+  overflow: clip;
   border: 1px solid var(--about-border);
   border-radius: 20px;
 }
@@ -968,20 +969,20 @@
 }
 
 .about-page--embedded .about-hero {
-  padding-block: clamp(44px, 7vw, 76px) 52px;
+  padding-block: clamp(18px, 3vw, 32px);
 }
 
 .about-page--embedded .about-section {
-  padding-block: clamp(52px, 7vw, 80px);
+  padding-block: clamp(20px, 3vw, 36px);
 }
 
 .about-page--embedded .about-hero h1 {
-  font-size: clamp(38px, 5vw, 64px);
+  font-size: clamp(28px, 3vw, 42px);
 }
 
 .about-page--embedded .about-section h2,
 .about-page--embedded .about-final h2 {
-  font-size: clamp(30px, 4vw, 46px);
+  font-size: clamp(22px, 2.5vw, 32px);
 }
 
 .about-page--embedded .about-final {

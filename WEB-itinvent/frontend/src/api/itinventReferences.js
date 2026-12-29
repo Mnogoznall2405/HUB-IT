@@ -9,6 +9,12 @@ const withDb = (dbId, config = {}) => {
 const kindPath = (kind) => `/itinvent-references/${encodeURIComponent(String(kind))}`;
 
 export const itinventReferencesAPI = {
+  previewModelMerge: async (pair, { dbId } = {}) =>
+    (await apiClient.post('/itinvent-references/models/merge/preview', pair, withDb(dbId))).data,
+
+  confirmModelMerge: async (payload, { dbId } = {}) =>
+    (await apiClient.post('/itinvent-references/models/merge/confirm', payload, withDb(dbId))).data,
+
   list: async (kind, { dbId, ...params } = {}) => {
     const response = await apiClient.get(kindPath(kind), withDb(dbId, { params }));
     return response.data;
@@ -27,19 +33,25 @@ export const itinventReferencesAPI = {
     return response.data;
   },
 
-  update: async (kind, id, payload, { dbId, ciType } = {}) => {
+  update: async (kind, id, payload, { dbId, ciType, revision } = {}) => {
     const response = await apiClient.patch(
       `${kindPath(kind)}/${encodeURIComponent(String(id))}`,
       payload,
-      withDb(dbId, { params: ciType ? { ci_type: ciType } : {} }),
+      withDb(dbId, {
+        params: ciType ? { ci_type: ciType } : {},
+        headers: revision ? { 'If-Match': String(revision) } : {},
+      }),
     );
     return response.data;
   },
 
-  remove: async (kind, id, { dbId, ciType } = {}) => {
+  remove: async (kind, id, { dbId, ciType, revision } = {}) => {
     const response = await apiClient.delete(
       `${kindPath(kind)}/${encodeURIComponent(String(id))}`,
-      withDb(dbId, { params: ciType ? { ci_type: ciType } : {} }),
+      withDb(dbId, {
+        params: ciType ? { ci_type: ciType } : {},
+        headers: revision ? { 'If-Match': String(revision) } : {},
+      }),
     );
     return response.data;
   },

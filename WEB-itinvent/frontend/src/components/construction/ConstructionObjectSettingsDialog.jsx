@@ -11,12 +11,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
-  FormControl,
-  FormControlLabel,
-  FormLabel,
   LinearProgress,
-  Radio,
-  RadioGroup,
   Stack,
   TextField,
   Typography,
@@ -150,7 +145,6 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
   const [context, setContext] = useState(null);
   const [name, setName] = useState('');
   const [groups, setGroups] = useState([]);
-  const [objectMode, setObjectMode] = useState('standalone');
   const [roles, setRoles] = useState({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -188,7 +182,7 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
         if (controller.signal.aborted) return;
         const managed = (response?.objects || []).find((entry) => entry.id === sourceItem?.managed_object_id);
         if (sourceItem?.managed_object_id && !managed) {
-          setError('Объект не найден в настройках. Обновите карточку объекта и повторите попытку.');
+          setError('Площадка не найдена в настройках. Обновите карточку площадки и повторите попытку.');
           return;
         }
         const fallbackGroups = sourceItem?.kind === 'project'
@@ -205,13 +199,12 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
         const selectedName = managed?.name || sourceItem?.name || '';
         setName(selectedName);
         setGroups(selectedGroups);
-        setObjectMode(selectedGroups.length > 1 ? 'combined' : 'standalone');
         setRoles(selectedRoles);
         setBaseline(JSON.stringify(settingsPayload(selectedName, selectedGroups, selectedRoles)));
       })
       .catch((requestError) => {
         if (!controller.signal.aborted && requestError?.code !== 'ERR_CANCELED' && requestError?.name !== 'AbortError') {
-          setError(errorMessage(requestError, 'Не удалось загрузить настройки объектов'));
+          setError(errorMessage(requestError, 'Не удалось загрузить настройки площадок'));
         }
       })
       .finally(() => {
@@ -241,28 +234,15 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
     () => (context?.objects || []).find((entry) => entry.id === item?.managed_object_id),
     [context?.objects, item?.managed_object_id],
   );
-  const groupOwners = useMemo(() => {
-    const owners = new Map();
-    (context?.objects || []).forEach((object) => {
-      (object.groups || []).forEach((group) => owners.set(group.group_ref, object));
-    });
-    return owners;
-  }, [context?.objects]);
-  const groupOptions = useMemo(() => {
-    const byRef = new Map((context?.available_groups || []).map((group) => [group.group_ref, group]));
-    groups.forEach((group) => byRef.set(group.group_ref, group));
-    return [...byRef.values()];
-  }, [context?.available_groups, groups]);
-
   const handleSave = async () => {
     if (!context || loading || saving) return;
     const normalizedName = name.trim();
     if (!normalizedName) {
-      setError('Укажите название объекта');
+      setError('Укажите название площадки');
       return;
     }
     if (!groups.length) {
-      setError('Выберите хотя бы одну номенклатурную группу 1С');
+      setError('Обновите список проектов 1С 3.0');
       return;
     }
     setSaving(true);
@@ -283,7 +263,7 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
       });
       onSaved(saved);
     } catch (requestError) {
-      setError(errorMessage(requestError, 'Не удалось сохранить карточку объекта'));
+      setError(errorMessage(requestError, 'Не удалось сохранить карточку площадки'));
       setConflict(requestError?.response?.status === 409);
     } finally {
       setSaving(false);
@@ -295,82 +275,25 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
       PaperProps={{ sx: { borderRadius: 3, backgroundImage: 'none', '& .MuiButton-root': { textTransform: 'none' } } }}>
       <Box component="form" onSubmit={(event) => { event.preventDefault(); void handleSave(); }} sx={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
       <DialogTitle id="construction-settings-title" sx={{ fontWeight: 750 }}>
-        {item?.managed_object_id ? 'Настройка объекта' : 'Новая карточка объекта'}
+        Команда площадки
       </DialogTitle>
-      {loading ? <LinearProgress aria-label="Загрузка настроек объекта" /> : null}
+      {loading ? <LinearProgress aria-label="Загрузка настроек площадки" /> : null}
       <DialogContent dividers>
         <Stack spacing={2}>
           {error ? <Alert severity="error" action={!context && !loading ? <Button onClick={requestReload}>Повторить</Button> : conflict ? <Button onClick={requestReload}>Обновить настройки</Button> : undefined}>{error}</Alert> : null}
-          {!item?.managed_object_id ? <FormControl disabled={loading || saving || !context}>
-            <FormLabel id="construction-object-mode-label">Как вести проект</FormLabel>
-            <RadioGroup row aria-labelledby="construction-object-mode-label" value={objectMode} onChange={(_, value) => {
-              setObjectMode(value);
-              if (value === 'standalone') setGroups((current) => current.slice(0, 1));
-            }}>
-              <FormControlLabel value="standalone" control={<Radio />} label="Отдельный проект" />
-              <FormControlLabel value="combined" control={<Radio />} label="Объединённый объект" />
-            </RadioGroup>
-            <Typography variant="body2" color="text.secondary">
-              {objectMode === 'standalone'
-                ? 'Один проект из 1С со своей командой, ходом работ, заявками и диаграммами.'
-                : 'Несколько проектов из 1С с общей командой и сводными показателями.'}
-            </Typography>
-          </FormControl> : null}
-          <TextField
-            autoFocus
-            fullWidth
-            label="Название объекта"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            disabled={loading || saving || !context}
-            inputProps={{ maxLength: 255 }}
-            sx={{ '& .MuiInputBase-root': { minHeight: 48 } }}
-          />
-          <Autocomplete
-            multiple={Boolean(item?.managed_object_id) || objectMode === 'combined'}
-            disableCloseOnSelect={Boolean(item?.managed_object_id) || objectMode === 'combined'}
-            value={item?.managed_object_id || objectMode === 'combined' ? groups : groups[0] || null}
-            options={groupOptions}
-            disabled={loading || saving || !context}
-            onChange={(_event, nextGroups) => setGroups(Array.isArray(nextGroups) ? nextGroups : nextGroups ? [nextGroups] : [])}
-            isOptionEqualToValue={(option, selected) => option.group_ref === selected.group_ref}
-            getOptionDisabled={(option) => {
-              const owner = groupOwners.get(option.group_ref);
-              return Boolean(owner && owner.id !== item?.managed_object_id);
-            }}
-            getOptionLabel={(option) => option.group_name || option.group_ref}
-            noOptionsText="Группы 1С не найдены"
-            renderOption={(optionProps, option) => {
-              const { key, ...rest } = optionProps;
-              const owner = groupOwners.get(option.group_ref);
-              return (
-                <Box component="li" key={key} {...rest} sx={{ minHeight: 48, overflowWrap: 'anywhere' }}>
-                  <Box sx={{ minWidth: 0 }}>
-                    <Typography variant="body2">{option.group_name || option.group_ref}</Typography>
-                    {owner && owner.id !== item?.managed_object_id ? (
-                      <Typography variant="caption" color="text.secondary">Уже входит в объект «{owner.name}»</Typography>
-                    ) : null}
-                  </Box>
-                </Box>
-              );
-            }}
-            renderInput={(params) => (
-              <TextField
-                {...params}
-                label="Номенклатурные группы 1С"
-                placeholder={objectMode === 'standalone' && !item?.managed_object_id ? 'Выберите один проект' : 'Выберите группы одного объекта'}
-                helperText={objectMode === 'standalone' && !item?.managed_object_id
-                  ? 'Проект будет самостоятельным. Присоединять другие проекты не требуется.'
-                  : 'Можно вести одну группу отдельно или объединить несколько в общую карточку.'}
-              />
-            )}
-          />
+          <TextField fullWidth label="Площадка" value={name} InputProps={{ readOnly: true }} />
+          <Box>
+            <Typography variant="subtitle2">Проекты из 1С 3.0</Typography>
+            {groups.map((group) => (
+              <Typography variant="body2" key={group.group_ref}>{group.group_name}</Typography>
+            ))}
+          </Box>
 
           <Divider />
           <Box>
-            <Typography variant="subtitle1" fontWeight={850}>Постоянная команда объекта</Typography>
+            <Typography variant="subtitle1" fontWeight={850}>Постоянная команда площадки</Typography>
             <Typography variant="body2" color="text.secondary">
-              Назначьте ответственных за объект. Изменения команды сохраняются в истории назначений.
+              Назначьте ответственных за площадку. Изменения команды сохраняются в истории назначений.
             </Typography>
           </Box>
           <Box
@@ -421,19 +344,19 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
           startIcon={saving ? <CircularProgress size={18} color="inherit" /> : <SaveOutlinedIcon />}
           sx={{ minHeight: 44 }}
         >
-          Сохранить объект
+          Сохранить команду
         </Button>
       </DialogActions>
       </Box>
     </Dialog>
     <Dialog open={open && discardOpen} onClose={() => setDiscardOpen(false)} aria-labelledby="discard-construction-settings-title" PaperProps={{ sx: { borderRadius: 3 } }}>
       <DialogTitle id="discard-construction-settings-title">Отменить изменения настроек?</DialogTitle>
-      <DialogContent>Название, направления и назначения ещё не сохранены.</DialogContent>
+      <DialogContent>Назначения ещё не сохранены.</DialogContent>
       <DialogActions sx={{ p: 2, flexWrap: 'wrap' }}><Button onClick={() => setDiscardOpen(false)}>Продолжить редактирование</Button><Button onClick={() => { setDiscardOpen(false); if (discardAction === 'reload') setReload((value) => value + 1); else onClose(); }}>Отменить изменения</Button></DialogActions>
     </Dialog>
     <Dialog open={open && leaveGuard.pending} onClose={leaveGuard.cancel} aria-labelledby="leave-construction-settings-title" PaperProps={{ sx: { borderRadius: 3 } }}>
       <DialogTitle id="leave-construction-settings-title">В настройках остались несохранённые изменения</DialogTitle>
-      <DialogContent>{saving ? 'Дождитесь завершения сохранения.' : 'При переходе изменения названия, направлений и команды будут потеряны.'}</DialogContent>
+      <DialogContent>{saving ? 'Дождитесь завершения сохранения.' : 'При переходе изменения команды будут потеряны.'}</DialogContent>
       <DialogActions sx={{ p: 2, flexWrap: 'wrap' }}>
         <Button onClick={leaveGuard.cancel}>Остаться в настройках</Button>
         <Button disabled={saving} onClick={() => { setBaseline(''); setDiscardOpen(false); onClose(); leaveGuard.leave(); }}>Уйти без сохранения</Button>

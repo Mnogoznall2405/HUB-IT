@@ -1,3 +1,10 @@
+import { useState } from 'react';
+import { useAssistantRoute } from '../../components/layout/AssistantOutlet';
+import { Box } from '@mui/material';
+import { TaskDiscussionUploadContext } from '../../components/chat/TaskDiscussionToolbarContext';
+import TaskQueue from './TaskQueue';
+import { useLocation } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
 import {
   getTransferActReminderLabel,
   isTransferActUploadTask,
@@ -6,12 +13,28 @@ import TasksDetailWorkspace from '../../components/hub/tasks/TasksDetailWorkspac
 import { useTasksDetailSlice, useTasksUiSlice } from './TasksPageContext';
 
 export default function TasksDetailPanel() {
+  const { user, hasPermission } = useAuth();
+  const { search } = useLocation();
+  const explicitTab = new URLSearchParams(search).get('task_tab');
   const ui = useTasksUiSlice();
   const detail = useTasksDetailSlice();
 
-  return (
+  const selected = new URLSearchParams(search).get('task')?.trim();
+  const current = String(detail.detailsTask?.id) === selected ? detail.detailsTask : null;
+  const desk = !ui.isMobile && detail.selectedTaskView === 'overview';
+  const [drafts] = useState(() => new Map());
+  const [uploading, setUploading] = useState(false);
+  const { dockWidth } = useAssistantRoute();
+  const workspace = (
     <TasksDetailWorkspace
-      task={detail.detailsTask}
+      key={JSON.stringify([user?.id, current?.id])}
+      drafts={drafts}
+      discussionUploading={uploading}
+      task={current}
+      viewer={user}
+      canWriteChat={hasPermission('chat.write')}
+      assistantAllowed={hasPermission('chat.ai.sandbox')}
+      defaultDiscussion={!explicitTab}
       loading={detail.detailsLoading}
       isMobile={ui.isMobile}
       ui={ui.ui}
@@ -54,13 +77,13 @@ export default function TasksDetailPanel() {
       onBackFromChecklist={detail.closeMobileTaskChecklist}
       onCopyLink={() => void detail.handleCopyTaskLink(
         detail.detailsTask?.id,
-        detail.selectedTaskTab,
+        !ui.isMobile && !explicitTab && detail.detailDiscussionEnabled ? undefined : detail.selectedTaskTab,
         detail.selectedTaskView,
       )}
       onShareLink={detail.nativeTaskShareAvailable
         ? () => void detail.handleShareTaskLink(
           detail.detailsTask,
-          detail.selectedTaskTab,
+          !ui.isMobile && !explicitTab && detail.detailDiscussionEnabled ? undefined : detail.selectedTaskTab,
           detail.selectedTaskView,
         )
         : undefined}
@@ -89,4 +112,17 @@ export default function TasksDetailPanel() {
       onCreateSubtask={detail.openSubtaskDialog}
     />
   );
+  return <Box sx={{ flex: 1, minHeight: 0, display: 'flex', containerType: 'inline-size', containerName: 'task-frame' }}>
+    <Box sx={{ flex: 1, minWidth: 0, display: 'flex', containerType: 'inline-size', containerName: 'task-desk',
+      '@container task-frame (min-width: 1260px)': desk && dockWidth ? { mr: `${dockWidth + 8}px` } : {} }}>
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex',
+        '@container task-desk (max-width: 1070px)': { flexDirection: 'column' } }}>
+        {desk && <TaskQueue current={current} selected={selected} viewer={user} onOpen={detail.openTaskById}
+          disabled={uploading || detail.detailsCommentSaving || detail.uploadingAttachment} />}
+        <TaskDiscussionUploadContext.Provider value={setUploading}>
+          {workspace}
+        </TaskDiscussionUploadContext.Provider>
+      </Box>
+    </Box>
+  </Box>;
 }
