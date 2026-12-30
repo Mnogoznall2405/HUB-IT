@@ -158,8 +158,8 @@ const ModernEquipmentCard = memo(function ModernEquipmentCard({
     />
   ) : null;
   const dept = readFirst(item, ['OWNER_DEPT', 'employee_dept'], '');
-  const status = readFirst(item, ['STATUS_DESCR', 'status_descr', 'DESCR'], '—');
-  const location = readFirst(item, ['LOCATION', 'location', 'PLACE'], '');
+  const status = readFirst(item, ['STATUS_DESCR', 'status_descr', 'status_name', 'status', 'DESCR'], '—');
+  const location = readFirst(item, ['LOCATION', 'location', 'location_name', 'LOCATION_NAME', 'PLACE'], '');
   const typeName = readFirst(item, ['TYPE_NAME', 'type_name'], '');
 
   const actionButtons = useMemo(

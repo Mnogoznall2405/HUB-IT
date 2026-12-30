@@ -31,7 +31,7 @@
 
 **Клиенты в репозитории:** браузерный web (адаптивный UI, PWA/web-push где включено), **Windows Desktop WPF/WebView2** (`desktop/`), **Expo Android** (`mobile-hub/`), Telegram-бот, Windows-агенты. Удалённый `mobile-android/` / Capacitor не восстанавливать.
 
-**Стек:** Python, FastAPI, React 18 + Vite, MUI, .NET 8 WPF + WebView2, SQL Server (`pyodbc`), PostgreSQL (app/chat/scan runtime), Telegram API, PM2 (Windows-сервер), PowerShell (агенты).
+**Стек:** Python, FastAPI, React 18 + Vite, MUI, .NET 8 WPF + WebView2, PostgreSQL (оборудование, app/chat/scan), SQL Server (`pyodbc`, прежний адаптер), Telegram API, PM2 (Windows-сервер), PowerShell (агенты).
 
 Новый обязательный Redis, Docker или брокер сообщений не добавлять без отдельного архитектурного решения пользователя. Существующие опциональные Redis-контуры не удалять и не считать обязательной инфраструктурой без проверки runtime.
 
@@ -49,7 +49,7 @@ Image_scan/
 │   │   ├── api/v1/       # REST-роутеры
 │   │   ├── services/     # Бизнес-логика
 │   │   ├── models/       # Pydantic
-│   │   └── database/     # SQL Server connection
+│   │   └── database/     # Каталоги оборудования и подключения к БД
 │   └── frontend/         # React + Vite, порт dev 5173
 │       └── src/
 │           ├── pages/    # Страницы (Database, ScanCenter, Mail, Chat, …)
@@ -98,7 +98,7 @@ flowchart LR
     Chat[Chat API :8002 / :8004]
     Inv[inventory_server]
     Scan[scan_server :8011]
-    SQL[(SQL Server ITINVENT)]
+    EquipmentPG[(PostgreSQL hubit_inventory)]
     PG[(PostgreSQL app/chat)]
     ScanDB[(PostgreSQL schema scan / SQLite dev fallback)]
     JSON[(data/*.json)]
@@ -108,9 +108,9 @@ flowchart LR
   Desktop --> API
   Mobile --> API
   Web -->|chat через IIS в split-режиме| Chat
-  TG --> SQL
+  TG --> EquipmentPG
   TG --> JSON
-  API --> SQL
+  API --> EquipmentPG
   API --> PG
   API --> JSON
   Chat --> PG
@@ -137,14 +137,17 @@ flowchart LR
 | Роутеры | `WEB-itinvent/backend/api/v1/*.py` |
 | Auth deps | `WEB-itinvent/backend/api/deps.py` |
 | Конфиг | `WEB-itinvent/backend/config.py`, корневой `.env` |
-| SQL Server | `WEB-itinvent/backend/database/connection.py` |
+| Каталоги оборудования PostgreSQL | `WEB-itinvent/backend/database/equipment_runtime.py`, `WEB-itinvent/backend/database/equipment_pg_reads.py` |
+| Прежний адаптер SQL Server | `WEB-itinvent/backend/database/connection.py` |
 | Сервисы | `WEB-itinvent/backend/services/` |
 
 **Префиксы API** (`/api/v1/…`): `auth`, `equipment`, `database`, `json`, `settings`, `networks`, `discovery`, `inventory`, `kb`, `mfu`, `hub`, `departments`, `ad-users`, `mail`, `vcs`, `ai-bots`, `tickets`, `address-book`, `chat` (если включён).
 
+
+**Оборудование на PostgreSQL.** Режим выбирает `backend/database/equipment_runtime.py`. Чтение и работу с документами обеспечивают `equipment_pg_reads.py` и `equipment_pg_documents.py`, запись — `equipment_pg_writes.py` и `backend/services/equipment_pg_*.py`. Для поиска филиала используйте пару `(db_id, branch_no)`. [Резервирование и проверка](../../scripts/itinvent_pilot/READINESS.md).
 **Мониторинг сетевого оборудования:** `/monitoring` → `src/pages/Monitoring.jsx` и `pages/monitoring/`; независимая загрузка и кеш истории — `useMonitoringHistory.js`. Качество ICMP-истории — `MonitoringQuality.jsx`; локальные изменения 22.10 используют отдельный executor ping, распределённое расписание и до 12 ICMP с учётом бюджета соединений. [Проверки и ограничения](NETWORK_MONITORING_RELIABILITY_RESULTS_2026-10-22.md). API `api/v1/monitoring.py` (`/api/v1/monitoring`) → `network_monitor_service.py` → `network_monitor_store.py`, модели `appdb/monitoring_models.py`. Прямой SNMP/ICMP — `network_monitor_probe.py`, расчёты — `network_monitor_calculations.py`. Фоновый цикл внутри backend, выключен по умолчанию; один владелец, отдельные ограниченные очереди и PostgreSQL advisory locks ICMP/SNMP, пробуждение по завершению задания. Подготовка истории использует ограниченный кеш в памяти backend. Связь с существующими `network_devices`, отдельные права `monitoring.read/manage`. Ускорение опубликовано 21.10; [замеры и ограничения](NETWORK_MONITORING_PERFORMANCE_RELEASE_2026-10-21.md). Миграция `20261015_0135`; `20261016_0137` добавляет `network_devices.monitoring_only` для скрытия отдельных карточек из «Сетей» с сохранением мониторинга (применение отдельно от кода). [Запуск и ограничения](NETWORK_MONITORING.md).
 
-**Фото оборудования, проверка и качество данных:** фото лежат в SQL Server `FILES`; отметки «проверено/отклонено» и автор загрузки — `equipment_photo_check_service.py` (`app.equipment_photo_checks`), очередь проверки — `equipment_photo_review_service.py`, уведомление загрузившему — `equipment_photo_notification_service.py`, панель качества данных — `equipment_quality_service.py`. Серийники с фото через LLM — `equipment_photo_ocr_service.py` (`app.equipment_photo_ocr`, миграция `20261015_0136`, флаг `EQUIPMENT_PHOTO_OCR_ENABLED`, по умолчанию выключен, платный; вердикт считается при чтении по текущему `ITEMS.SERIAL_NO`). Маршруты — `api/v1/equipment.py` (`/photos/*`, `/quality/*`), UI — `pages/database/EquipmentDetailPhotosPanel.jsx`, `EquipmentPhotoReviewDialog.jsx`, `EquipmentQualityDialog.jsx`.
+**Фото оборудования, проверка и качество данных:** фото каталога хранятся в PostgreSQL `pilot_import.files`; отметки «проверено/отклонено» и автор загрузки — `equipment_photo_check_service.py` (`app.equipment_photo_checks`), очередь проверки — `equipment_photo_review_service.py`, уведомление загрузившему — `equipment_photo_notification_service.py`, панель качества данных — `equipment_quality_service.py`. Серийники с фото через LLM — `equipment_photo_ocr_service.py` (`app.equipment_photo_ocr`, миграция `20261015_0136`, флаг `EQUIPMENT_PHOTO_OCR_ENABLED`, по умолчанию выключен, платный; вердикт считается при чтении по текущему `ITEMS.SERIAL_NO`). Маршруты — `api/v1/equipment.py` (`/photos/*`, `/quality/*`), UI — `pages/database/EquipmentDetailPhotosPanel.jsx`, `EquipmentPhotoReviewDialog.jsx`, `EquipmentQualityDialog.jsx`.
 
 OpenAPI в dev: `http://localhost:8001/docs`
 
@@ -257,7 +260,8 @@ Desktop использует WebView2 для web-портала и содерж�
 
 | Хранилище | Назначение | Путь / переменные |
 |-----------|------------|-------------------|
-| **SQL Server** | Основная БД оборудования (legacy ITINVENT) | `SQL_SERVER_*`, `DB_{ID}_*` |
+| **PostgreSQL `hubit_inventory`** | С 29.12.2026 рабочий источник всех четырёх каталогов ITINVENT, включая филиалы, карточки и файлы | `HUBIT_EQUIPMENT_BACKEND=postgresql`, `HUBIT_EQUIPMENT_DATABASE_URL` в защищённом профиле |
+| **SQL Server** | Прежний источник ITINVENT. Изменения в нём не поступают в HUB-IT | `SQL_SERVER_*`, `DB_{ID}_*` |
 | **PostgreSQL** | App-owned runtime (production) | `APP_DATABASE_URL`, `CHAT_DATABASE_URL` |
 | **JSON** | Перемещения, работы, кэши | `data/*.json` — [data/README.md](../../data/README.md) |
 | **PostgreSQL `scan`** | Scan Center runtime | `SCAN_DATABASE_URL` (fallback SQLite `data/scan_server/scan_server.db`) |
@@ -379,6 +383,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pm2\restart-backend.ps1
 | Mobile OpenCode | `mobile-hub/src/screens/ai/MobileOpenCodeScreen.tsx`, `mobile-hub/src/api/mobileOpenCode.ts`, web-маршрут `/mobile/opencode` в `WEB-itinvent/frontend/src/App.jsx`; единственное mobile-исключение из native-only навигации, без общего portal fallback |
 | Объекты ИТ (айтишник объекта, доступ по разделам) | `WEB-itinvent/backend/api/v1/it_objects.py`, `WEB-itinvent/backend/services/it_objects_service.py`, `WEB-itinvent/frontend/src/pages/ItObjects.jsx`, `ItObjectDetail.jsx`, `tests/test_it_objects.py`; объекты читаются из БД `OBJ-ITINVENT` (env `IT_OBJECTS_DB_ID`), таблицы `app.it_*` — миграция `20261027_0149`. Пароли объекта: связь запись↔объект в `app.it_object_password_links` (миграция `20261027_0150`, без неё хранилище работает, привязка отвечает 503), правила видимости в `password_vault_service.py` (`_access_context`, `_visibility_clause`, `_authorize_entry`), `tests/test_it_object_passwords.py`. Компьютеры объекта: `GET /api/v1/it-objects/{ref}/computers` читает хосты Inventory с привязкой `database_id`+`branch_no` объекта через `inventory.list_object_computers` (новых таблиц нет), доступ — раздел `computers`. Инвентарь объекта: `GET /api/v1/it-objects/{ref}/inventory` читает `ITEMS` филиала по `BRANCH_NO` (`equipment_db.get_equipment_by_branch_no`, запрос `QUERY_GET_EQUIPMENT_BY_BRANCH_NO`), доступ — раздел `inventory`. Журнал паролей объекта: `GET /api/v1/it-objects/{ref}/passwords/audit` (только `manage` раздела «Пароли»; в общий аудит админа эти записи не попадают) |
 | Scan Center | `WEB-itinvent/frontend/src/pages/ScanCenter.jsx`, `WEB-itinvent/frontend/src/api/scan*.js`, `scan_server/`, `documentation/technical/SCAN_ARCHITECTURE.md` |
+| Строительство, площадки и проекты 1С 3.0 | `WEB-itinvent/backend/api/v1/construction.py`, `services/construction_bsbf.py`, `frontend/src/pages/ConstructionObjects.jsx`, [источник и правила](ONE_C_INTEGRATION.md#площадки-строительства) |
 | 1С / склад | `integrations/1c/`, `documentation/technical/ONE_C_INTEGRATION.md`, `documentation/technical/DOCFLOW_1C_INTEGRATION.md` |
 | Отсутствия Документооборота | `backend/services/docflow_absence_reader.py`, `docflow_absence_service.py` (в `WEB-itinvent/`), `GET /api/v1/docflow/absences`; UI — `frontend/src/components/docflow/DocflowAbsencesPanel.jsx`. Персональный read-only COM bridge, флаг `DOCFLOW_ABSENCES_ENABLED=0` по умолчанию; задания остаются на DMService |
 | Telegram сценарий | `bot/handlers/<name>.py` |

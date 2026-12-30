@@ -550,7 +550,10 @@ export function useDatabaseDetailRuntime({
     setDetailSuccess('');
 
     try {
-      const updated = await equipmentAPI.updateByInvNo(detailModal.invNo, payload);
+      const revision = detailModal.data?.revision;
+      const updated = revision == null
+        ? await equipmentAPI.updateByInvNo(detailModal.invNo, payload)
+        : await equipmentAPI.updateByInvNo(detailModal.invNo, payload, revision);
       const nextForm = buildDetailFormState(updated);
       setDetailModal((prev) => ({ ...prev, data: updated, loading: false }));
       setDetailForm(nextForm);
@@ -572,7 +575,7 @@ export function useDatabaseDetailRuntime({
     } finally {
       setDetailSaving(false);
     }
-  }, [canDatabaseWrite, detailModal?.invNo, detailForm, detailInitialForm, onDataVersion, onRecentActivity, setAllEquipment]);
+  }, [canDatabaseWrite, detailModal?.invNo, detailModal.data?.revision, detailForm, detailInitialForm, onDataVersion, onRecentActivity, setAllEquipment]);
 
   const handleDetailEditKeyDown = useCallback((event) => {
     if (event.key !== 'Enter') return;

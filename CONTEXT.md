@@ -124,11 +124,11 @@ _Avoid_: обычная **Hub task** без контекста акта, **Ticke
 ### Хранилища данных
 
 **Equipment catalog (ITINVENT)**:
-Семейство учётных БД оборудования в **SQL Server**; источник истины для **Equipment record**.
-_Avoid_: PostgreSQL, **Shared JSON ledger**, «база» без имени
+Четыре каталога учёта оборудования в отдельной базе PostgreSQL `hubit_inventory`. Здесь хранятся **Equipment record** и справочники филиалов.
+_Avoid_: **App runtime store**, **Shared JSON ledger**, «база» без имени
 
 **ITINVENT database**:
-Конкретный именованный экземпляр **Equipment catalog** (`db_id` / `database_id` в конфиге и API): host + catalog, напр. основная или `ITINVENT2`.
+Логический каталог оборудования, обозначенный `db_id` или `database_id` в API. Рабочие идентификаторы — `ITINVENT`, `MSK-ITINVENT`, `OBJ-ITINVENT` и `SPB-ITINVENT`.
 _Avoid_: **App runtime store**, `hubit_chat`, «database» без `db_id`
 
 **Selected ITINVENT database**:
@@ -182,7 +182,7 @@ _Avoid_: «центр сканирования» в смысле инвента�
 ### Филиал и сеть
 
 **ITINVENT branch**:
-Филиал в **Equipment catalog**: `BRANCH_NO`, `BRANCH_NAME` в SQL Server.
+Филиал в **Equipment catalog**. В PostgreSQL `pilot_import.branches` его определяет пара `(db_id, branch_no)`. Поле `branch_name` хранит название. Номер может повторяться в разных каталогах.
 _Avoid_: **Network branch**, **Scan branch label** без уточнения
 
 **Network branch**:
@@ -229,7 +229,7 @@ _Avoid_: **Equipment record**, **Inventory host**
 - **Potential security incident** доступен только явно допущенным участникам закрытой очереди ИБ; общая роль `admin` не должна автоматически открывать содержание.
 - **Hub notification** ссылается на сущности Hub через `entity_type` / `entity_id`; не дублирует **Chat message**.
 - **Equipment record** живёт только в **Equipment catalog (ITINVENT)** в рамке **ITINVENT database**.
-- **Selected ITINVENT database** определяет, к какому SQL-подключению идут запросы equipment/database API и бота.
+- **Selected ITINVENT database** задаёт `db_id` для запросов API и бота в общей базе оборудования.
 - **Equipment transfer** (JSON) не обновляет **Equipment record**; смена учёта — отдельный процесс/SQL.
 - **Transfer act reminder** может ссылаться на **Hub task**; **Transfer act job** обрабатывает документы в PostgreSQL, не заменяя JSON-реестр перемещений.
 - **Windows-агент (inventory)** → **Inventory server** → сохранение **Inventory host** в **App runtime store** (часто через web/worker).
@@ -257,8 +257,8 @@ _Avoid_: **Equipment record**, **Inventory host**
 > **Dev:** «Куда падает отчёт agent.py?»  
 > **Эксперт:** На **Inventory server**, затем в **Inventory host** в app store — не в **Scan server** и не в JSON.
 
-> **Dev:** «Переключи базу на ITINVENT2.»  
-> **Эксперт:** Меняем **Selected ITINVENT database** (`db_id`), не `APP_DATABASE_URL`. PostgreSQL остаётся тем же **App runtime store**.
+> **Dev:** «Переключи базу на OBJ-ITINVENT.»<br>
+> **Эксперт:** Выбираем `db_id=OBJ-ITINVENT`. Подключения к базе оборудования и **App runtime store** остаются прежними.
 
 > **Dev:** «Нужна задача scan_now на филиал.»  
 > **Эксперт:** **Scan task** в **Scan server**, не **Hub task**. Фильтр — **Scan branch label**, не `BRANCH_NO`.
@@ -303,6 +303,8 @@ _Avoid_: **Equipment record**, **Inventory host**
 
 ## Documentation decisions
 
+- **2026-12-29:** после [перехода на PostgreSQL](scripts/itinvent_pilot/READINESS.md) термин **ITINVENT database** обозначает логический каталог в `hubit_inventory`.
+
 - **2026-05-26:** один корневой `CONTEXT.md` на весь монорепозиторий; без `CONTEXT-MAP.md` и без отдельных `*/CONTEXT.md`, пока команды не разойдутся по языку домена.
 - **2026-05-26:** **Hub task** и **Ticket** — разные доменные понятия; не смешивать термин «задача» без уточнения.
 - **2026-05-26:** **Unfound equipment** выведен; при ненаходе в ITINVENT — только сообщение, без JSON-реестра unfound.
@@ -315,5 +317,5 @@ _Avoid_: **Equipment record**, **Inventory host**
 - **2026-08-11:** сообщения ИБ до валидации называются возможными инцидентами и требуют закрытой ACL без автоматического admin-доступа к содержанию.
 - **2026-05-26:** справочник PostgreSQL — `documentation/technical/POSTGRES_APP_SCHEMA.md` (+ DDL snapshot); авто-обновление после Alembic, `SKIP_PG_SCHEMA_DOCS` в `.env`.
 - **2026-05-26:** перемещения: **Equipment transfer** (JSON) + **Transfer act job** (PG) + **Transfer act reminder** / **Hub task**; не смешивать с правкой **Equipment record** в SQL.
-- **2026-05-26:** **ITINVENT database** / **Selected ITINVENT database** — только SQL Server catalog; не путать с `APP_DATABASE_URL`.
+- **2026-05-26:** до перехода на PostgreSQL каталог ITINVENT соответствовал отдельной базе SQL Server.
 - **2026-05-26:** **Inventory server** (ingest) vs **Inventory host** (снимок в PG); чат vs **Hub notification**; кратко почта/MFU.

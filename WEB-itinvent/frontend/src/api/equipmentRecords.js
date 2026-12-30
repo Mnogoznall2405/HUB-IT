@@ -1,5 +1,10 @@
 import apiClient from './http';
 
+function revisionHeaders(revision) {
+  if (!/^\d+$/.test(String(revision))) throw new Error('Некорректная версия карточки');
+  return { 'If-Match': `"${revision}"` };
+}
+
 export const equipmentRecordsAPI = {
   getByInvNo: async (invNo) => {
     const response = await apiClient.get(`/equipment/${encodeURIComponent(String(invNo ?? ''))}`);
@@ -42,15 +47,21 @@ export const equipmentRecordsAPI = {
     return response.data;
   },
 
-  updateByInvNo: async (invNo, payload) => {
-    const response = await apiClient.patch(`/equipment/${invNo}`, payload);
+  updateByInvNo: async (invNo, payload, revision) => {
+    const url = `/equipment/${invNo}`;
+    const response = revision == null
+      ? await apiClient.patch(url, payload)
+      : await apiClient.patch(url, payload, { headers: revisionHeaders(revision) });
     return response.data;
   },
 
-  deleteByInvNo: async (invNo, { withHistory = false } = {}) => {
-    const response = withHistory
-      ? await apiClient.delete(`/equipment/${invNo}`, { params: { with_history: true } })
-      : await apiClient.delete(`/equipment/${invNo}`);
+  deleteByInvNo: async (invNo, { withHistory = false, revision } = {}) => {
+    const url = `/equipment/${invNo}`;
+    const config = withHistory ? { params: { with_history: true } } : {};
+    if (revision != null) config.headers = revisionHeaders(revision);
+    const response = withHistory || revision != null
+      ? await apiClient.delete(url, config)
+      : await apiClient.delete(url);
     return response.data;
   },
 

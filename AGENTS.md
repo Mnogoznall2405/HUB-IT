@@ -21,7 +21,7 @@ If docs contradict code or production facts, record the contradiction and verify
 ### Task intake and integration
 
 - Before implementation: read applicable rules, fetch and verify `origin/main`, read the current Issues/PRs and active assignments, check overlapping paths/contracts and dependencies, register the task with the coordinator, then record base SHA, allowed/forbidden scope, acceptance criteria and planned checks. Do not begin edits while a conflict is unresolved.
-- Use one authorized task branch and separate worktree per implementer. Do not switch, edit or clean another agent's worktree. Use the [coordination guide](.project/README.md) for task registration, sensitive areas, handoff and the integration queue.
+- Work in the current workspace by default, including on a detached HEAD. Do not create or request a new branch or worktree for routine changes. Create one only when the user explicitly asks. Check existing changes and isolate the task diff without overwriting other work. Do not switch, edit or clean another agent's worktree. Use the [coordination guide](.project/README.md) for task registration, sensitive areas, handoff and the integration queue.
 - Review the exact proposed merge result against current `main`, including checks for fixes lost during conflict resolution. Get independent review on the latest material diff. Never use blanket `ours`/`theirs`, force-push `main`, repeat an already integrated merge or start a competing consolidation.
 - Branch, commit, push and PR creation require task authorization. When requested, complete the requested GitHub steps using the CLI or authenticated API with the local credential helper; never print, persist or commit credentials. Merge requires separate owner authorization or an owner-approved merge policy. A merge does not authorize a release.
 
@@ -56,9 +56,11 @@ Never put passwords, tokens, cookies, private keys or connection strings in code
 
 ### SQL Server
 
-Source of truth for legacy ITINVENT and equipment. `pyodbc`: parameterized `?` queries only. Do not change the meaning of legacy fields/procedures without checking consumers.
+SQL Server is a legacy source. Changes there do not reach the live equipment catalogs. For legacy `pyodbc` code use parameterized `?` queries only. Check consumers before changing legacy fields or procedures.
 
 ### PostgreSQL
+
+- Since 2026-12-29, all four production ITINVENT catalogs use the separate PostgreSQL database `hubit_inventory`. For equipment and branch lookups use the deployed equipment profile (`HUBIT_EQUIPMENT_BACKEND=postgresql`, `HUBIT_EQUIPMENT_DATABASE_URL`). Keep `db_id` in all joins, including `(db_id, branch_no)`. The unconfigured `sqlserver` default in a checkout does not identify the live source. See [the cutover record](scripts/itinvent_pilot/READINESS.md).
 
 - Holds app/chat/scan runtime. Schema changes only via Alembic; no runtime `CREATE TABLE/INDEX` in the request path. Use the existing ORM/SQL abstraction and bound parameters.
 - Reserve new revisions with the coordinator before creating a migration. Validate each affected graph and the final merge result; see the [migration registry](.project/MIGRATION_REGISTRY.md).

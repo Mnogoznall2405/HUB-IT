@@ -132,6 +132,7 @@ from backend.services import transfer_act_job_service
 from backend.services import consumable_work_service
 from backend.services.transfer_act_reminder_service import transfer_act_reminder_service
 from backend.services.act_upload_service import (
+    ActTransactionLogFullError,
     DraftNotFoundError,
     DraftValidationError,
     DuplicateActError,
@@ -3796,6 +3797,8 @@ async def commit_uploaded_act(
             db_id=db_id,
             committed_by=committed_by,
         )
+    except ActTransactionLogFullError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except DraftNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DuplicateActError as exc:

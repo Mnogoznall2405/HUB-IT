@@ -9,20 +9,19 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from threading import Lock
 from time import monotonic
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
-# A query with many hits makes even the server-side pass scan up to `budget`
-# matching items — an item budget alone stretches the request past the
-# client's 30s timeout, so the whole scan (server pass + unfiltered
-# supplement sweep) shares one wall-clock budget. The unrestricted tail that
-# only covers Cc/display_to gaps gets a smaller slice of it.
+# Exchange-filtered pages and any fallback share a wall-clock budget.
+# Only local scans and unpaged aggregation need a fixed item window.
 _SEARCH_SCAN_SECONDS = 15.0
 _SUPPLEMENT_SCAN_SECONDS = 6.0
 # Parallel FindItem batch workers for all-folders scans. Bounded: EWS
 # throttling and the shared protocol session dislike heavy fan-out.
 _MULTI_FOLDER_WORKERS = 4
+# exchangelib's default FindItem page and GetItem chunk each hold 100 rows.
+_EWS_PAGE_SIZE = 100
 
 
 def _normalize_text(value: Any, default: str = "") -> str:
@@ -261,6 +260,29 @@ def scan_search_folders(
     }
 
     needed = max(0, int(page_window or 0))
+    # Align reads with one FindItem/GetItem page. Even when the lookahead
+    # timestamp is tied we must check the deadline before the next page.
+    ordered_limit = min(batch_size, _EWS_PAGE_SIZE, needed + 1)
+
+    def _paged_search(active: Any) -> bool:
+        # Only page through text matches. Other restrictions (e.g. a date
+        # range on the SMTP supplement) can still cover the whole mailbox.
+        return (
+            active is not None and needed > 0 and time_budget_seconds > 0
+            and (active is quick or (quick is None and bool(subject or filters.get("body_filter"))))
+        )
+
+    def _ordered_stream(queryset: Any, active: Any, limit: int, *, filtered: bool = False) -> Iterator[Any]:
+        if active is not None and not filtered:
+            queryset = queryset.filter(active)
+        if _paged_search(active) and limit < _EWS_PAGE_SIZE:
+            # islice alone does not bound the first FindItem / GetItem calls.
+            # Keep both page sizes aligned when complex fields need hydration.
+            if hasattr(queryset, "page_size"):
+                queryset.page_size = limit
+            if hasattr(queryset, "chunk_size"):
+                queryset.chunk_size = limit
+        return iter(queryset)
 
     def _received_dt(item: Any) -> datetime | None:
         return getattr(item, "datetime_received", None) or getattr(item, "datetime_created", None)
@@ -278,19 +300,22 @@ def scan_search_folders(
             for folder, key in scan_targets if not isinstance(folder, Exception)
         )
         scanned = 0
-        capped = False
-        while pending and scanned < budget and (deadline is None or monotonic() < deadline):
+        limited = False
+        local_reads = 0
+        while pending and (deadline is None or monotonic() < deadline):
             folder, key, item_iter, active, accepted, boundary = pending.popleft()
-            # Give the remaining folders a first page before a large inbox can consume the budget.
-            limit = min(batch_size, max(1, (budget - scanned) // (1 + len(pending))))
+            if _paged_search(active):
+                limit = ordered_limit
+            elif local_reads < budget:
+                limit = min(batch_size, max(1, (budget - local_reads) // (1 + len(pending))))
+            else:
+                limited = True
+                continue
             try:
                 if item_iter is None:
-                    queryset = folder_queryset(folder, key)
-                    if active is not None:
-                        queryset = queryset.filter(active)
                     # ``qs[a:b]`` yields whole server pages and, on an already
                     # consumed queryset, may return nothing — iterate instead.
-                    item_iter = iter(queryset)
+                    item_iter = _ordered_stream(folder_queryset(folder, key), active, limit)
                 page = list(itertools.islice(item_iter, limit))
             except Exception as exc:
                 if active is not None:
@@ -305,6 +330,8 @@ def scan_search_folders(
                 continue
 
             scanned += len(page)
+            if not _paged_search(active):
+                local_reads += len(page)
             if not page:
                 readable.add(key)
             for item in page:
@@ -332,10 +359,9 @@ def scan_search_folders(
                     and tail is not None
                     and tail < boundary
                 ):
-                    capped = True
-                else:
-                    pending.append((folder, key, item_iter, active, accepted, boundary))
-        return scanned, bool(pending) or capped
+                    continue
+                pending.append((folder, key, item_iter, active, accepted, boundary))
+        return scanned, bool(pending) or limited
 
     def _match_scanned(item: Any, key: str) -> bool:
         identity = (key, getattr(item, "id", None) or id(item))
@@ -344,13 +370,31 @@ def scan_search_folders(
             return True
         return False
 
+    def _run_workers(worker, count, deadline, lock, state) -> None:
+        threads = [
+            threading.Thread(target=worker, name=f"mail-scan-{index}", daemon=True)
+            for index in range(count)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            # One grace period for all in-flight Exchange calls, including
+            # any ordered re-read after a batch, not five seconds per worker.
+            timeout = None if deadline is None else max(0.0, deadline + 5.0 - monotonic())
+            thread.join(timeout=timeout)
+        with lock:
+            # Blocking I/O can outlive the request. Freeze the accumulators
+            # under the same lock used to publish each completed page.
+            state["closed"] = True
+            if any(thread.is_alive() for thread in threads):
+                state["limited"] = True
+
     def scan_batches(restriction: Any, *, deadline: float | None) -> tuple[int, list[tuple[Any, str]], bool]:
         """One FindItem per batch of folders instead of one per folder.
 
-        Pages are independent offset slices pulled from a small worker pool —
-        a fresh queryset per slice avoids the consumed-queryset pitfalls and
-        lets a single batch fan out its reads. Batches that reject the
-        restriction or a page fall back to the per-folder pass.
+        A FolderCollection returns separately sorted folder pages, not one
+        global timeline. Keep sparse batches together, but split a full
+        text-search page into ordered streams to bound reads per folder.
         """
         batch_size_folders = max(1, int(multi_folder_batch))
         mail_targets = [(f, k) for f, k in targets if not isinstance(f, Exception)]
@@ -360,72 +404,53 @@ def scan_search_folders(
         ]
         if not batches:
             return 0, [], False
-        state = {"scanned": 0, "limited": False}
+        state = {"scanned": 0, "limited": False, "closed": False}
         lock = Lock()
-        exhausted = [False] * len(batches)
-        failed_indexes: set[int] = set()
         failed: list[tuple[Any, str]] = []
+        split_folders: list[tuple[Any, str]] = []
+        probe_items: list[tuple[Any, str]] = []
+        paged = _paged_search(restriction)
         iterators: dict[int, Any] = {}
         work: queue.Queue[int] = queue.Queue()
         for batch_index in range(len(batches)):
             work.put(batch_index)
 
-        def _stop_all(reason_limited: bool) -> None:
-            with lock:
-                exhausted[:] = [True] * len(batches)
-                if reason_limited:
-                    state["limited"] = True
-
         def _worker() -> None:
             while True:
                 try:
-                    batch_index = work.get(timeout=0.05)
+                    batch_index = work.get_nowait()
                 except queue.Empty:
-                    if all(exhausted):
-                        return
-                    if deadline is not None and monotonic() >= deadline:
-                        _stop_all(True)
-                        return
-                    continue
+                    # The worker that requeues a page can consume it itself.
+                    return
                 batch = batches[batch_index]
                 batch_keys = {k for _, k in batch}
                 with lock:
-                    if exhausted[batch_index]:
-                        continue
-                    remaining = budget - state["scanned"]
-                if remaining <= 0:
-                    _stop_all(True)
-                    continue
-                if deadline is not None and monotonic() >= deadline:
-                    _stop_all(True)
-                    continue
+                    if state["closed"]:
+                        return
+                    remaining = ordered_limit if paged else budget - state["scanned"]
+                    if remaining <= 0 or (deadline is not None and monotonic() >= deadline):
+                        state["limited"] = True
+                        return
                 limit = min(batch_size, max(1, remaining))
                 try:
-                    if batch_index not in iterators:
+                    item_iter = iterators.get(batch_index)
+                    if item_iter is None:
                         # ``qs[a:b]`` on a FolderCollection cannot seek — offset
                         # slices silently return an empty tail — so pages must
                         # stream through one iterator per batch. Tasks of a
                         # batch chain never overlap: the next page task is
                         # enqueued only after the current one finished.
                         queryset = multi_folder_queryset([f for f, _ in batch], restriction)
-                        iterators[batch_index] = iter(queryset)
-                    page = list(itertools.islice(iterators[batch_index], limit))
+                        item_iter = _ordered_stream(queryset, restriction, limit, filtered=True)
+                    page = list(itertools.islice(item_iter, limit))
                 except Exception as exc:
                     logger.warning("mail.search multi-folder page failed error_type=%s", type(exc).__name__)
                     with lock:
-                        if batch_index not in failed_indexes:
-                            failed_indexes.add(batch_index)
-                            failed.extend(batch)
-                        exhausted[batch_index] = True
+                        if state["closed"]:
+                            return
+                        failed.extend(batch)
                     continue
-                if not page:
-                    with lock:
-                        exhausted[batch_index] = True
-                        readable.update(batch_keys)
-                    continue
-                with lock:
-                    state["scanned"] += len(page)
-                resolved = 0
+                resolved = []
                 for item in page:
                     if isinstance(item, Exception):
                         continue
@@ -433,39 +458,46 @@ def scan_search_folders(
                     key = key_by_folder_id.get(_normalize_text(parent_id))
                     if key is None:
                         key = next(iter(batch_keys)) if len(batch_keys) == 1 else None
-                    if key is None:
+                    if key in batch_keys:
+                        resolved.append((item, key))
+                incomplete = len(resolved) != len(page)
+                with lock:
+                    if state["closed"]:
+                        return
+                    state["scanned"] += len(page)
+                    if paged and (len(page) == limit or incomplete):
+                        # Merge probes after the ordered pass so duplicate
+                        # hits still count toward its per-folder boundary.
+                        probe_items.extend(resolved)
+                        split_folders.extend(batch)
                         continue
-                    resolved += 1
-                    with lock:
+                    for item, key in resolved:
                         readable.add(key)
                         _match_scanned(item, key)
-                if resolved == 0 and any(not isinstance(item, Exception) for item in page):
-                    # parent_folder_id could not be mapped back — re-scan the
-                    # batch per folder rather than silently dropping matches.
-                    with lock:
-                        if batch_index not in failed_indexes:
-                            failed_indexes.add(batch_index)
-                            failed.extend(batch)
-                        exhausted[batch_index] = True
-                    continue
-                if len(page) < limit:
-                    with lock:
-                        exhausted[batch_index] = True
+                    if incomplete:
+                        # A single failed folder or unmapped parent can hide
+                        # hits even when other rows were resolved successfully.
+                        failed.extend(batch)
+                        continue
+                    if len(page) < limit:
                         readable.update(batch_keys)
-                else:
-                    work.put(batch_index)
+                    else:
+                        iterators[batch_index] = item_iter
+                        work.put(batch_index)
 
-        workers = _MULTI_FOLDER_WORKERS
-        threads = [
-            threading.Thread(target=_worker, name=f"mail-scan-{index}", daemon=True)
-            for index in range(workers)
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=(max(0.0, deadline - monotonic()) + 5.0) if deadline is not None else None)
-        if any(thread.is_alive() for thread in threads):
-            _stop_all(True)
+        _run_workers(_worker, _MULTI_FOLDER_WORKERS, deadline, lock, state)
+        if split_folders:
+            extra, dropped, limited = scan_parallel(
+                restriction, supplement_follows=restriction is quick and supplement_needed,
+                deadline=deadline, subset=split_folders,
+            )
+            state["scanned"] += extra
+            failed.extend(dropped)
+            state["limited"] = state["limited"] or limited
+            # Keep usable hits even if the deadline prevented the re-read.
+            for item, key in probe_items:
+                readable.add(key)
+                _match_scanned(item, key)
         return state["scanned"], failed, state["limited"]
 
     def scan_parallel(
@@ -491,7 +523,7 @@ def scan_search_folders(
         folders = [(f, k) for f, k in scan_targets if not isinstance(f, Exception)]
         if not folders:
             return 0, [], False
-        state = {"scanned": 0, "limited": False, "folders_left": len(folders)}
+        state = {"scanned": 0, "local_reads": 0, "limited": False, "closed": False, "folders_left": len(folders)}
         lock = Lock()
         failed: list[tuple[Any, str]] = []
         errors: list[BaseException] = []
@@ -504,120 +536,100 @@ def scan_search_folders(
         for index in range(len(folders)):
             work.put(index)
 
-        def _finish() -> None:
-            with lock:
-                state["folders_left"] -= 1
-
         def _scan_page(index: int) -> None:
             folder, key = folders[index]
             own = folder_state[index]
+            paged = _paged_search(own["active"])
             with lock:
-                remaining = budget - state["scanned"]
+                if state["closed"]:
+                    return
+                remaining = budget - state["local_reads"]
                 folders_left = state["folders_left"]
-            if remaining <= 0 or (deadline is not None and monotonic() >= deadline):
-                with lock:
+                if (not paged and remaining <= 0) or (deadline is not None and monotonic() >= deadline):
                     state["limited"] = True
-                _finish()
-                return
-            if own["pages"] == 0:
+                    state["folders_left"] -= 1
+                    return
+            if paged:
+                limit = ordered_limit
+            elif own["pages"] == 0:
                 # The first page of every folder gets a fair share so each
                 # folder is touched before the budget can be consumed.
                 limit = min(batch_size, max(1, remaining // max(1, folders_left)))
             else:
                 limit = min(batch_size, max(1, remaining))
             try:
-                if index not in iterators:
-                    queryset = folder_queryset(folder, key)
-                    if own["active"] is not None:
-                        queryset = queryset.filter(own["active"])
-                    iterators[index] = iter(queryset)
-                page = list(itertools.islice(iterators[index], limit))
+                item_iter = iterators.get(index)
+                if item_iter is None:
+                    item_iter = _ordered_stream(folder_queryset(folder, key), own["active"], limit)
+                page = list(itertools.islice(item_iter, limit))
             except Exception as exc:
                 if own["active"] is not None:
                     logger.warning("mail.search server-side filter failed error_type=%s", type(exc).__name__)
-                    if not supplement_follows:
-                        # Retry the folder unfiltered — its state resets, and
-                        # the requeued task lands behind the other folders.
-                        own.update({"active": None, "accepted": 0, "boundary": None, "pages": 0})
-                        iterators.pop(index, None)
-                        work.put(index)
-                        return
-                    with lock:
-                        failed.append((folder, key))
-                    _finish()
-                    return
-                elif not all_scope:
-                    raise
-                else:
-                    with lock:
-                        skipped[key] = exc
+                elif all_scope:
                     logger.warning("mail.search folder scan failed error_type=%s", type(exc).__name__)
-                    _finish()
-                    return
+                with lock:
+                    if state["closed"]:
+                        return
+                    if own["active"] is not None:
+                        if not supplement_follows:
+                            # Retry the folder unfiltered behind the other folders.
+                            own.update({"active": None, "accepted": 0, "boundary": None, "pages": 0})
+                            iterators.pop(index, None)
+                            work.put(index)
+                            return
+                        failed.append((folder, key))
+                    elif not all_scope:
+                        raise
+                    else:
+                        skipped[key] = exc
+                    state["folders_left"] -= 1
+                return
             with lock:
+                if state["closed"]:
+                    return
                 state["scanned"] += len(page)
-            own["pages"] += 1
-            for item in page:
-                if isinstance(item, Exception):
-                    if not supplement_follows:
-                        with lock:
+                if not paged:
+                    state["local_reads"] += len(page)
+                own["pages"] += 1
+                for item in page:
+                    if isinstance(item, Exception):
+                        if not supplement_follows:
                             skipped[key] = item
-                    continue
-                with lock:
+                        continue
                     readable.add(key)
-                    matched = _match_scanned(item, key)
-                if matched:
-                    own["accepted"] += 1
-                    if own["accepted"] == needed:
-                        own["boundary"] = _received_dt(item)
-            if len(page) < limit:
-                _finish()
-                return
-            tail = _received_dt(page[-1])
-            if (
-                needed
-                and own["accepted"] >= needed
-                and own["boundary"] is not None
-                and tail is not None
-                and tail < own["boundary"]
-            ):
-                with lock:
-                    state["limited"] = True
-                _finish()
-                return
-            work.put(index)
+                    if _match_scanned(item, key):
+                        own["accepted"] += 1
+                        if own["accepted"] == needed:
+                            own["boundary"] = _received_dt(item)
+                tail = _received_dt(page[-1]) if page else None
+                if len(page) < limit or (
+                    needed
+                    and own["accepted"] >= needed
+                    and own["boundary"] is not None
+                    and tail is not None
+                    and tail < own["boundary"]
+                ):
+                    state["folders_left"] -= 1
+                    return
+                iterators[index] = item_iter
+                work.put(index)
 
         def _worker() -> None:
             while True:
                 try:
-                    index = work.get(timeout=0.05)
+                    index = work.get_nowait()
                 except queue.Empty:
-                    if state["folders_left"] <= 0:
-                        return
-                    if deadline is not None and monotonic() >= deadline:
-                        with lock:
-                            state["limited"] = True
-                        return
-                    continue
+                    return
                 try:
                     _scan_page(index)
                 except BaseException as exc:
                     with lock:
-                        errors.append(exc)
+                        if not state["closed"]:
+                            errors.append(exc)
                     return
 
         workers = min(_MULTI_FOLDER_WORKERS, len(folders))
-        threads = [
-            threading.Thread(target=_worker, name=f"mail-scan-{index}", daemon=True)
-            for index in range(workers)
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=(max(0.0, deadline - monotonic()) + 5.0) if deadline is not None else None)
-        if any(thread.is_alive() for thread in threads):
-            with lock:
-                state["limited"] = True
+        _run_workers(_worker, workers, deadline, lock, state)
         if errors:
             raise errors[0]
         return state["scanned"], failed, state["limited"]
@@ -657,7 +669,7 @@ def scan_search_folders(
         # An unrestricted sweep only fills Cc/display_to gaps: cap its slice so
         # it cannot stall the response on a large mailbox.
         common_deadline = deadline
-        if common is None and deadline is not None and _SUPPLEMENT_SCAN_SECONDS > 0:
+        if (quick is not None or common is None) and deadline is not None and _SUPPLEMENT_SCAN_SECONDS > 0:
             common_deadline = min(deadline, monotonic() + _SUPPLEMENT_SCAN_SECONDS)
         if use_batch:
             scanned, common_failed, more_limited = scan_batches(common, deadline=common_deadline)

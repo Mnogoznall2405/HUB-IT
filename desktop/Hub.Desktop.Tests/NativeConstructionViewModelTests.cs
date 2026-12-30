@@ -189,7 +189,7 @@ public sealed class NativeConstructionViewModelTests
         Assert.Equal("grp-1", project.ObjectRef);
         // Как в вебе: detail/requests идут по managed_object_id || object_ref.
         Assert.Equal("managed:17", project.DetailKey);
-        Assert.Equal("Объект", project.KindLabel);
+        Assert.Equal("Площадка", project.KindLabel);
         Assert.Equal("info", project.KindTone);
         Assert.Equal("Общий контур", model.Items[1].KindLabel);
         Assert.Equal("Требует разбора", model.Items[2].KindLabel);
@@ -257,7 +257,7 @@ public sealed class NativeConstructionViewModelTests
 
     [Theory]
     [InlineData("general", "general", "Заявки общего назначения")]
-    [InlineData("unassigned", "unassigned", "не заполнена номенклатурная группа")]
+    [InlineData("unassigned", "unassigned", "Проверьте проект и группу склада")]
     public async Task NonProjectObjectShowsNoticeWithoutDetailOrRequestsCalls(
         string objectRef,
         string kind,

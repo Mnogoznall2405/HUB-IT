@@ -69,12 +69,12 @@
                                  HorizontalAlignment="Left"
                                  Style="{StaticResource HubTextBoxStyle}"
                                  Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                                 AutomationProperties.Name="Поиск объекта или заявки строительства" />
+                                 AutomationProperties.Name="Поиск площадки, проекта или заявки строительства" />
                         <TextBlock Margin="13,0,0,0"
                                    VerticalAlignment="Center"
                                    IsHitTestVisible="False"
                                    Foreground="{DynamicResource HubTextSecondaryBrush}"
-                                   Text="Объект или заявка…">
+                                   Text="Площадка, проект или заявка…">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed" />
@@ -98,20 +98,14 @@
                                   IsChecked="{Binding IsKindProject, Mode=OneWay}"
                                   Command="{Binding SelectKindCommand}"
                                   CommandParameter="project"
-                                  Content="Объекты"
-                                  AutomationProperties.Name="Показать объекты строительства" />
-                    <ToggleButton Style="{StaticResource HubChipToggleStyle}"
-                                  IsChecked="{Binding IsKindGeneral, Mode=OneWay}"
-                                  Command="{Binding SelectKindCommand}"
-                                  CommandParameter="general"
-                                  Content="Общие"
-                                  AutomationProperties.Name="Показать общие заявки" />
+                                  Content="Площадки"
+                                  AutomationProperties.Name="Показать площадки строительства" />
                     <ToggleButton Style="{StaticResource HubChipToggleStyle}"
                                   IsChecked="{Binding IsKindUnassigned, Mode=OneWay}"
                                   Command="{Binding SelectKindCommand}"
                                   CommandParameter="unassigned"
-                                  Content="Без группы"
-                                  AutomationProperties.Name="Показать заявки без номенклатурной группы" />
+                                  Content="Без площадки"
+                                  AutomationProperties.Name="Показать заявки без площадки" />
                     <ProgressBar Margin="10,0,0,0"
                                  Width="80"
                                  Height="3"
@@ -181,7 +175,7 @@
                        Text="{Binding LastUpdatedText}" />
         </StackPanel>
 
-        <!-- Список объектов | карточка объекта -->
+        <!-- Список площадок | карточка площадки -->
         <Grid Grid.Row="3" Margin="20,14,20,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="360" MinWidth="300" />
@@ -189,12 +183,12 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Список объектов строительства -->
+            <!-- Список площадок строительства -->
             <Grid Grid.Column="0">
                 <ListBox Style="{StaticResource HubListBoxStyle}"
                          ItemsSource="{Binding Items}"
                          SelectedItem="{Binding SelectedObject}"
-                         AutomationProperties.Name="Список объектов строительства">
+                         AutomationProperties.Name="Список площадок строительства">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <StackPanel AutomationProperties.Name="{Binding AutomationName}">
@@ -241,13 +235,13 @@
                     <TextBlock HorizontalAlignment="Center"
                                FontSize="16"
                                FontWeight="SemiBold"
-                               Text="Нет объектов строительства" />
+                               Text="Нет площадок строительства" />
                     <TextBlock Margin="0,6,0,0"
                                HorizontalAlignment="Center"
                                Style="{StaticResource HubMutedTextStyle}"
                                TextWrapping="Wrap"
                                TextAlignment="Center"
-                               Text="Объекты появятся после привязки номенклатурных групп 1С или измените условия поиска." />
+                               Text="Площадки формируются по заявкам 1С 3.0. Проверьте условия поиска." />
                 </StackPanel>
             </Grid>
 
@@ -257,7 +251,7 @@
                           Background="Transparent"
                           AutomationProperties.Name="Разделитель списка и карточки строительства" />
 
-            <!-- Карточка объекта -->
+            <!-- Карточка площадки -->
             <Border Grid.Column="2"
                     Background="{DynamicResource HubSurfaceBrush}"
                     BorderBrush="{DynamicResource HubBorderDimBrush}"
@@ -270,11 +264,11 @@
                         <TextBlock HorizontalAlignment="Center"
                                    FontSize="16"
                                    FontWeight="SemiBold"
-                                   Text="Объект не выбран" />
+                                   Text="Площадка не выбрана" />
                         <TextBlock Margin="0,6,0,0"
                                    HorizontalAlignment="Center"
                                    Style="{StaticResource HubMutedTextStyle}"
-                                   Text="Выберите объект в списке слева." />
+                                   Text="Выберите площадку в списке слева." />
                     </StackPanel>
 
                     <ProgressBar Height="3"
@@ -284,12 +278,12 @@
                                  Foreground="{DynamicResource HubAccentBrush}"
                                  Background="{DynamicResource HubSurfaceRaisedBrush}"
                                  Visibility="{Binding IsDetailLoading, Converter={StaticResource BoolToVisibility}}"
-                                 AutomationProperties.Name="Индикатор загрузки карточки объекта" />
+                                 AutomationProperties.Name="Индикатор загрузки карточки площадки" />
 
                     <StackPanel HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
                                 Visibility="{Binding HasDetailError, Converter={StaticResource BoolToVisibility}}"
-                                AutomationProperties.Name="Ошибка карточки объекта">
+                                AutomationProperties.Name="Ошибка карточки площадки">
                         <TextBlock HorizontalAlignment="Center"
                                    Foreground="{DynamicResource HubErrorTextBrush}"
                                    Text="{Binding DetailErrorText}"
@@ -299,7 +293,7 @@
                                 Style="{StaticResource HubGhostButtonStyle}"
                                 Command="{Binding RetryDetailCommand}"
                                 Content="Повторить"
-                                AutomationProperties.Name="Повторить загрузку карточки объекта" />
+                                AutomationProperties.Name="Повторить загрузку карточки площадки" />
                     </StackPanel>
 
                     <Grid Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}">
@@ -379,7 +373,7 @@
                                     </Border>
                                 </WrapPanel>
 
-                                <!-- Уведомление для «Общий контур»/«Без группы» -->
+                                <!-- Уведомление для «Общий контур»/«Без площадки» -->
                                 <Border Style="{StaticResource SectionPanelStyle}"
                                         local:HubTone.Value="{Binding Detail.KindTone}"
                                         Visibility="{Binding Detail.HasNotice, Converter={StaticResource BoolToVisibility}}">
@@ -389,16 +383,16 @@
                                                TextWrapping="Wrap" />
                                 </Border>
 
-                                <!-- Направления (номенклатурные группы 1С) -->
+                                <!-- Проекты 1С 3.0 -->
                                 <Border Style="{StaticResource SectionPanelStyle}"
                                         Visibility="{Binding Detail.HasDirections, Converter={StaticResource BoolToVisibility}}">
                                     <StackPanel>
                                         <TextBlock FontSize="14"
                                                    FontWeight="SemiBold"
-                                                   Text="Направления" />
+                                                   Text="Проекты 1С 3.0" />
                                         <ItemsControl Margin="0,8,-10,0"
                                                       ItemsSource="{Binding Detail.Directions}"
-                                                      AutomationProperties.Name="Направления">
+                                                      AutomationProperties.Name="Проекты 1С 3.0">
                                             <ItemsControl.ItemContainerStyle>
                                                 <Style TargetType="ContentPresenter">
                                                     <Setter Property="AutomationProperties.Name" Value="{Binding AutomationName}" />
@@ -443,16 +437,16 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Команда объекта -->
+                                <!-- Команда площадки -->
                                 <Border Style="{StaticResource SectionPanelStyle}"
                                         Visibility="{Binding Detail.HasTeam, Converter={StaticResource BoolToVisibility}}">
                                     <StackPanel>
                                         <TextBlock FontSize="14"
                                                    FontWeight="SemiBold"
-                                                   Text="Команда объекта" />
+                                                   Text="Команда площадки" />
                                         <ItemsControl Margin="0,6,0,0"
                                                       ItemsSource="{Binding Detail.Team}"
-                                                      AutomationProperties.Name="Команда объекта">
+                                                      AutomationProperties.Name="Команда площадки">
                                             <ItemsControl.ItemContainerStyle>
                                                 <Style TargetType="ContentPresenter">
                                                     <Setter Property="AutomationProperties.Name" Value="{Binding FullName}" />
@@ -481,7 +475,7 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Заявки объекта -->
+                                <!-- Заявки площадки -->
                                 <Border Style="{StaticResource SectionPanelStyle}"
                                         Visibility="{Binding Detail.IsProject, Converter={StaticResource BoolToVisibility}}">
                                     <StackPanel>
@@ -501,7 +495,7 @@
                                                          Foreground="{DynamicResource HubAccentBrush}"
                                                          Background="{DynamicResource HubSurfaceRaisedBrush}"
                                                          Visibility="{Binding IsRequestsLoading, Converter={StaticResource BoolToVisibility}}"
-                                                         AutomationProperties.Name="Индикатор загрузки заявок объекта" />
+                                                         AutomationProperties.Name="Индикатор загрузки заявок площадки" />
                                         </Grid>
                                         <TextBlock Margin="0,4,0,0"
                                                    FontSize="12"
@@ -521,7 +515,7 @@
                                                     Style="{StaticResource HubGhostButtonStyle}"
                                                     Command="{Binding RetryRequestsCommand}"
                                                     Content="Повторить"
-                                                    AutomationProperties.Name="Повторить загрузку заявок объекта" />
+                                                    AutomationProperties.Name="Повторить загрузку заявок площадки" />
                                         </StackPanel>
 
                                         <TextBlock Margin="0,8,0,0"
@@ -532,7 +526,7 @@
 
                                         <ItemsControl Margin="0,8,0,0"
                                                       ItemsSource="{Binding Requests}"
-                                                      AutomationProperties.Name="Список заявок объекта">
+                                                      AutomationProperties.Name="Список заявок площадки">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
                                                     <Border Margin="0,0,0,8"
@@ -631,7 +625,7 @@
                                                 Command="{Binding LoadMoreRequestsCommand}"
                                                 Content="Показать ещё"
                                                 Visibility="{Binding HasMoreRequests, Converter={StaticResource BoolToVisibility}}"
-                                                AutomationProperties.Name="Показать ещё заявки объекта" />
+                                                AutomationProperties.Name="Показать ещё заявки площадки" />
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -641,15 +635,15 @@
             </Border>
         </Grid>
 
-        <!-- Подвал: «показать ещё» объектов -->
+        <!-- Подвал: «показать ещё» площадок -->
         <Border Grid.Row="4"
                 Margin="20,0,20,12"
                 Visibility="{Binding HasMore, Converter={StaticResource BoolToVisibility}}">
             <Button HorizontalAlignment="Left"
                     Style="{StaticResource HubGhostButtonStyle}"
                     Command="{Binding LoadMoreCommand}"
-                    Content="Показать ещё объекты"
-                    AutomationProperties.Name="Показать ещё объекты строительства" />
+                    Content="Показать ещё площадки"
+                    AutomationProperties.Name="Показать ещё площадки строительства" />
         </Border>
     </Grid>
 </UserControl>

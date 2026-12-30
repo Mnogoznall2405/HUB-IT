@@ -56,9 +56,11 @@ export function useDatabaseDeleteEquipment({
     setDeleteLoading(true);
     setDeleteError('');
     try {
-      await (withHistory
-        ? equipmentAPI.deleteByInvNo(invNo, { withHistory: true })
-        : equipmentAPI.deleteByInvNo(invNo));
+      const revision = deleteTarget?.item?.revision;
+      const options = withHistory ? { withHistory: true } : {};
+      if (revision != null) options.revision = revision;
+      if (withHistory || revision != null) await equipmentAPI.deleteByInvNo(invNo, options);
+      else await equipmentAPI.deleteByInvNo(invNo);
       setAllEquipment?.((prev) => removeItemFromGrouped(prev, invNo));
       setFilteredData?.((prev) => (prev === null ? prev : removeItemFromGrouped(prev, invNo)));
       setSelectedItems?.((prev) => prev.filter((value) => String(value || '').trim() !== invNo));
@@ -88,6 +90,7 @@ export function useDatabaseDeleteEquipment({
     }
   }, [
     deleteTarget?.invNo,
+    deleteTarget?.item?.revision,
     detailInvNo,
     canDeleteEquipment,
     canDeleteEquipmentWithHistory,

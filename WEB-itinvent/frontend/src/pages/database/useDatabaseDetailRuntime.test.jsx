@@ -232,6 +232,24 @@ describe('useDatabaseDetailRuntime', () => {
     expect(allEquipment.value.HQ.Office).toHaveLength(2);
   });
 
+  it('keeps unsaved input when a concurrent update invalidates the displayed card', async () => {
+    const item = { ...detailItem, revision: '175' };
+    const { result } = renderDetailHook({ findEquipmentByInvNo: () => item });
+    equipmentAPI.updateByInvNo.mockRejectedValueOnce({
+      response: { status: 412, data: { detail: 'Карточка изменилась' } },
+    });
+    await openLoadedDetail(result, item);
+    act(() => {
+      result.current.startDetailEdit();
+      result.current.patchDetailForm({ serial_no: 'SN-3' });
+    });
+    await act(async () => { await result.current.handleDetailSave(); });
+    expect(equipmentAPI.updateByInvNo).toHaveBeenCalledWith('1001', { serial_no: 'SN-3' }, '175');
+    expect(result.current.detailError).toBe('Карточка изменилась');
+    expect(result.current.detailEditMode).toBe(true);
+    expect(result.current.detailForm.serial_no).toBe('SN-3');
+  });
+
   it('guards Enter save from autocomplete/listbox targets', async () => {
     const { result } = renderDetailHook();
     await openLoadedDetail(result);

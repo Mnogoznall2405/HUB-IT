@@ -14,6 +14,7 @@ PM2 используется только для Python-процессов:
 - `scripts/pm2/ecosystem.bot.config.js`
 - `scripts/pm2/ecosystem.all.config.js`
 - `scripts/pm2/restart-backend.ps1` — штатный рестарт backend (+ безопасный reload scan)
+- `scripts/pm2/restart-bot.ps1` — отдельный перезапуск `itinvent-bot` с проверкой единственного процесса. `-WhatIf` проверяет состояние без перезапуска. Бот использует PostgreSQL для оборудования. Чтобы приостановить эти операции, задать `HUBIT_BOT_EQUIPMENT_PAUSED=1` и применить профиль штатным перезапуском. Для возобновления требуется явное значение `0`.
 - `scripts/pm2/restart-my-files-worker.ps1` — отдельный restart `itinvent-my-files-worker` после проверки отсутствия недавней обработки файлов; `-WhatIf` выполняет только preflight. Нужен при изменении общего файлового сервиса, в том числе учёта/очистки архивов ONLYOFFICE; другие процессы не перезапускает.
 - `scripts/pm2/enable-chat-postgres.ps1` — валидация, включение и откат двух Chat-узлов
 - `scripts/pm2/restart-chat-scale.ps1` — последовательный restart уже включённых Chat-узлов
@@ -255,9 +256,13 @@ pm2 logs itinvent-scan --lines 100
 - Используется при `SCAN_LLM_BACKEND=systemone` в `.env` (`SCAN_LLM_SYSTEMONE_URL/MODEL/FALLBACK_MODEL`). Это листовая зависимость: без него ревьюер просто не берёт работу — инциденты не блокируются, при `SCAN_LLM_BACKEND=llama_cpp` процесс можно не запускать.
 
 ```powershell
-# первый старт; рестарт — pm2 stop itinvent-bot + clear-pm2-orphans.ps1 + pm2 start (отдельного restart-скрипта нет)
+# Первый запуск
 pm2 start scripts\pm2\ecosystem.bot.config.js --only itinvent-bot
 pm2 logs itinvent-bot --lines 100
+
+# Проверка и отдельный согласованный перезапуск бота
+powershell -File scripts/pm2/restart-bot.ps1 -WhatIf
+powershell -File scripts/pm2/restart-bot.ps1
 ```
 
 LiveKit (звонки чата, опционально):

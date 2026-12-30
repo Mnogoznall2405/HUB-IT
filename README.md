@@ -20,7 +20,7 @@
 - frontend на React + Vite;
 - JWT-аутентификация и роли;
 - страницы оборудования, сетей, базы, статистики, центра управления, `Scan Center`;
-- интеграция с SQL Server, локальным кэшем и сервисами мониторинга.
+- учёт оборудования в PostgreSQL, локальный кэш и сервисы мониторинга.
 
 ### 2. Telegram-бот
 
@@ -75,7 +75,7 @@
 - FastAPI
 - React 18 + Vite
 - Material UI
-- SQL Server + `pyodbc`
+- PostgreSQL + SQLAlchemy и psycopg для рабочих каталогов оборудования
 - Telegram Bot API
 - OpenRouter / OCR-модели
 - PM2 для orchestration сервисов на сервере
@@ -122,7 +122,7 @@ Copy-Item .env.example .env
 В `.env` обычно настраиваются:
 
 - Telegram и OpenRouter;
-- SQL Server;
+- PostgreSQL для прикладных данных и отдельное подключение для оборудования;
 - web-backend;
 - scan-server;
 - inventory-agent / scan-agent;
@@ -130,6 +130,7 @@ Copy-Item .env.example .env
 
 Важно:
 
+- С 29.12.2026 API и бот используют четыре каталога в PostgreSQL `hubit_inventory`. Рабочий режим `HUBIT_EQUIPMENT_BACKEND=postgresql` и `HUBIT_EQUIPMENT_DATABASE_URL` задаёт защищённый профиль. Локальное значение по умолчанию `sqlserver` сохранено для совместимости. [Результат перехода](scripts/itinvent_pilot/READINESS.md).
 - `.env` не хранится в git;
 - для production нельзя оставлять demo/default secrets.
 

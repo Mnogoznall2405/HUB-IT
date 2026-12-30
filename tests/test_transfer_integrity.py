@@ -78,6 +78,23 @@ class _Connection:
         self.closed = True
 
 
+@pytest.mark.parametrize("backend,paused", [("sqlserver", "1"), ("postgresql", "0"),
+                                            ("postgresql-readonly", "0")])
+def test_bot_inventory_pause_blocks_cached_and_new_connections(monkeypatch, backend, paused):
+    from bot import universal_database
+
+    monkeypatch.setenv("HUBIT_EQUIPMENT_BACKEND", backend)
+    monkeypatch.setenv("HUBIT_BOT_EQUIPMENT_PAUSED", paused)
+    monkeypatch.setattr(universal_database.pyodbc, "connect", lambda *_a, **_kw: pytest.fail("live connection"))
+    db = UniversalInventoryDB(SimpleNamespace())
+    cached = _Connection([])
+    db.connection = cached
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="приостановлены"):
+            db._get_connection()
+    assert cached.closed and not cached.queries and db.connection is None
+
+
 def _db_with_connection(monkeypatch, connection):
     db = UniversalInventoryDB(
         DatabaseConfig(server="server", database="database", username="user", password="password")

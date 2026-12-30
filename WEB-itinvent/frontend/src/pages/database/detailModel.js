@@ -328,6 +328,7 @@ export const buildDetailQrFileName = (data) => {
 };
 
 export const toGroupedItem = (data) => ({
+  ...(data?.revision != null ? { revision: data.revision } : {}),
   ID: readFirst(data, ['ID', 'id'], null),
   INV_NO: String(readFirst(data, ['INV_NO', 'inv_no'], '') || ''),
   SERIAL_NO: String(readFirst(data, ['SERIAL_NO', 'serial_no'], '') || ''),

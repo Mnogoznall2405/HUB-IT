@@ -4,7 +4,7 @@ Web application for IT equipment inventory management.
 
 ## Stack
 
-- **Backend**: Python + FastAPI + pyodbc (SQL Server)
+- **Backend**: Python + FastAPI + SQLAlchemy + psycopg for production equipment catalogs
 - **Internal App Data**: PostgreSQL (optional unified runtime for users/sessions/chat/settings)
 - **Frontend**: React 18 + Vite + Material UI v5
 - **Auth**: JWT tokens
@@ -34,7 +34,7 @@ it-invent-web/
 
 - Python 3.10+
 - Node.js 18+
-- SQL Server with ITINVENT database
+- For equipment, use an isolated PostgreSQL database with the ITINVENT schemas and a protected equipment profile. Production uses `HUBIT_EQUIPMENT_BACKEND=postgresql` and `HUBIT_EQUIPMENT_DATABASE_URL` for `hubit_inventory`. An unconfigured checkout defaults to the legacy SQL Server adapter. See the [equipment setup](../scripts/itinvent_pilot/READINESS.md#подключение-оборудования-к-api).
 - PostgreSQL 14+ for internal app-owned data migration (optional but recommended)
 
 ### Backend Setup

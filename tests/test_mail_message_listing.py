@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -405,6 +406,116 @@ def test_cyrillic_query_skips_unfiltered_supplement_scan():
     assert calls.get("unfiltered_reads", 0) == 0
 
 
+@pytest.mark.parametrize("all_folders", [False, True])
+def test_filtered_search_pages_past_scan_budget_without_reporting_complete_pages_as_partial(all_folders):
+    rows = [_item(key, subject="План", minute=minute) for key, minute in (
+        ("a", 9), ("b", 8), ("c", 7), ("d", 7), ("e", 7), ("f", 6), ("g", 5),
+    )]
+    folders = {"inbox": rows}
+    if all_folders:
+        folders["sent"] = [_item("h", subject="План", minute=10)]
+    listing = _build_listing(
+        folders=folders, search_window_limit=3,
+        queryset=lambda items: _TrustingFilterQuery(items, {}),
+    )
+    expected = (["h"] if all_folders else []) + ["a", "b", "e", "d", "c", "f", "g"]
+    for offset in range(0, len(expected), 2):
+        page = listing.list_messages(
+            account=object(), q="план", limit=2, offset=offset,
+            folder_scope="all" if all_folders else "current",
+        ).payload
+        assert [item["id"] for item in page["items"]] == expected[offset:offset + 2]
+        assert page["search_limited"] is False
+        assert page["has_more"] == (offset + 2 < len(expected))
+
+
+def test_filtered_first_page_avoids_reading_the_entire_exchange_batch():
+    rows = [_item(str(i), subject="План", minute=55 - i) for i in range(50)]
+    listing = _build_listing(folders={"inbox": rows}, queryset=lambda items: _TrustingFilterQuery(items, {}))
+    listing.search_batch_size = 250
+    result = listing.list_messages(account=object(), q="план", limit=5)
+
+    assert [item["id"] for item in result.payload["items"]] == ["0", "1", "2", "3", "4"]
+    assert result.payload["next_offset"] == 5
+    assert result.searched_window < len(rows)
+    assert not result.search_limited
+
+
+def test_tied_lookahead_checks_the_deadline_between_exchange_pages(monkeypatch):
+    elapsed = 0.0
+    monkeypatch.setattr("backend.services.mail_message_listing.monotonic", lambda: elapsed)
+
+    class TimedQuery(_Query):
+        page_size = 100
+        chunk_size = 100
+
+        def filter(self, restriction):
+            return self
+
+        def __getitem__(self, key):
+            nonlocal elapsed
+            if key % self.page_size == 0:
+                elapsed += 8
+            return super().__getitem__(key)
+
+    rows = [_item(str(i), subject="План") for i in range(500)]
+    listing = _build_listing(folders={"inbox": rows}, queryset=TimedQuery)
+    listing.search_batch_size = 250
+    result = listing.list_messages(account=object(), q="план", limit=50)
+
+    assert result.search_limited
+    assert elapsed == 16
+
+
+def test_date_filter_does_not_remove_the_recipient_supplement_budget():
+    class DateAndTextQuery(_Query):
+        def filter(self, restriction):
+            return _Query([] if "subject" in _q_field_paths(restriction) else self._items)
+
+    rows = [_item(str(i)) for i in range(100)]
+    rows[0].recipients = ["needle@example.test"]
+    listing = _build_listing(folders={"inbox": rows}, search_window_limit=3, queryset=DateAndTextQuery)
+    result = listing.list_messages(account=object(), q="needle", date_from="2026-05-04")
+
+    assert [item["id"] for item in result.payload["items"]] == ["0"]
+    assert result.search_limited
+    assert result.searched_window == 3
+
+
+def test_rejected_exchange_restriction_still_bounds_local_fallback():
+    listing = _build_listing(
+        folders={"inbox": [_item("other"), _item("later", subject="План")]},
+        search_window_limit=1, queryset=_RejectedFilterQuery,
+    )
+    result = listing.list_messages(account=object(), q="план")
+
+    assert result.payload["items"] == []
+    assert result.search_limited
+
+
+def test_filtered_search_stops_at_deadline_and_marks_partial_results(monkeypatch):
+    elapsed = 0.0
+    monkeypatch.setattr("backend.services.mail_message_listing.monotonic", lambda: elapsed)
+
+    class SlowQuery(_Query):
+        def filter(self, restriction):
+            return self
+
+        def __getitem__(self, key):
+            nonlocal elapsed
+            elapsed += 10.0
+            return super().__getitem__(key)
+
+    listing = _build_listing(
+        folders={"inbox": [_item(str(i), subject="План") for i in range(10)]},
+        search_window_limit=1, queryset=SlowQuery,
+    )
+    result = listing.list_messages(account=object(), q="план")
+
+    assert 0 < len(result.payload["items"]) < 10
+    assert result.search_limited
+
+
 def test_ascii_query_runs_unfiltered_supplement_for_recipient_addresses():
     """An ASCII query can live only in a To/Cc SMTP address — the server
     restriction cannot see those, so the supplement sweep must still run."""
@@ -590,7 +701,7 @@ def test_message_matches_filters_checks_sender_recipients_body_dates_and_importa
         importance_filter="low",
     )
 
-def _build_multi_listing(*, targets, multi, calls):
+def _build_multi_listing(*, targets, multi, calls, queryset=_ServerFilteringQuery):
     """Listing with a multi_folder_queryset fake; targets carry .id/.items."""
 
     def _search_target_folders(_account, folder="inbox", folder_scope="current"):
@@ -602,7 +713,7 @@ def _build_multi_listing(*, targets, multi, calls):
         search_target_folders=_search_target_folders,
         folder_queryset=lambda folder_obj, folder_key, preview_only=False: (
             calls.setdefault("per_folder", []).append(folder_key)
-            or _ServerFilteringQuery(folder_obj.items, {})
+            or queryset(folder_obj.items, {})
         ),
         folder_total_hint=lambda folder_obj, unread_only=False: len(folder_obj.items),
         serialize_message_preview=lambda *, item, folder_key, mailbox_id=None, mailbox_email="": {
@@ -630,6 +741,138 @@ def _folder_items(folder_id, items):
     for item in items:
         item.parent_folder_id = SimpleNamespace(id=folder_id)
     return folder
+
+
+def test_multi_folder_exchange_pages_past_local_scan_limit():
+    folders = [
+        _folder_items(key, [_item(f"{key}{n}", subject="План", minute=n) for n in reversed(range(6))])
+        for key in ("a", "b", "c")
+    ]
+    listing = _build_multi_listing(
+        targets=[(f, f.id) for f in folders],
+        multi=lambda account, batch, restriction, **kwargs: _Query([item for f in batch for item in f.items]),
+        calls={},
+        queryset=_TrustingFilterQuery,
+    )
+    listing.search_window_limit = lambda: 3
+    result = listing.list_messages(account=object(), folder_scope="all", q="план", limit=3, offset=9)
+
+    assert [item["id"] for item in result.payload["items"]] == ["c2", "b2", "a2"]
+    assert result.payload["next_offset"] == 12
+    assert not result.search_limited
+
+
+def test_heavy_batch_stops_early_without_hiding_newer_mail_from_a_later_folder():
+    folders = [
+        _folder_items(key, [_item(f"{key}{n}", subject="План", minute=n) for n in reversed(range(count))])
+        for key, count in (("a", 45), ("b", 50), ("c", 30))
+    ]
+    listing = _build_multi_listing(
+        targets=[(f, f.id) for f in folders],
+        multi=lambda account, batch, restriction, **kwargs: _Query([item for f in batch for item in f.items]),
+        calls={},
+        queryset=_TrustingFilterQuery,
+    )
+    listing.search_batch_size = 250
+    result = listing.list_messages(account=object(), folder_scope="all", q="план", limit=3)
+
+    assert [item["id"] for item in result.payload["items"]] == ["b49", "b48", "b47"]
+    assert result.searched_window < 45
+    assert result.payload["has_more"]
+    assert not result.search_limited
+
+
+def test_full_batch_keeps_received_matches_when_deadline_prevents_ordered_reads(monkeypatch):
+    elapsed = 0.0
+    monkeypatch.setattr("backend.services.mail_message_listing.monotonic", lambda: elapsed)
+    rows = [_item(str(i), subject="План", minute=i) for i in reversed(range(5))]
+    folders = [_folder_items("a", rows), _folder_items("b", []), _folder_items("c", [])]
+
+    def slow_batch(account, batch, restriction, **kwargs):
+        nonlocal elapsed
+        if batch[0].id == "a":
+            elapsed = 16.0
+        return _Query([item for f in batch for item in f.items])
+
+    listing = _build_multi_listing(
+        targets=[(f, f.id) for f in folders], multi=slow_batch, calls={}, queryset=_TrustingFilterQuery,
+    )
+    result = listing.list_messages(account=object(), folder_scope="all", q="план", limit=3)
+
+    assert [item["id"] for item in result.payload["items"]] == ["4", "3", "2"]
+    assert result.payload["next_offset"] == 3
+    assert result.search_limited
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_stalled_exchange_workers_share_one_timeout_and_ignore_late_rows(monkeypatch, batched):
+    from backend.services import mail_message_listing
+
+    elapsed = 0.0
+    stalled = threading.Barrier(5)
+    release = threading.Event()
+    workers = []
+    matched = []
+
+    class TimedWorker(threading.Thread):
+        def join(self, timeout=None):
+            nonlocal elapsed
+            if not workers:
+                # All four real workers are in I/O before virtual time moves.
+                stalled.wait(timeout=5)
+            workers.append(self)
+            elapsed += timeout
+
+    def blocked_query(rows):
+        stalled.wait(timeout=5)
+        release.wait(timeout=5)
+        return _TrustingFilterQuery(rows, {})
+
+    monkeypatch.setattr(mail_message_listing, "threading", SimpleNamespace(Thread=TimedWorker))
+    monkeypatch.setattr(mail_message_listing, "monotonic", lambda: elapsed)
+    folders = {str(i): [_item(str(i), subject="План")] for i in range(8 if batched else 4)}
+    if batched:
+        targets = [(_folder_items(key, rows), key) for key, rows in folders.items()]
+        listing = _build_multi_listing(
+            targets=targets,
+            multi=lambda account, batch, restriction, **kwargs: blocked_query([f.items[0] for f in batch]),
+            calls={},
+        )
+    else:
+        listing = _build_listing(folders=folders, queryset=blocked_query)
+    listing.message_matches_filters = lambda item, **kwargs: matched.append(item.id) or True
+    try:
+        result = listing.list_messages(account=object(), folder_scope="all", q="план")
+    finally:
+        release.set()
+        for worker in workers:
+            threading.Thread.join(worker, timeout=5)
+
+    assert not any(worker.is_alive() for worker in workers)
+    assert result.search_limited and not result.payload["items"]
+    assert 15.0 <= elapsed <= 20.0
+    assert not matched, "late I/O must never enter the match accumulator after return"
+
+
+@pytest.mark.parametrize("partial_failure", [RuntimeError("failed folder"), _item("b1", subject="План")])
+def test_sparse_batch_recovers_missing_folder_without_duplicating_valid_hits(partial_failure):
+    folders = [
+        _folder_items("a", [_item("a1", subject="План", minute=1)]),
+        _folder_items("b", [_item("b1", subject="План", minute=2)]),
+        _folder_items("c", []),
+    ]
+
+    def partial_batch(account, batch, restriction, **kwargs):
+        return _Query([batch[0].items[0], partial_failure] if batch[0].id == "a" else [])
+
+    listing = _build_multi_listing(
+        targets=[(f, f.id) for f in folders], multi=partial_batch, calls={}, queryset=_TrustingFilterQuery,
+    )
+    result = listing.list_messages(account=object(), folder_scope="all", q="план", limit=3)
+
+    assert [(item["folder"], item["id"]) for item in result.payload["items"]] == [("b", "b1"), ("a", "a1")]
+    assert not result.search_limited
+    assert not result.payload["has_more"]
 
 
 def test_multi_folder_search_batches_one_query_and_keeps_folder_keys():

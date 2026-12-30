@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
 
+import pyodbc
 from dotenv import dotenv_values
 
 from backend.database import queries
@@ -48,6 +49,10 @@ class DraftValidationError(RuntimeError):
 
 class DuplicateActError(RuntimeError):
     """Duplicate act/document detected."""
+
+
+class ActTransactionLogFullError(RuntimeError):
+    """SQL Server rejected the act write because the transaction log is full."""
 
 
 def _read_env(name: str, default: Optional[str] = None) -> Optional[str]:
@@ -1139,16 +1144,26 @@ def _commit_claimed_draft(
             microsecond=now.microsecond,
         )
 
-    result = queries.create_uploaded_transfer_act(
-        from_employee=final_from_employee,
-        to_employee=final_to_employee,
-        doc_date=parsed_doc_date,
-        equipment_item_ids=final_item_ids,
-        file_name=str(draft.get("file_name") or ""),
-        file_bytes=original_file_bytes,
-        created_by=str(committed_by or "IT-WEB"),
-        db_id=db_id,
-    )
+    try:
+        result = queries.create_uploaded_transfer_act(
+            from_employee=final_from_employee,
+            to_employee=final_to_employee,
+            doc_date=parsed_doc_date,
+            equipment_item_ids=final_item_ids,
+            file_name=str(draft.get("file_name") or ""),
+            file_bytes=original_file_bytes,
+            created_by=str(committed_by or "IT-WEB"),
+            db_id=db_id,
+        )
+    except pyodbc.Error as exc:
+        # Match the native ODBC code, independent of the SQL Server message language.
+        if not any(re.search(r"\(9002\)(?=\s*(?:\(SQL\w+\)|;|$))", str(arg)) for arg in exc.args[1:]):
+            raise
+        logger.error("act_upload stage=create sql_error=9002 db_id=%s", db_id)
+        raise ActTransactionLogFullError(
+            "Акт не сохранён. Переполнен журнал транзакций базы данных. "
+            "Сообщите администратору код ошибки 9002. После устранения ошибки повторите сохранение."
+        ) from exc
     # Post-process uploaded PDF: add visible DOC_NO mark on first page.
     try:
         doc_no_value = int(result.get("doc_no"))

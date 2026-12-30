@@ -66,7 +66,7 @@ internal static class ConstructionFormat
     /// <summary>kindLabel карточки веба: project/general/unassigned.</summary>
     public static (string Label, string Tone) Kind(string? kind) => kind switch
     {
-        "project" => ("Объект", HubStatusTone.Info),
+        "project" => ("Площадка", HubStatusTone.Info),
         "general" => ("Общий контур", HubStatusTone.Review),
         "unassigned" => ("Требует разбора", HubStatusTone.Warning),
         _ => ("Карточка", HubStatusTone.Muted),
@@ -123,7 +123,7 @@ public sealed class ConstructionObjectItemViewModel
         KindLabel = label;
         KindTone = tone;
         IsProject = KindKey == "project";
-        Title = string.IsNullOrWhiteSpace(item.Name) ? "Объект строительства" : item.Name!.Trim();
+        Title = string.IsNullOrWhiteSpace(item.Name) ? "Площадка строительства" : item.Name!.Trim();
         Managed = item.Managed;
 
         MetricsText = $"{ConstructionFormat.RequestsLabel(item.RequestCount)} за 12 мес"
@@ -170,7 +170,7 @@ public sealed class ConstructionObjectItemViewModel
 }
 
 /// <summary>
-/// Карточка направления (номенклатурная группа 1С) в детали объекта:
+/// Карточка проекта 1С 3.0 в детали объекта:
 /// имя + счётчики активных/просроченных заявок из direction_stats —
 /// как карточки направлений веб-страницы объекта.
 /// </summary>
@@ -184,7 +184,7 @@ public sealed class ConstructionDirectionItemViewModel
         GroupRef = group.GroupRef?.Trim() ?? string.Empty;
         Title = !string.IsNullOrWhiteSpace(group.GroupName)
             ? group.GroupName!.Trim()
-            : "Направление без названия";
+            : "Проект без названия";
         var active = stat?.Active ?? group.ActiveRequestCount;
         var overdue = stat?.Overdue ?? group.OverdueRequestCount;
         ActiveCount = active ?? 0;
@@ -328,7 +328,7 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
             // Те же уведомления, что на карточке веб-портфеля.
             NoticeText = summary.KindKey == "general"
                 ? "Заявки общего назначения не входят в карточку строительного объекта."
-                : "Для этих заявок в 1С не заполнена номенклатурная группа.";
+                : "Проверьте проект и группу склада в 1С 3.0.";
         }
 
         if (detail is null)
@@ -735,7 +735,7 @@ public sealed class ConstructionViewModel : ObservableObject
             HasMore = response.HasMore && !string.IsNullOrEmpty(response.NextCursor);
             var summary = response.Summary;
             TotalText = summary is not null
-                ? $"{MonitoringFormat.FormatCount(summary.ProjectCount, "объект", "объекта", "объектов")}"
+                ? $"{MonitoringFormat.FormatCount(summary.ProjectCount, "площадка", "площадки", "площадок")}"
                     + $" · {ConstructionFormat.RequestsLabel(summary.RequestCount)}"
                 : MonitoringFormat.FormatCount(Items.Count, "карточка", "карточки", "карточек");
             LastUpdatedText = MonitoringFormat.TryParseTime(response.AsOf, out var asOf)

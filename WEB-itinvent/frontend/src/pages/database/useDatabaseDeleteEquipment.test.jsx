@@ -135,7 +135,7 @@ describe('useDatabaseDeleteEquipment', () => {
     const { result } = renderHook(() => useDatabaseDeleteEquipment(props));
 
     act(() => {
-      result.current.openDeleteEquipmentDialog({ invNo: '1001' });
+      result.current.openDeleteEquipmentDialog({ invNo: '1001', item: { revision: '207' } });
     });
     await act(async () => {
       await result.current.confirmDeleteEquipment();
@@ -149,7 +149,8 @@ describe('useDatabaseDeleteEquipment', () => {
       await result.current.confirmDeleteEquipmentWithHistory();
     });
 
-    expect(equipmentAPI.deleteByInvNo).toHaveBeenLastCalledWith('1001', { withHistory: true });
+    expect(equipmentAPI.deleteByInvNo).toHaveBeenNthCalledWith(1, '1001', { revision: '207' });
+    expect(equipmentAPI.deleteByInvNo).toHaveBeenLastCalledWith('1001', { withHistory: true, revision: '207' });
     expect(props.notifyDatabaseSuccess).toHaveBeenCalledWith('Оборудование 1001 удалено вместе с актами и историей.');
     expect(result.current.deleteTarget).toBeNull();
     expect(result.current.deleteBlocked).toBeNull();

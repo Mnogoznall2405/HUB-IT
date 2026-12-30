@@ -11,6 +11,7 @@ import importlib
 import threading
 from types import SimpleNamespace
 
+import pyodbc
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -120,6 +121,47 @@ def test_parallel_commits_of_one_draft_create_a_single_act(act_upload, monkeypat
         thread.join(timeout=10)
 
     assert len(created) == 1
+
+
+def test_full_transaction_log_explains_failure_and_allows_retry(upload_http, act_upload, monkeypatch):
+    def log_full(**kwargs):
+        raise pyodbc.ProgrammingError(
+            "42000", "[42000] [SQL Server]Log for 'private_db' is full due to 'LOG_BACKUP'. (9002) (SQLExecDirectW)",
+        )
+
+    monkeypatch.setattr(act_upload.queries, "create_uploaded_transfer_act", log_full)
+    draft = act_upload.create_uploaded_act_draft(
+        file_bytes=b"%PDF-1.4", file_name="act.pdf", db_id="main", created_by="operator",
+        skip_llm=True, created_by_user_id=OPERATOR_ID,
+    )
+    url = "/api/v1/equipment/acts/upload/commit"
+    body = {"draft_id": draft["draft_id"], **COMMIT_PAYLOAD}
+    failed = upload_http.client.post(url, json=body)
+    assert failed.status_code == 503
+    detail = failed.json()["detail"].lower()
+    assert "акт не сохранён" in detail and "журнал транзакций" in detail
+    assert "администратор" in detail and "9002" in detail
+    assert "private_db" not in detail and "log_backup" not in detail
+
+    monkeypatch.setattr(act_upload.queries, "create_uploaded_transfer_act", lambda **kwargs: _created_act(42))
+    monkeypatch.setattr(upload_http.equipment.transfer_act_reminder_service, "complete_for_uploaded_act", _hub_unavailable)
+    retry = upload_http.client.post(url, json=body)
+    assert retry.status_code == 200 and retry.json()["doc_no"] == 42
+
+
+def test_unrelated_sql_error_is_not_reported_as_log_full(upload_http, act_upload, monkeypatch):
+    def denied(**kwargs):
+        raise pyodbc.ProgrammingError("42000", "[42000] [SQL Server]Permission denied on item 9002 (229) (SQLExecDirectW)")
+
+    monkeypatch.setattr(act_upload.queries, "create_uploaded_transfer_act", denied)
+    draft = act_upload.create_uploaded_act_draft(
+        file_bytes=b"%PDF-1.4", file_name="act.pdf", db_id="main", created_by="operator",
+        skip_llm=True, created_by_user_id=OPERATOR_ID,
+    )
+    response = upload_http.client.post(
+        "/api/v1/equipment/acts/upload/commit", json={"draft_id": draft["draft_id"], **COMMIT_PAYLOAD},
+    )
+    assert response.status_code == 500
 
 
 def test_hub_failure_after_act_is_stored_keeps_commit_successful(upload_http, act_upload, monkeypatch):
