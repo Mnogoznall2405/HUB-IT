@@ -1018,6 +1018,12 @@ def test_pilot_progress_verification():
     assert progress["dual_verified"] == 2
     assert progress["dual_failed"] == 2
     assert progress["dual_issued"] == 5
+    for changed in ({"seen": NOW - 20}, {"last_seen_at": NOW - 150},
+                    {"inventory_key_hash": rows[0]["key_hash"]}, {"result": ["invalid"]},
+                    {"payload": None}, {"task_status": "failed"}):
+        altered = [dict(rows[0], **changed), *rows[1:]]
+        assert pilot_progress(altered, tasks, pins, NOW)["dual_verified"] == 1
+    assert pilot_progress([*rows, rows[0]], tasks, pins, NOW)["dual_verified"] == 1
     rows[0]['host'] = 'renamed'
     progress = pilot_progress(rows, tasks, pins, NOW)
     assert progress['dual_verified'] == 1
@@ -1068,3 +1074,40 @@ def test_concurrent_manual_and_fleet_updates_share_last_slot(tmp_path):
     assert next(r for r in results if r.get('blocked'))['reason'] == 'self_update_limit'
     with stores[0]._connect() as conn:
         assert conn.execute("SELECT count(*) AS n FROM scan_tasks WHERE command='self_update'").fetchone()['n'] == 25
+
+
+def test_preflight_is_bound_to_one_acknowledged_task(fleet_env, monkeypatch):
+    fleet, record, task = _arm_delivery(fleet_env)
+    monkeypatch.setattr(scan_app, "fleet", fleet)
+    monkeypatch.setitem(scan_app.config.agent_api_keys, "pc-01", "agent-token")
+    monkeypatch.setitem(scan_app.config.agent_api_keys, "other", "other-token")
+    client = TestClient(scan_app.app)
+    record.update(task_id="a" * 32, inventory_mac=record["mac"])
+    path = "/api/v1/scan/fleet-update/preflight/"
+    url = path + record["task_id"]
+    headers = {"X-API-Key": "agent-token"}
+    assert client.get(url, headers=headers).status_code == 409
+    record["task_status"] = "acknowledged"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-API-Key": scan_app.config.api_keys[0]}).status_code == 403
+    assert client.get(url, headers={"X-API-Key": "other-token"}).status_code in (403, 409)
+    assert client.get(path + "b" * 32, headers=headers).status_code == 409
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    assert "no-store" in response.headers["cache-control"]
+    assert response.json() == {
+        "agent_id": "pc-01", "task_id": record["task_id"], "expected_version": TARGET_VERSION,
+        "msi_sha256": task["payload"]["msi_sha256"], "scan_mac": record["mac"], "inventory_mac": record["mac"],
+    }
+    assert len(fleet.store.tasks) == 1
+    record["created_at"] = int(time.time()) - 901
+    assert client.get(url, headers=headers).status_code == 409
+
+
+def test_shared_channel_key_cannot_start_migration(fleet_env):
+    fleet, store, rows, digest, _ = fleet_env
+    rows.append(row("pc-01", "1.4.26", key_hash="a" * 64, inv_key_hash="a" * 64))
+    fleet.control("start", digest)
+    fleet.cycle()
+    assert store.tasks == {}
+    assert fleet.status()["counts"]["identity"] == 1

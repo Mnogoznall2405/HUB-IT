@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import logging
+import re
 import hashlib
 import sqlite3
 import socket
@@ -1644,14 +1645,27 @@ def fleet_update_control(
     return fleet.control(action, release)
 
 
-@app.get("/api/v1/scan/fleet-update/package", include_in_schema=False)
-def download_fleet_update(x_api_key: Optional[str] = Header(None)) -> FileResponse:
+def _bound_fleet_agent(x_api_key: Optional[str]) -> tuple[str, str]:
     _check_agent_key(x_api_key)
     token = str(x_api_key or "").strip()
     name = _agent_id_for_key(token)
     if token in config.api_keys or not name:
         raise HTTPException(403, "Bound agent required")
-    info = fleet.delivery(name.lower(), token)
+    return name.lower(), token
+
+
+@app.get("/api/v1/scan/fleet-update/preflight/{task_id}", include_in_schema=False)
+def fleet_update_preflight(task_id: str, x_api_key: Optional[str] = Header(None)) -> JSONResponse:
+    host, token = _bound_fleet_agent(x_api_key)
+    if not re.fullmatch(r"[0-9a-f]{32}", task_id):
+        raise HTTPException(409, "Fleet preflight mismatch")
+    return JSONResponse(fleet.preflight(host, token, task_id), headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/v1/scan/fleet-update/package", include_in_schema=False)
+def download_fleet_update(x_api_key: Optional[str] = Header(None)) -> FileResponse:
+    host, token = _bound_fleet_agent(x_api_key)
+    info = fleet.delivery(host, token)
     if info.local_path is None:
         raise HTTPException(503, "Fleet package unavailable")
     return FileResponse(path=str(info.local_path), filename=info.filename, media_type="application/octet-stream",

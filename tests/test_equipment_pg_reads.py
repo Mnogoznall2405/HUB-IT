@@ -368,3 +368,23 @@ def test_inventory_binding_catalog_and_branch(engine):
             row["network_name"] = "PC-SHARED"
     assert build_card_index("A", a).by_hostname == {"PC-SHARED": ["123"]}
     assert build_card_index("B", b).by_hostname == {}
+
+
+def test_directory_and_search_respect_catalog_on_colliding_ids(client):
+    # Room 3 belongs to branch 1 only in B. In A it is used by branch 2
+    # without an explicit loc_branch entry.
+    def rooms(branch, catalog):
+        result = client.get("/equipment/locations", params={"branch_no": branch, "only_branch": True},
+                            headers={"X-Database-ID": catalog})
+        assert result.status_code == 200
+        return {r["loc_no"] for r in result.json()}
+
+    assert rooms(2, "A") == {3}
+    assert rooms(1, "B") == {1}
+    for catalog, serial, excluded in (("A", "AB-17", "XYZ"), ("B", "XYZ", "AB-17")):
+        result = client.get("/equipment/search/universal", params={"q": "123", "field": "inv_no"},
+                            headers={"X-Database-ID": catalog}).json()
+        assert result["total"] == 1
+        assert [row["serial_no"] for row in result["equipment"]] == [serial]
+        assert client.get("/equipment/search/serial", params={"q": excluded},
+                          headers={"X-Database-ID": catalog}).json()["equipment"] == []

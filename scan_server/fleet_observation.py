@@ -118,7 +118,11 @@ WHERE command='self_update' AND dedupe_key LIKE 'fleet-%'
 
 def pilot_progress(rows, tasks, pins, now):
     """Only distinct, newly reported hosts on their original cards can open the next wave."""
-    by_host = {row["agent_id"]: row for row in rows}
+    by_host = {}
+    for row in rows:
+        host = row["agent_id"]
+        # Ambiguous reports must not promote the next wave by last-row wins.
+        by_host[host] = None if host in by_host else row
     verified = set()
     failures = 0
     for task in tasks:
@@ -127,19 +131,24 @@ def pilot_progress(rows, tasks, pins, now):
         if task["status"] in ("queued", "delivered", "acknowledged"):
             continue
         if (task["status"] != "completed" or not row or row.get("host") != host
-                or row["task_id"] != task["id"]
+                or row["task_status"] != "completed" or row["task_id"] != task["id"]
                 or host not in pins or host in verified):
             failures += 1
             continue
-        result = row["result"] or {}
+        result = row["result"]
+        if not isinstance(result, dict) or not isinstance(row["payload"], dict):
+            failures += 1
+            continue
         if not (row["version"] == row["inventory_version"] == "1.4.51"
-                and row["full_at"] and row["created_at"] <= row["full_at"] <= now
-                and row["seen"] and row["last_seen_at"]
+                and all(type(row[k]) is int for k in ("created_at", "full_at", "seen", "last_seen_at"))
+                and 0 < row["created_at"] <= row["full_at"] <= row["seen"] <= now
+                and row["created_at"] <= row["last_seen_at"]
                 and 0 <= now - row["seen"] <= 720 and 0 <= now - row["last_seen_at"] <= 720):
             continue
         if (row["unique_card"] and row["mac"] and row["delivery_outcome"] == "ack"
                 and hashlib.sha256(row["mac"].encode()).hexdigest() == pins[host]["inventory"]
                 and row["key_hash"] and row["inventory_key_hash"]
+                and row["key_hash"] != row["inventory_key_hash"]
                 and row["uid"] and row["uid"] == row["reported_uid"]
                 and row["hardware"] and row["hardware"] == row["reported_hardware"]
                 and result.get("verified") is True and type(result.get("msi_exit_code")) is int

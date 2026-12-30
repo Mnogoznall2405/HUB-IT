@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ if probe_root.exists() and str(probe_root) not in sys.path:
     sys.path.insert(0, str(probe_root))
 
 from fastapi import FastAPI, BackgroundTasks, Header, HTTPException, Request, WebSocket, status
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from backend import inventory_runtime
 from backend.appdb import agent_api_keys
@@ -285,6 +286,36 @@ def _socket_owner(key: str) -> str:
     if owners:
         return owners[0] if len(owners) == 1 else ""
     return agent_api_keys.inventory_socket_owner(get_app_engine(), key)
+
+
+@app.get("/api/v1/inventory", include_in_schema=False)
+def migration_readiness(
+    x_api_key: Optional[str] = Header(None),
+    x_inventory_host: str = Header(""),
+    x_inventory_mac: str = Header(""),
+    x_migration_task: str = Header(""),
+) -> JSONResponse:
+    # A read-only probe before MSI commit. Only Scan can authorize the actual task.
+    key = (x_api_key or "").strip()
+    if not key or key in config.api_keys or key in config.agent_api_keys.values():
+        raise HTTPException(401, "Individual Inventory key required")
+    owner = agent_api_keys.inventory_socket_owner(get_app_engine(), key)
+    if not owner:
+        raise HTTPException(401, "Individual Inventory key required")
+    # Scan reports uppercase MACs without separators. Use Inventory's wire form for the lookup and reply.
+    if re.fullmatch(r"[0-9A-F]{12}", x_inventory_mac):
+        x_inventory_mac = "-".join(x_inventory_mac[i:i + 2] for i in range(0, 12, 2))
+    if (owner != x_inventory_host or not re.fullmatch(r"[0-9a-f]{32}", x_migration_task)
+            or not re.fullmatch(r"[0-9A-F][02468ACE](?:-[0-9A-F]{2}){5}", x_inventory_mac)
+            or x_inventory_mac == "00-00-00-00-00-00"):
+        raise HTTPException(409, "Inventory migration mismatch")
+    if not worker.is_alive():
+        raise HTTPException(503, "Inventory unavailable")
+    card = inventory_runtime._get_inventory_host(x_inventory_mac)
+    if not card or card.get("is_hidden") or str(card.get("hostname") or "").lower() != owner:
+        raise HTTPException(409, "Inventory migration mismatch")
+    return JSONResponse({"agent_id": owner, "task_id": x_migration_task, "inventory_mac": x_inventory_mac},
+                        headers={"Cache-Control": "private, no-store"})
 
 
 @app.websocket("/api/v1/inventory")

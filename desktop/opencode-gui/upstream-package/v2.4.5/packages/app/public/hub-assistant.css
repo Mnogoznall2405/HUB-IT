@@ -13,6 +13,12 @@ html[data-hub-assistant="employee"] [data-slot="composer-actions"] {
   margin-inline-start: auto;
 }
 
+/* Narrow sessions have a separate workspace bar outside the desktop header. */
+html[data-hub-assistant="employee"] [data-slot="session-location-bar"],
+html[data-hub-assistant="employee"] [data-slot="session-location-trigger"] {
+  display: none !important;
+}
+
 html[data-hub-assistant="employee"] .session-header-location:not(:has([data-slot="session-title-ancestors"])),
 html[data-hub-assistant="employee"] .session-header-location > .session-location-tooltip,
 html[data-hub-assistant="employee"] .session-header-location > .session-header-separator {

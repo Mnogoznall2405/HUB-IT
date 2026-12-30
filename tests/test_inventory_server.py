@@ -716,3 +716,33 @@ def test_app_db_merge_builder_receives_persisted_state_read_under_lock(temp_dir)
     assert seen_previous and seen_previous[0]["monitors"][0]["serial_number"] == "MON-LOCKED-BEFORE"
     assert host is not None
     assert host["monitors"][0]["serial_number"] == "MON-LOCKED-AFTER"
+
+
+def test_inventory_readiness_checks_live_binding_without_ingest(temp_dir, monkeypatch):
+    db = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    report = _payload(timestamp=1_710_100_100, monitor_serial="MON-READY")
+    assert db.upsert_host(report)
+    owner = report["hostname"].lower()
+    monkeypatch.setattr(inventory_runtime, "_get_inventory_app_store", lambda: db)
+    monkeypatch.setattr(app_module, "get_app_engine", lambda: None)
+    bindings = {"individual": owner}
+    monkeypatch.setattr(app_module.agent_api_keys, "inventory_socket_owner", lambda _, key: bindings.get(key))
+    monkeypatch.setattr(app_module.worker, "is_alive", lambda: True)
+    client = TestClient(app_module.app)
+    path = "/api/v1/inventory"
+    headers = {"X-API-Key": "individual", "X-Inventory-Host": owner,
+               "X-Inventory-Mac": report["mac_address"], "X-Migration-Task": "a" * 32}
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"agent_id": owner, "inventory_mac": report["mac_address"], "task_id": "a" * 32}
+    assert "no-store" in response.headers["cache-control"]
+    scan_mac = report["mac_address"].replace("-", "")
+    assert client.get(path, headers={**headers, "X-Inventory-Mac": scan_mac}).json() == response.json()
+    for field, value in (("X-Inventory-Host", "other"), ("X-Inventory-Mac", "02-00-00-00-00-02"),
+                         ("X-Inventory-Mac", "01-00-00-00-00-01"), ("X-Migration-Task", "wrong")):
+        assert client.get(path, headers={**headers, field: value}).status_code == 409
+    monkeypatch.setattr(app_module.worker, "is_alive", lambda: False)
+    assert client.get(path, headers=headers).status_code == 503
+    bindings.clear()
+    assert client.get(path, headers=headers).status_code == 401
+    assert client.get(path).status_code == 401

@@ -50,7 +50,23 @@ def encrypt(cmd, cms, cert, folder, limit=128*CHUNK, *, source_env=None):
     return n, archive.hexdigest(), parts
 
 
+def validate_blocks(folder, parts):
+    """Reject missing, extra or reordered segments before streaming into pg_restore."""
+    require(isinstance(parts, list) and parts, "empty block manifest")
+    expected = {f"block-{i:04d}.cms" for i in range(len(parts))}
+    require({p.name for p in folder.iterdir()} == expected, "unexpected block set")
+    for i, block in enumerate(parts):
+        name = f"block-{i:04d}.cms"
+        path = folder / name
+        require(isinstance(block, dict) and block.get("name") == name
+                and type(block.get("bytes")) is int and 0 < block["bytes"] < 132*CHUNK
+                and type(block.get("plain")) is int and 0 < block["plain"] < block["bytes"]
+                and not path.is_symlink() and path.is_file() and path.stat().st_size == block["bytes"],
+                "invalid backup block")
+
+
 def decrypt(cms, cert, recovery, folder, parts):
+    validate_blocks(folder, parts)
     dec = [*cms, "-decrypt", "-inform", "DER", "-recip", str(cert), "-inkey", str(recovery)]
     for i, block in enumerate(parts):
         name = f"block-{i:04d}.cms"

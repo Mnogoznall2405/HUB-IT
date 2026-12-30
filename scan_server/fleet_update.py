@@ -350,6 +350,7 @@ class FleetUpdate:
         if type(r["full_at"]) is not int or not 0 < r["full_at"] <= r["seen"]:
             return ("waiting", None)
         if (host != r["host"] or not re.fullmatch(r"[a-z0-9_.-]{1,255}", host)
+                or r["key_hash"] == r["inventory_key_hash"]
                 or any(not isinstance(r[k], str) or not re.fullmatch("[0-9a-f]{64}", r[k])
                        for k in ("key_hash", "inventory_key_hash"))):
             return ("identity", None)
@@ -551,6 +552,19 @@ class FleetUpdate:
 
     # ----- delivery -----
     def delivery(self, host, token):
+        info, _ = self._authorize_delivery(host, token)
+        return info
+
+    def preflight(self, host, token, task_id):
+        """Read-only check of the acknowledged task, never an install authorization."""
+        info, row = self._authorize_delivery(host, token)
+        if (row["task_id"] != task_id or row["task_status"] != "acknowledged"
+                or not _valid_mac(row.get("inventory_mac"))):
+            raise HTTPException(409, "Fleet preflight mismatch")
+        return {"agent_id": host, "task_id": task_id, "expected_version": info.expected_version,
+                "msi_sha256": info.msi_sha256, "scan_mac": row["mac"], "inventory_mac": row["inventory_mac"]}
+
+    def _authorize_delivery(self, host, token):
         if not self.manifest_path:
             raise HTTPException(503, "Fleet update is disabled")
         try:
@@ -588,7 +602,7 @@ class FleetUpdate:
         outcome = self._classify_one(row, now, release)
         if outcome[0] not in ("ready", "bridge") or outcome[1] is not info:
             raise HTTPException(409, "Fleet host no longer eligible")
-        return info
+        return info, r
 
     # ----- runner -----
     def run(self, stop_event):

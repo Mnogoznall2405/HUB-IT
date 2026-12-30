@@ -965,6 +965,13 @@ def test_fleet_sockets_target_only_owner_recheck_key_and_recover_missed_requests
     fleet.monkeypatch.setattr(refresh_socket, "_KEEPALIVE", 1.5)
     fleet.monkeypatch.setenv("ITINV_INVENTORY_WS_PILOT_ID", c.uid)
     with TestClient(queue_app.app) as client:
+        async def wait_released(uid):
+            # TestClient cancels the ASGI task on context exit. Assert real disconnect
+            # cleanup before that cancellation can race the next connection.
+            async with asyncio.timeout(3):
+                while uid in client.app.state.refresh_relay.clients:
+                    await asyncio.sleep(0.01)
+
         def rejected(headers):
             with pytest.raises(WebSocketDisconnect):
                 with client.websocket_connect(API, headers=headers):
@@ -994,11 +1001,17 @@ def test_fleet_sockets_target_only_owner_recheck_key_and_recover_missed_requests
                 bindings.pop(b.name)
                 relay_bus.send(b.uid)
                 assert second.receive()["code"] == 1008
+                client.portal.call(wait_released, b.uid)
             with client.websocket_connect(API, headers=c.headers) as third:
                 third.send_text("inventory.refresh")
                 assert third.receive()["code"] == 1008
+                client.portal.call(wait_released, c.uid)
+            first.close()
+            client.portal.call(wait_released, a.uid)
         with client.websocket_connect(API, headers=a.headers) as restored:
             assert restored.receive_text() == "inventory.refresh"
+            restored.close()
+            client.portal.call(wait_released, a.uid)
         assert not client.app.state.refresh_relay.clients
 
 
