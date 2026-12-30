@@ -99,6 +99,58 @@ def test_stale_delivered_task_is_requeued_by_throttled_maintenance(api):
         assert conn.execute("SELECT status FROM scan_tasks WHERE id=?", (created["id"],)).fetchone()["status"] == "queued"
 
 
+@pytest.mark.parametrize("prefix", ["fleet-", "fleet-dual-"])
+def test_fleet_first_poll_after_download_deadline(api, monkeypatch, prefix):
+    store, client, headers, _ = api
+    now = 1_800_000_000
+    monkeypatch.setattr(scan_database, "_now_ts", lambda: now)
+    pending = store.create_task(agent_id="agent-1", command="self_update", ttl_days=1,
+                                payload={"msi_url": "fleet-update/package"}, dedupe_key=prefix + "a" * 64)
+    other = store.create_task(agent_id="agent-2", command="self_update", ttl_days=1,
+                              payload={"msi_url": "other/package"}, dedupe_key="fleet-" + "c" * 64)
+    now += 901
+    # The normal sweep may just have run on a different worker.
+    store._maintain_last_mono = scan_database.time.monotonic()
+    assert _poll(client, headers) == []
+    store._maintain_last_mono = 0.0
+    assert [t["task_id"] for t in _poll(client, headers, "agent-2")] == [other["id"]]
+    with store._connect() as conn:
+        row = conn.execute("SELECT status, attempt_count, delivered_at, acked_at, completed_at "
+                           "FROM scan_tasks WHERE id=?", (pending["id"],)).fetchone()
+        assert tuple(row) == ("expired", 0, None, None, now)
+
+
+def test_fleet_acknowledged_before_deadline_can_finish_later(api, monkeypatch):
+    store, client, headers, _ = api
+    now = 1_800_000_000
+    monkeypatch.setattr(scan_database, "_now_ts", lambda: now)
+    task = store.create_task(agent_id="agent-1", command="self_update", ttl_days=1,
+                             payload={"msi_url": "fleet-update/package"}, dedupe_key="fleet-" + "b" * 64)
+    now += 900
+    assert [t["task_id"] for t in _poll(client, headers)] == [task["id"]]
+    report = dict(agent_id="agent-1", task_id=task["id"], result={}, error_text=None)
+    store.report_task_result(status="acknowledged", **report)
+    now += 300
+    store._maintain_last_mono = 0.0
+    assert _poll(client, headers) == []
+    assert store.report_task_result(status="completed", **report)["status"] == "completed"
+
+
+def test_overdue_fleet_delivery_is_not_repeated_or_assumed_undelivered(api, monkeypatch):
+    store, client, headers, _ = api
+    now = 1_800_000_000
+    monkeypatch.setattr(scan_database, "_now_ts", lambda: now)
+    task = store.create_task(agent_id="agent-1", command="self_update", ttl_days=1,
+                             payload={"msi_url": "fleet-update/package"}, dedupe_key="fleet-" + "d" * 64)
+    assert len(_poll(client, headers)) == 1
+    now += 950
+    store._maintain_last_mono = 0.0
+    assert _poll(client, headers) == []
+    with store._connect() as conn:
+        row = conn.execute("SELECT status, attempt_count FROM scan_tasks WHERE id=?", (task["id"],)).fetchone()
+        assert tuple(row) == ("delivered", 1)
+
+
 def test_unchanged_heartbeat_is_written_once_per_window_but_changes_are_written_at_once(api):
     store, client, headers, writes = api
 

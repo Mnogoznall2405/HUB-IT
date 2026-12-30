@@ -1,0 +1,29 @@
+<UserControl x:Class="Hub.Desktop.Views.StartupSplash"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             IsHitTestVisible="False" Focusable="False" IsTabStop="False"
+             ClipToBounds="True" AutomationProperties.Name="Запуск HUB-IT">
+    <UserControl.Resources>
+        <RadialGradientBrush x:Key="Sky" Center="0.5,0.36" GradientOrigin="0.5,0.36"
+                             RadiusX="0.58" RadiusY="0.85">
+            <GradientStop Color="#094771" Offset="0" />
+            <GradientStop Color="#0A2447" Offset="0.27" />
+            <GradientStop Color="#030914" Offset="1" />
+        </RadialGradientBrush>
+        <LinearGradientBrush x:Key="Circuit" MappingMode="Absolute" StartPoint="101,101" EndPoint="411,411">
+            <GradientStop Color="#ABF9FF" Offset="0" />
+            <GradientStop Color="#16DCFF" Offset="0.47" />
+            <GradientStop Color="#337AFF" Offset="1" />
+        </LinearGradientBrush>
+        <RadialGradientBrush x:Key="Halo">
+            <GradientStop Color="#EE4DDDFF" Offset="0" />
+            <GradientStop Color="#001688FF" Offset="1" />
+        </RadialGradientBrush>
+    </UserControl.Resources>
+    <StackPanel VerticalAlignment="Center" Margin="0,205,0,0"
+                HorizontalAlignment="Center" TextBlock.FontFamily="Segoe UI"
+                TextBlock.TextAlignment="Center">
+        <TextBlock FontSize="43" FontWeight="Bold">HUB<Run x:Name="Accent" Text="-IT" /></TextBlock>
+        <TextBlock Margin="0,9,0,0" FontSize="16" Text="Открываем рабочее пространство" />
+    </StackPanel>
+</UserControl>

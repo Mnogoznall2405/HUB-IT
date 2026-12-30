@@ -7,7 +7,39 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import agent as inventory_agent
+
+
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    (None, None, []),
+    ([], [""], []),
+    (None, [r"\??\C:\Windows\example.dll", ""], ["pending_file_rename"]),
+    (["a", ""], ["b", "c"], ["pending_file_rename"]),
+    (PermissionError(), None, ["pending_file_rename_unknown"]),
+    (["a", ""], PermissionError(), ["pending_file_rename_unknown"]),
+    (None, "not a multi-string", ["pending_file_rename_unknown"]),
+])
+def test_pending_rename_checks_both_windows_queues(monkeypatch, first, second, expected):
+    queues = {"PendingFileRenameOperations": first, "PendingFileRenameOperations2": second}
+
+    def read_value(key, name):
+        value = queues[name]
+        if value is None:
+            raise FileNotFoundError
+        if isinstance(value, Exception):
+            raise value
+        return value, 7 if isinstance(value, list) else 1
+
+    monkeypatch.setattr(inventory_agent, "_reg_key_exists", lambda *_: False)
+    monkeypatch.setattr(inventory_agent, "winreg", SimpleNamespace(
+        HKEY_LOCAL_MACHINE="machine", REG_MULTI_SZ=7,
+        OpenKey=lambda *_: nullcontext(), QueryValueEx=read_value,
+    ))
+    assert inventory_agent.get_pending_reboot_info() == {
+        "pending_reboot": bool(expected), "pending_reboot_reasons": expected,
+    }
 
 
 def test_build_ops_health_low_disk_and_system_drive(monkeypatch, tmp_path: Path):

@@ -756,6 +756,10 @@ def _severity_rank_to_label(rank: Any) -> str:
     return "none"
 
 
+FLEET_DOWNLOAD_WINDOW_SEC = 900
+FLEET_PACKAGE_URL = "fleet-update/package"
+
+
 class ScanStore:
     def __init__(
         self,
@@ -2685,7 +2689,26 @@ class ScanStore:
             return None
         return {"scan_api_key": pair["scan_api_key"], "itinv_api_key": pair.get("itinv_api_key", "")}
 
+    def _stale_fleet_filter(self, now_ts: int) -> tuple[str, tuple]:
+        # A manual task can supply its own dedupe key. Check the server-built URL too.
+        url = ("CAST(payload_json AS jsonb)->>'msi_url'" if self.is_postgres
+               else "json_extract(payload_json, '$.msi_url')")
+        predicate = f"""CASE WHEN command='self_update' AND dedupe_key LIKE ? AND created_at < ?
+                             THEN COALESCE({url}, '') = ? ELSE FALSE END"""
+        return predicate, ("fleet-%", now_ts - FLEET_DOWNLOAD_WINDOW_SEC, FLEET_PACKAGE_URL)
+
     def _maintain_tasks(self, conn: sqlite3.Connection, now_ts: int) -> None:
+        stale_fleet, params = self._stale_fleet_filter(now_ts)
+        # A fleet package expires before the normal task TTL. Only release slots
+        # for untouched tasks; a running installer still needs to report its result.
+        conn.execute(
+            f"""
+            UPDATE scan_tasks SET status='expired', updated_at=?, completed_at=?
+            WHERE status='queued' AND {stale_fleet} AND attempt_count=0 AND delivered_at IS NULL
+              AND acked_at IS NULL AND completed_at IS NULL AND result_json IS NULL AND error_text IS NULL
+            """,
+            (now_ts, now_ts, *params),
+        )
         conn.execute(
             """
             UPDATE scan_tasks
@@ -2697,15 +2720,16 @@ class ScanStore:
         )
         stale_before = now_ts - self.task_ack_timeout_sec
         conn.execute(
-            """
+            f"""
             UPDATE scan_tasks
             SET status='queued', updated_at=?
             WHERE status='delivered'
               AND ttl_at > ?
               AND delivered_at IS NOT NULL
               AND delivered_at <= ?
+              AND NOT ({stale_fleet})
             """,
-            (now_ts, now_ts, stale_before),
+            (now_ts, now_ts, stale_before, *params),
         )
 
     def _task_maintenance_due(self) -> bool:
@@ -2772,7 +2796,8 @@ class ScanStore:
             with self._lock, self._connect() as conn:
                 if maintain:
                     self._maintain_tasks(conn, now_ts)
-                select_sql = """
+                stale_fleet, params = self._stale_fleet_filter(_now_ts())
+                select_sql = f"""
                     SELECT id, command, payload_json, attempt_count, created_at, ttl_at
                     FROM scan_tasks
                     WHERE agent_id=?
@@ -2780,6 +2805,7 @@ class ScanStore:
                       AND due_at <= ?
                       AND next_attempt_at <= ?
                       AND ttl_at > ?
+                      AND NOT ({stale_fleet})
                     ORDER BY created_at ASC
                     LIMIT ?
                     """
@@ -2787,7 +2813,7 @@ class ScanStore:
                     select_sql += "\nFOR UPDATE SKIP LOCKED"
                 rows = conn.execute(
                     select_sql,
-                    (aid, now_ts, now_ts, now_ts, request_limit),
+                    (aid, now_ts, now_ts, now_ts, *params, request_limit),
                 ).fetchall()
 
                 for row in rows:

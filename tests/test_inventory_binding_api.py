@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ inventory = importlib.util.module_from_spec(SPEC)
 assert SPEC is not None and SPEC.loader is not None
 SPEC.loader.exec_module(inventory)
 
+from backend.database import queries  # noqa: E402
 from backend.services import inventory_binding as binding  # noqa: E402
 
 TEST_AGENT_API_KEY = "test-inventory-agent-key"
@@ -119,6 +121,36 @@ def _list(db_id="DB1", user=None, **overrides):
         scope="selected",
         **params,
     )
+
+
+def test_binding_snapshot_resolves_host_types_before_indexing(monkeypatch):
+    monkeypatch.setenv("HUBIT_EQUIPMENT_BACKEND", "sqlserver")
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    try:
+        db.executescript("""
+            CREATE TABLE ITEMS (ID, INV_NO, MAC_ADDRESS, NETBIOS_NAME, DOMAIN_NAME, IP_ADDRESS,
+                                CI_TYPE, TYPE_NO, MODEL_NO, EMPL_NO, BRANCH_NO, LOC_NO);
+            CREATE TABLE CI_TYPES (CI_TYPE, TYPE_NO, TYPE_NAME);
+            CREATE TABLE CI_MODELS (MODEL_NO, CI_TYPE, MODEL_NAME);
+            CREATE TABLE OWNERS (OWNER_NO, OWNER_DISPLAY_NAME);
+            CREATE TABLE BRANCHES (BRANCH_NO, BRANCH_NAME);
+            CREATE TABLE LOCATIONS (LOC_NO, DESCR);
+            INSERT INTO CI_TYPES VALUES (1, 10, 'Ноутбук'), (2, 10, 'Монитор'), (1, 20, 'Монитор');
+            INSERT INTO ITEMS (ID, INV_NO, CI_TYPE, TYPE_NO, MAC_ADDRESS, NETBIOS_NAME) VALUES
+                (1, '101', 1, 10, 'AA-BB-CC-DD-EE-01', 'PC-1'),
+                (2, '102', 1, 20, 'AA-BB-CC-DD-EE-02', 'SCREEN'),
+                (3, '103', 1, 30, 'AA-BB-CC-DD-EE-03', 'UNKNOWN');
+        """)
+        adapter = SimpleNamespace(execute_query=lambda sql: [dict(row) for row in db.execute(sql)])
+        monkeypatch.setattr(queries, "get_db", lambda db_id: adapter)
+        rows = binding.pull_card_snapshot("DB1")
+        index = binding.build_card_index("DB1", rows)
+        assert len(rows) == len(index.by_inv) == 3
+        assert index.by_mac == {binding.normalize_mac(MAC_1): {"101"}}
+        assert index.by_hostname == {"PC-1": ["101"]}
+    finally:
+        db.close()
 
 
 def test_new_pc_is_bound_by_mac_in_other_database_and_visible_in_selected_scope(env):
@@ -234,6 +266,29 @@ def test_secondary_physical_adapter_mac_binds_host(env):
     row = _list("DB1")[0]
     assert row["database_id"] == "DB2"
     assert row["branch_name"] == "Сургут"
+
+
+@pytest.mark.parametrize("mode", ["full", "host"])
+def test_same_hostname_on_two_inventory_hosts_never_takes_card_by_iteration_order(env, mode):
+    _report("PC-SHARED", MAC_1)
+    _report("pc-shared", "AA-BB-CC-DD-EE-02")
+    env.cards["DB1"].append(_card("500001", mac=MAC_1, name="PC-SHARED"))
+    binding.run_binding_cycle(
+        env.store, db_ids=["DB1"], mode=mode, host_keys=[binding.normalize_mac(MAC_1)], pull=env.pull,
+    )
+    assert env.store.list_bound_context_rows() == []
+
+
+def test_rename_does_not_move_existing_binding_to_an_ambiguous_hostname(env):
+    _report("OLD-PC", MAC_1)
+    env.cards["DB1"].append(_card("500001", mac=MAC_1))
+    _cycle(env)
+    _report("PC-SHARED", MAC_1)
+    _report("pc-shared", "AA-BB-CC-DD-EE-02")
+    _cycle(env)
+    row, = env.store.list_bound_context_rows()
+    assert row["hostname"] == "old-pc"
+    assert row["inv_no"] == "500001"
 
 
 def test_hostname_fallback_binds_only_single_card(env):

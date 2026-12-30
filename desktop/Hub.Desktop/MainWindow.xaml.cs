@@ -1502,6 +1502,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
                 DesktopPerfBench.MarkOnce("navigation_completed");
                 RecordBenchProcessSnapshot("navigation_completed_processes");
                 HideError();
+                FinishStartup();
                 SaveLastSafeRoute(_webView?.CoreWebView2?.Source);
                 UpdateScreenCaptureProtection(_webView?.CoreWebView2?.Source);
                 MaybeStartBenchFrontendProbe();
@@ -1680,6 +1681,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
 
     private void DesktopBridge_Ready(object? sender, EventArgs e)
     {
+        FinishStartup();
         _lastBridgeHandshakeUtc = DateTimeOffset.UtcNow;
         _performance.RecordBridgeReady(_lastBridgeHandshakeUtc.Value);
         DesktopPerfBench.MarkOnce("bridge_ready");
@@ -2719,11 +2721,24 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
 
     private void ShowLoading()
     {
-        LoadingIndicator.Visibility = Visibility.Visible;
+        if (StartupSplash.Visibility == Visibility.Collapsed)
+            LoadingIndicator.Visibility = Visibility.Visible;
+    }
+
+    private void FinishStartup()
+    {
+        if (StartupSplash.Visibility == Visibility.Collapsed)
+            return;
+
+        StartupSplash.Visibility = Visibility.Collapsed;
+        if (ErrorOverlay.Visibility == Visibility.Collapsed)
+            BrowserHost.Visibility = Visibility.Visible;
     }
 
     private void ShowError(string title, string details)
     {
+        StartupSplash.Visibility = Visibility.Collapsed;
+        BrowserHost.Visibility = Visibility.Hidden;
         LoadingIndicator.Visibility = Visibility.Collapsed;
         ErrorTitle.Text = title;
         ErrorDetails.Text = details;
@@ -2733,6 +2748,8 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
     private void HideError()
     {
         ErrorOverlay.Visibility = Visibility.Collapsed;
+        if (StartupSplash.Visibility == Visibility.Collapsed)
+            BrowserHost.Visibility = Visibility.Visible;
     }
 
     private HubTrayContextMenu CreateTrayMenu()

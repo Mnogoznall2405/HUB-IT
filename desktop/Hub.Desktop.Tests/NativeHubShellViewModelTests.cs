@@ -2202,26 +2202,48 @@ public sealed class NativeHubShellViewModelTests
         Assert.Same(page, shell.CurrentPage);
     }
 
-    [Fact]
-    public void HubWindowRendersAllStatesOnStaThread()
+    private sealed class PendingSessionClient : FakeHubApiClient, IHubApiClient
     {
-        // Парсинг XAML, merge HubTheme, навигация и шаблоны всех состояний
-        // инстанцируются на загрузке — smoke-тест ловит битые ресурсы/стили.
+        public TaskCompletionSource<NativeSession?> SessionResult { get; } = new();
+
+        Task<NativeSession?> IHubApiClient.RestoreSessionAsync(CancellationToken cancellationToken) =>
+            SessionResult.Task.WaitAsync(cancellationToken);
+    }
+
+    [Fact]
+    public void BootSplashGivesWayToLoginWhenThereIsNoStoredSession()
+    {
         Exception? captured = null;
         using var completed = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
             try
             {
-                var window = new Native.Views.HubWindow(new FakeHubApiClient())
+                var client = new PendingSessionClient();
+                var window = new Native.Views.HubWindow(client)
                 {
                     WindowStartupLocation = WindowStartupLocation.Manual,
                     Left = -10000,
                     Top = -10000,
                 };
-                window.Show();
-                window.UpdateLayout();
-                window.Close();
+                try
+                {
+                    void WaitForLayout() => window.Dispatcher.Invoke(
+                        () => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
+                    window.Show();
+                    WaitForLayout();
+                    Assert.True(window.StartupSplash.IsVisible);
+                    Assert.False(window.UsernameInput.IsVisible);
+                    client.SessionResult.SetResult(null);
+                    WaitForLayout();
+                    Assert.False(window.StartupSplash.IsVisible);
+                    Assert.True(window.UsernameInput.IsVisible);
+                }
+                finally
+                {
+                    window.Close();
+                }
             }
             catch (Exception exception)
             {

@@ -1294,6 +1294,33 @@ public sealed class KeyRotationAndScanOutboxTests : IDisposable
         Assert.Equal("scan-ocr3-text10-rus-v8", payload["metadata"]!["analysis_version"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("WORKSTATION-012-A")]
+    [InlineData("WORKSTATION-012-B")]
+    public async Task ScanReportsFullNameWithoutChangingBoundId(string hostname)
+    {
+        var paths = new AgentPaths(Path.Combine(_root, "long-host")).EnsureWritable();
+        var handler = new StubHandler();
+        var id = Environment.MachineName.ToLowerInvariant();
+        handler.EnqueueJson(new JsonObject { ["agent_id"] = hostname.ToLowerInvariant(), ["success"] = true }.ToJsonString());
+        handler.EnqueueJson(new JsonObject { ["agent_id"] = id, ["success"] = true }.ToJsonString());
+        handler.EnqueueJson("{\"tasks\":[]}");
+        using var service = new ScanAgentService(paths, _log, null, handler, "https://scan.test/api/v1/scan",
+            NewSecret("scan"), Path.Combine(paths.AgentRoot, ".env"), null, hostnameOverride: hostname);
+
+        await service.SendHeartbeatAsync(CancellationToken.None);
+        Assert.False(service.HeartbeatObservation()!["accepted"]!.GetValue<bool>());
+        await service.SendHeartbeatAsync(CancellationToken.None);
+        Assert.True(service.HeartbeatObservation()!["accepted"]!.GetValue<bool>());
+        service.LoadPatternsForTests();
+        await service.PollTasksAsync(CancellationToken.None);
+
+        var body = JsonNode.Parse(handler.Requests[0].Body)!;
+        Assert.Equal(hostname, body["hostname"]!.GetValue<string>());
+        Assert.Equal(id, body["agent_id"]!.GetValue<string>());
+        Assert.Contains($"agent_id={id}&", handler.Requests[2].Url, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task HeartbeatObservationRequiresAcknowledgementAndKeepsLastSuccess()
     {

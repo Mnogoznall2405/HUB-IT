@@ -300,8 +300,40 @@ def _read_json_file(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+_UPDATE_MARKER_LOCK = threading.RLock()
+
+
 def _write_update_marker(marker: Dict[str, Any]) -> None:
-    _atomic_write_text(SELF_UPDATE_MARKER_PATH, json.dumps(marker, ensure_ascii=False), encoding="utf-8")
+    with _UPDATE_MARKER_LOCK:
+        _atomic_write_text(SELF_UPDATE_MARKER_PATH, json.dumps(marker, ensure_ascii=False), encoding="utf-8")
+
+
+def _disputed_update_path(task_id: str) -> Path:
+    key = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+    return SELF_UPDATE_MARKER_PATH.parent / "disputed_updates" / f"{key}.json"
+
+
+def _confirm_update_result(task_id: str, local_status: str, result: Dict[str, Any], receipt: Any) -> bool:
+    if (not isinstance(receipt, dict) or receipt.get("success") is not True
+            or receipt.get("task_id") != task_id):
+        return False
+    remote = receipt.get("status")
+    if remote == local_status:
+        return True
+    if remote not in ("expired", "completed", "failed"):
+        return False
+    # The server never changes a final state. Preserve the discrepancy before
+    # freeing the slot. A stale delivery must not run this installer again.
+    record = {
+        "task_id": task_id, "server_status": remote, "local_status": local_status,
+        "recorded_at": int(time.time()),
+        **{key: result.get(key) for key in (
+            "msi_sha256", "msi_exit_code", "expected_version", "current_version", "verified"
+        )},
+    }
+    _atomic_write_text(_disputed_update_path(task_id), json.dumps(record), encoding="utf-8")
+    logging.warning("Self-update final status conflict task_id=%s local=%s server=%s", task_id, local_status, remote)
+    return True
 
 
 def _read_update_marker() -> Optional[Dict[str, Any]]:
@@ -407,7 +439,13 @@ def evaluate_pending_update(
     launched_at = int(marker.get("launched_at") or 0)
     exit_path = Path(str(marker.get("exit_code_path") or "").strip())
     log_path = Path(str(marker.get("log_path") or "").strip())
-    exit_code = _read_msi_exit_code(exit_path) if str(exit_path) else None
+    # Once observed, the exit code belongs to this attempt even if its file
+    # rotates before the new agent starts or a terminal acknowledgement arrives.
+    saved_exit = marker.get("msi_exit_code")
+    if marker.get("exit_recorded_at") and type(saved_exit) is int:
+        exit_code = saved_exit
+    else:
+        exit_code = _read_msi_exit_code(exit_path) if str(exit_path) else None
     failed_exit = exit_code is not None and exit_code not in MSI_SUCCESS_EXIT_CODES
     log_tail = _msi_log_tail(log_path) if exit_code in MSI_SUCCESS_EXIT_CODES else ""
     version_ok = (not expected) or (str(current_version or "").strip() == expected)
@@ -1359,19 +1397,41 @@ class ScanAgent:
         }
 
     def _process_pending_update(self) -> Optional[Dict[str, Any]]:
-        marker = _read_update_marker()
-        if not isinstance(marker, dict) or not marker:
-            return None
-
-        decision = evaluate_pending_update(marker, current_version=AGENT_VERSION)
-        exit_code = decision.get("msi_exit_code")
-        if exit_code is not None and not marker.get("exit_recorded_at"):
-            marker["exit_recorded_at"] = int(time.time())
-            marker["msi_exit_code"] = exit_code
-            _write_update_marker(marker)
-            decision = evaluate_pending_update(marker, current_version=AGENT_VERSION)
+        with _UPDATE_MARKER_LOCK:
+            marker = _read_update_marker()
+            if not isinstance(marker, dict) or not marker:
+                return None
+            initial = marker.copy()
 
         task_id = str(marker.get("task_id") or "").strip()
+        decision = marker.get("terminal_result")
+        if decision is not None and (
+            not isinstance(decision, dict) or decision.get("terminal") is not True
+            or decision.get("status") not in ("completed", "failed")
+            or marker.get("terminal_task_id") != task_id
+            or any(decision.get(key) != marker.get(key) for key in (
+                "msi_sha256", "expected_version", "previous_version", "msi_path", "msi_exit_code"
+            ))
+        ):
+            logging.warning("Pending update receipt mismatch; retaining marker")
+            return None
+        if decision is None:
+            decision = evaluate_pending_update(marker, current_version=AGENT_VERSION)
+            # Retain the exact receipt over a lost response, restart or log rotation.
+            decision["log_tail"] = ""
+            first_exit = decision.get("msi_exit_code") is not None and not marker.get("exit_recorded_at")
+            if first_exit:
+                marker["exit_recorded_at"] = decision["exit_recorded_at"]
+                marker["msi_exit_code"] = decision["msi_exit_code"]
+            if decision.get("terminal"):
+                marker["terminal_task_id"] = task_id
+                marker["terminal_result"] = decision
+            if decision.get("terminal") or first_exit:
+                with _UPDATE_MARKER_LOCK:
+                    if _read_update_marker() != initial:
+                        return None
+                    _write_update_marker(marker)
+
         status_value = str(decision.get("status") or "acknowledged")
         result = {
             key: value
@@ -1380,13 +1440,16 @@ class ScanAgent:
         }
         error_text = str(decision.get("error") or "") if status_value == "failed" else ""
 
-        if task_id:
-            self._task_result(task_id, status_value, result=result, error_text=error_text)
+        delivered = task_id and self._task_result(
+            task_id, status_value, result=result, error_text=error_text, require_ack=bool(decision.get("terminal"))
+        )
 
         if decision.get("terminal"):
             if status_value == "failed":
                 self._last_error = error_text or "self_update failed"
-            _clear_update_marker()
+            with _UPDATE_MARKER_LOCK:
+                if delivered and _read_update_marker() == marker:
+                    _clear_update_marker()
             logging.info(
                 "Self-update terminal status=%s verified=%s exit=%s version=%s expected=%s",
                 status_value,
@@ -2654,7 +2717,8 @@ class ScanAgent:
             logging.warning("Heartbeat error: %s", exc)
             self._last_error = f"Heartbeat error: {exc}"
 
-    def _task_result(self, task_id: str, status_value: str, result: Optional[Dict[str, Any]] = None, error_text: str = "") -> bool:
+    def _task_result(self, task_id: str, status_value: str, result: Optional[Dict[str, Any]] = None,
+                     error_text: str = "", *, require_ack: bool = False) -> bool:
         payload = {
             "agent_id": self.agent_id,
             "status": status_value,
@@ -2666,6 +2730,10 @@ class ScanAgent:
             if response.status_code >= 300:
                 logging.warning("Task result failed task_id=%s status=%s", task_id, response.status_code)
                 return False
+            if require_ack:
+                return response.status_code == 200 and _confirm_update_result(
+                    task_id, status_value, result or {}, response.json()
+                )
             return True
         except Exception as exc:
             logging.warning("Task result send error: %s", exc)
@@ -3103,6 +3171,13 @@ class ScanAgent:
                 continue
 
             if command == "self_update":
+                if _disputed_update_path(task_id).exists():
+                    continue
+                if SELF_UPDATE_MARKER_PATH.exists():
+                    pending = _read_update_marker()
+                    if not pending or pending.get("task_id") != task_id:
+                        self._task_result(task_id, "failed", error_text="pending_update_exists")
+                    continue
                 self._task_result(
                     task_id,
                     "acknowledged",
@@ -3120,7 +3195,6 @@ class ScanAgent:
                     self._task_result(task_id, "acknowledged", result=stats)
                 except Exception as exc:
                     logging.exception("Self-update failed task_id=%s", task_id)
-                    _clear_update_marker()
                     self._task_result(task_id, "failed", error_text=str(exc))
                 continue
 

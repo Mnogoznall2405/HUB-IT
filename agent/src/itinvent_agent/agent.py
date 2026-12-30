@@ -2238,24 +2238,37 @@ def _reg_key_exists(root: Any, path: str) -> bool:
         return False
 
 
+def _pending_rename_reason() -> Optional[str]:
+    # The MSI checks both queues. An unreadable queue must not look like a clean host.
+    pending = False
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager") as key:
+            for name in ("PendingFileRenameOperations", "PendingFileRenameOperations2"):
+                try:
+                    entries, kind = winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    continue
+                if kind != winreg.REG_MULTI_SZ or not isinstance(entries, list):
+                    return "pending_file_rename_unknown"
+                pending |= any(entries)
+    except (OSError, ValueError):
+        return "pending_file_rename_unknown"
+    return "pending_file_rename" if pending else None
+
+
 def get_pending_reboot_info() -> Dict[str, Any]:
     reasons: List[str] = []
     if winreg is not None:
         checks = [
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending", "cbs_reboot_pending"),
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired", "windows_update_reboot_required"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager", "pending_file_rename"),
         ]
         for root, path, reason in checks:
-            if reason == "pending_file_rename":
-                try:
-                    with winreg.OpenKey(root, path) as key:
-                        winreg.QueryValueEx(key, "PendingFileRenameOperations")
-                    reasons.append(reason)
-                except Exception:
-                    pass
-            elif _reg_key_exists(root, path):
+            if _reg_key_exists(root, path):
                 reasons.append(reason)
+        rename_reason = _pending_rename_reason()
+        if rename_reason:
+            reasons.append(rename_reason)
     return {
         "pending_reboot": bool(reasons),
         "pending_reboot_reasons": reasons,

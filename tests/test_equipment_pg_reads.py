@@ -344,3 +344,27 @@ def test_document_scope_covers_direct_access_and_lists(client, monkeypatch):
     monkeypatch.setattr(equipment.it_object_branch_scope, "branch_scope", lambda *_: frozenset())
     assert client.get("/equipment/acts/latest").json()["acts"] == []
     assert client.get("/equipment/acts/21/file").status_code == 404
+
+
+def test_inventory_binding_catalog_and_branch(engine):
+    from backend.database.equipment_pg_integrations import InventoryQueries
+    from backend.database.equipment_pg_reads import PostgresEquipmentReads
+    from backend.services.inventory_binding import build_card_index
+
+    def cards(db_id):
+        pg = PostgresEquipmentReads(engine, db_id, frozenset({1}))
+        return InventoryQueries(pg, None).list_pc_cards_for_binding()
+
+    a, b = cards("A"), cards("B")
+    assert {(row["inv_no"], row["type_name"], row["branch_name"]) for row in a} == {
+        ("123", "ПК", "Центр"), ("125", None, "Центр")
+    }
+    assert [(row["inv_no"], row["type_name"], row["branch_name"]) for row in b] == [
+        ("123", "Телефон", "Север")
+    ]
+    assert len(a) == 2  # the duplicate type number in another CI class must not join
+    for rows in (a, b):
+        for row in rows:
+            row["network_name"] = "PC-SHARED"
+    assert build_card_index("A", a).by_hostname == {"PC-SHARED": ["123"]}
+    assert build_card_index("B", b).by_hostname == {}

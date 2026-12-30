@@ -127,7 +127,8 @@ public sealed partial class ScanAgentService : IDisposable
         string? serverBaseOverride,
         string? scanApiKeyOverride,
         string? agentEnvFileOverride,
-        string? scanEnvFileOverride)
+        string? scanEnvFileOverride,
+        string? hostnameOverride = null)
     {
         _log = log;
         _inventoryKeyUpdater = inventoryKeyUpdater;
@@ -152,8 +153,11 @@ public sealed partial class ScanAgentService : IDisposable
         _maxFileBytes = Math.Max(1, Text.ToInt(Environment.GetEnvironmentVariable("SCAN_AGENT_MAX_FILE_MB"), 50)) * 1024L * 1024L;
         _extraRoots = Text.Sanitize(Environment.GetEnvironmentVariable("SCAN_AGENT_EXTRA_ROOTS"));
         _programDataRoot = paths.ProgramDataRoot;
-        _hostname = Environment.MachineName;
-        _agentId = _hostname.ToLowerInvariant();
+        // Use the Inventory identity: NetBIOS truncates longer hostnames to 15 characters.
+        _hostname = hostnameOverride ?? HostCollector.Hostname();
+        // The server binds keys and outstanding tasks to the original machine ID.
+        // A longer DNS name is display data, not a new enrollment.
+        _agentId = Environment.MachineName.ToLowerInvariant();
         var explicitAgentEnv = agentEnvFileOverride is null
             ? Text.Sanitize(Environment.GetEnvironmentVariable("ITINV_AGENT_ENV_FILE"))
             : agentEnvFileOverride.Trim();
