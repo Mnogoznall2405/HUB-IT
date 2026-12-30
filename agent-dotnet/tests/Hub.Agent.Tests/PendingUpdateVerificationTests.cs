@@ -47,6 +47,102 @@ public sealed class PendingUpdateVerificationTests : IDisposable
         Assert.Contains("\"verified\":true", finalResult, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("MSI (s) (6C:78) [14:48:06:495]: CustomAction StopForUpgrade returned actual error code 44 (note)", "StopForUpgrade", 44)]
+    [InlineData("Action ended 14:48:06: InstallFiles. Return value 3.", "InstallFiles", null)]
+    [InlineData("CustomAction CheckCleanSlate returned actual error code 88", "CheckCleanSlate", 88)]
+    public async Task FailedMigrationPostsOnlyTheFirstKnownAction(string line, string action, int? code)
+    {
+        var paths = new AgentPaths(Path.Combine(_root, "data")).EnsureWritable();
+        var fixture = WriteMarker(paths, AgentVersion.Value, exitCode: 1603);
+        File.WriteAllText(fixture.LogPath,
+            "Property(S): TEST = CustomAction CheckMigration returned actual error code 2\r\n"
+            + line + "\r\nAction ended 14:48:06: InstallFinalize. Return value 3.\r\n"
+            + string.Concat(Enumerable.Repeat("Note: 1: 1402 2: private-value\r\n", 70)), Encoding.Unicode);
+        var handler = new PendingHandler(_ => ValidAckResponse());
+        using var service = CreateService(paths, handler);
+        await service.ProcessPendingUpdateAsync(CancellationToken.None);
+
+        var body = JsonNode.Parse(handler.LastTaskResultBody!)!;
+        Assert.Equal("failed", body["status"]!.GetValue<string>());
+        Assert.Equal(1603, body["result"]!["msi_exit_code"]!.GetValue<int>());
+        var diagnostic = body["result"]!["msi_diagnostic"];
+        Assert.NotNull(diagnostic);
+        Assert.Equal(action, diagnostic["action"]!.GetValue<string>());
+        Assert.Equal(code, diagnostic["custom_code"]?.GetValue<int>());
+        Assert.DoesNotContain("private-value", handler.LastTaskResultBody, StringComparison.Ordinal);
+        Assert.False(File.Exists(fixture.MarkerPath));
+    }
+
+    [Fact]
+    public async Task FailureSurvivesRestartAfterLostAckAndLogRotation()
+    {
+        var paths = new AgentPaths(Path.Combine(_root, "data")).EnsureWritable();
+        var fixture = WriteMarker(paths, AgentVersion.Value, exitCode: 1603);
+        File.WriteAllText(fixture.LogPath, "CustomAction StopForUpgrade returned actual error code 44 (note: private)");
+        var handler = new PendingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        using (var first = CreateService(paths, handler))
+            await first.ProcessPendingUpdateAsync(CancellationToken.None);
+        Assert.True(File.Exists(fixture.MarkerPath));
+        Assert.DoesNotContain("private", File.ReadAllText(fixture.MarkerPath), StringComparison.Ordinal);
+        var original = JsonNode.Parse(handler.LastTaskResultBody!)!;
+        File.Delete(fixture.ExitPath);
+        File.Delete(fixture.LogPath);
+        var restored = new PendingHandler(_ => ValidAckResponse());
+        using (var second = CreateService(paths, restored))
+            await second.ProcessPendingUpdateAsync(CancellationToken.None);
+        var replay = JsonNode.Parse(restored.LastTaskResultBody!)!;
+        Assert.Equal("failed", replay["status"]!.GetValue<string>());
+        Assert.Equal(44, replay["result"]!["msi_diagnostic"]!["custom_code"]!.GetValue<int>());
+        Assert.True(JsonNode.DeepEquals(original["result"], replay["result"]));
+        Assert.False(File.Exists(fixture.MarkerPath));
+    }
+
+    [Theory]
+    [InlineData("CustomAction Unknown returned actual error code 54", false)]
+    [InlineData("CustomAction VerifyUpdate returned actual error code 123456", false)]
+    [InlineData("CustomAction VerifyUpdate returned actual error code 51", true)]
+    public async Task FailureIgnoresUnknownOrUnrelatedLog(string line, bool wrongAttempt)
+    {
+        var paths = new AgentPaths(Path.Combine(_root, "data")).EnsureWritable();
+        var fixture = WriteMarker(paths, AgentVersion.Value, exitCode: 1603);
+        var log = wrongAttempt ? Path.Combine(fixture.PackageRoot, "another.log") : fixture.LogPath;
+        File.WriteAllText(log, line);
+        if (wrongAttempt)
+        {
+            var marker = JsonNode.Parse(File.ReadAllText(fixture.MarkerPath))!;
+            marker["log_path"] = log;
+            AtomicFile.WriteAllText(fixture.MarkerPath, marker.ToJsonString());
+        }
+        var handler = new PendingHandler(_ => ValidAckResponse());
+        using var service = CreateService(paths, handler);
+        await service.ProcessPendingUpdateAsync(CancellationToken.None);
+        var body = JsonNode.Parse(handler.LastTaskResultBody!)!;
+        Assert.Equal("failed", body["status"]!.GetValue<string>());
+        Assert.Null(body["result"]!["msi_diagnostic"]);
+        Assert.Null(body["result"]!["log_tail"]);
+    }
+
+    [Fact]
+    public async Task ReplacedTaskCannotInheritSavedFailure()
+    {
+        var paths = new AgentPaths(Path.Combine(_root, "data")).EnsureWritable();
+        var fixture = WriteMarker(paths, AgentVersion.Value, exitCode: 1603);
+        var handler = new PendingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        using var service = CreateService(paths, handler);
+        await service.ProcessPendingUpdateAsync(CancellationToken.None);
+        File.Delete(fixture.ExitPath);
+        var replacement = JsonNode.Parse(File.ReadAllText(fixture.MarkerPath))!;
+        replacement["task_id"] = "new-task";
+        AtomicFile.WriteAllText(fixture.MarkerPath, replacement.ToJsonString());
+        handler.Respond = _ => ValidAckResponse();
+        await service.ProcessPendingUpdateAsync(CancellationToken.None);
+        Assert.Equal(2, handler.TaskResultPosts);
+        var replay = JsonNode.Parse(handler.LastTaskResultBody!)!;
+        Assert.Equal("acknowledged", replay["status"]!.GetValue<string>());
+        Assert.True(File.Exists(fixture.MarkerPath));
+    }
+
     public static IEnumerable<object[]> InvalidAckBodies()
     {
         yield return new object[] { 0, string.Empty };

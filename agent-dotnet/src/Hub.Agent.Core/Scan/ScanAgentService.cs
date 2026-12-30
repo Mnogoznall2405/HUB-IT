@@ -404,16 +404,41 @@ public sealed partial class ScanAgentService : IDisposable
                 return;
             }
 
-            var exitCode = ReadMsiExitCode(exitPath);
+            var savedFailure = marker["failure_receipt"] as JsonObject;
+            var exitCode = savedFailure is null ? ReadMsiExitCode(exitPath) : 1603;
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (exitCode is not null && Text.ToLong(marker["exit_recorded_at"], 0) <= 0)
+            var firstExit = exitCode is not null && Text.ToLong(marker["exit_recorded_at"], 0) <= 0;
+            if (firstExit)
             {
                 marker["exit_recorded_at"] = now;
-                marker["msi_exit_code"] = exitCode.Value;
-                AtomicFile.WriteAllText(PendingUpdateMarkerPath, marker.ToJsonString());
+                marker["msi_exit_code"] = exitCode;
             }
 
             var decision = EvaluatePendingUpdate(marker, exitCode, AgentVersion.Value, now);
+            if (exitCode == 1603)
+            {
+                var failure = savedFailure is null
+                    ? ReadInstallerFailure(marker["log_path"]?.ToString(), exitPath)
+                    : MsiFailure.Restore(savedFailure["action"]?.ToString() ?? string.Empty,
+                        (savedFailure["custom_code"] as JsonValue)?.TryGetValue<int>(out var code) == true ? code : null);
+                if (failure != null)
+                {
+                    var diagnostic = new JsonObject { ["action"] = failure.Action };
+                    if (failure.CustomCode is int customCode) diagnostic["custom_code"] = customCode;
+                    decision["msi_diagnostic"] = diagnostic;
+                }
+                if (savedFailure is null)
+                {
+                    var receipt = FailureBinding(marker);
+                    receipt["action"] = failure?.Action;
+                    receipt["custom_code"] = failure?.CustomCode;
+                    marker["failure_receipt"] = receipt;
+                    marker["msi_exit_code"] = 1603;
+                }
+            }
+            if (firstExit || (exitCode == 1603 && savedFailure is null))
+                AtomicFile.WriteAllText(PendingUpdateMarkerPath, marker.ToJsonString());
+
             taskId = Text.Sanitize(marker["task_id"]?.ToString());
             if (taskId.Length == 0)
             {
@@ -458,6 +483,32 @@ public sealed partial class ScanAgentService : IDisposable
             _log.Info($"Self-update terminal status={status} verified={result["verified"]} exit={result["msi_exit_code"]}");
         }
     }
+
+    private static MsiFailure? ReadInstallerFailure(string? logPath, string exitPath)
+    {
+        if (string.IsNullOrEmpty(logPath)
+            || !string.Equals(logPath, Path.ChangeExtension(exitPath, ".log"), StringComparison.OrdinalIgnoreCase))
+            return null;
+        try
+        {
+            using var stream = File.Open(logPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return MsiFailure.Read(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            // Diagnostics must not prevent a terminal result when a log is locked or missing.
+            return null;
+        }
+    }
+
+    private static JsonObject FailureBinding(JsonObject marker) => new()
+    {
+        ["task_id"] = marker["task_id"]?.ToString(),
+        ["attempt_id"] = marker["attempt_id"]?.ToString(),
+        ["msi_sha256"] = marker["msi_sha256"]?.ToString(),
+        ["exit_code_path"] = marker["exit_code_path"]?.ToString(),
+        ["launched_at"] = marker["launched_at"]?.DeepClone(),
+    };
 
     private JsonObject? ReadPendingUpdateMarker()
     {
@@ -523,6 +574,14 @@ public sealed partial class ScanAgentService : IDisposable
             marker["msi_path"] = msiPath;
             marker["exit_code_path"] = exitPath;
             marker["log_path"] = logPath ?? string.Empty;
+            // Only replay a recorded failure for this exact attempt. Never infer success from the marker.
+            if (source["failure_receipt"] is JsonObject receipt
+                && Text.ToLong(source["msi_exit_code"], -1) == 1603
+                && Text.ToLong(marker["exit_recorded_at"], 0) > 0
+                && FailureBinding(marker).All(pair => JsonNode.DeepEquals(receipt[pair.Key], pair.Value)))
+            {
+                marker["failure_receipt"] = receipt.DeepClone();
+            }
             return marker;
         }
         catch (Exception ex)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from scan_agent.agent import classify_msi_exit, evaluate_pending_update
 
 
@@ -147,3 +149,84 @@ def test_msi_unknown_and_localized_action(tmp_path: Path):
         log.write_text(data, encoding='cp1251')
         result = evaluate_pending_update(marker, current_version='1.4.26', now_ts=1200)
         assert result['msi_diagnostic'] == expected and result['log_tail'] == ''
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8", "cp1251"])
+def test_migration_reports_first_action_not_properties_or_rollback(tmp_path, encoding):
+    log = tmp_path / "msiexec.log"
+    code = log.with_suffix(".exitcode")
+    code.write_text("1603", encoding="ascii")
+    log.write_text(
+        "Property(S): TEST = CustomAction CheckMigration returned actual error code 2\n"
+        "Property(S): TEST = private-value\n"
+        "MSI (s) (6C:78) [14:48:06:495]: CustomAction StopForUpgrade returned actual error code 44 (note)\n"
+        "Action ended 14:48:06: InstallFinalize. Return value 3.\n"
+        + "Note: 1: 1402 2: private-value\n" * 70, encoding=encoding)
+    result = evaluate_pending_update(
+        {"exit_code_path": str(code), "log_path": str(log)}, current_version="1.4.26")
+    assert result["msi_diagnostic"] == {"action": "StopForUpgrade", "custom_code": 44}
+    assert result["status"] == "failed" and result["log_tail"] == ""
+    assert "private-value" not in str(result)
+
+
+@pytest.mark.parametrize(("record", "expected"), [
+    ("StopForUpgrade:40 stage=operations_agent_target_q2",
+     {"action": "StopForUpgrade", "custom_code": 40, "stage": "operations_agent_target_q2"}),
+    ("StopForUpgrade:42 stage=operations_invalid_q1",
+     {"action": "StopForUpgrade", "custom_code": 42, "stage": "operations_invalid_q1"}),
+    ("StartUpdated:52 stage=operations_windows_target_q2", {}),
+    ("StopForUpgrade:44 stage=operations_windows\nsensitive", {}),
+    ("UnknownAction:42", {}),
+    ("StartUpdated:52", {"action": "StartUpdated", "custom_code": 52}),
+    ("StopForUpgrade:44 stage=operations_windows_delete_q1",
+     {"action": "StopForUpgrade", "custom_code": 44, "stage": "operations_windows_delete_q1"}),
+    ("StopForUpgrade:44 stage=operations_agent_target_q2", {}),
+    ("StopForUpgrade:44 stage=operations_windows_delete_q3", {}),
+    ("VerifyUpdate:51 stage=verify", {"action": "VerifyUpdate", "custom_code": 51, "stage": "verify"}),
+    ("StartUpdated:52 stage=private-value", {}),
+    ("CheckCleanSlate:88", {"action": "CheckCleanSlate", "custom_code": 88}),
+    ("InstallValidate:3", {"action": "InstallValidate"}),
+    ("InstallFiles:ReturnValue3", {"action": "InstallFiles"}),
+    ("StopForUpgrade:ReturnValue3", {"action": "StopForUpgrade"}),
+    ("CheckMigration:44", {"action": "CheckMigration", "custom_code": 44}),
+    ("InstallFiles:44", {}),
+    ("Unknown:ReturnValue3", {}),
+    ("CheckMigration:44 stage=operations", {}),
+    ("Property(S): TEST = Action ended 14:48:06: InstallFiles. Return value 3.", {}),
+])
+def test_closed_migration_gate_receipt(tmp_path, record, expected):
+    log = tmp_path / "attempt.diagnostic.txt"
+    code = tmp_path / "msiexec.exitcode"
+    log.write_text(record, encoding="utf-8")
+    code.write_text("1603", encoding="ascii")
+    result = evaluate_pending_update(
+        {"exit_code_path": str(code), "log_path": str(log)}, current_version="1.4.26")
+    assert result["msi_diagnostic"] == expected
+    assert not result["verified"] and not result["log_tail"]
+
+
+def test_long_migration_log_does_not_hide_action(tmp_path):
+    log = tmp_path / "msiexec.log"
+    code = log.with_suffix(".exitcode")
+    code.write_text("1603", encoding="ascii")
+    log.write_text("x" * (9 * 1024 * 1024) + "\nAction ended 14:48:06: CheckCleanSlate. Return value 3.",
+                   encoding="utf-8")
+    result = evaluate_pending_update(
+        {"exit_code_path": str(code), "log_path": str(log)}, current_version="1.4.26")
+    assert result["msi_diagnostic"] == {"action": "CheckCleanSlate"}
+
+
+@pytest.mark.parametrize("record", [
+    "CustomAction VerifyUpdate returned actual error code 123456",
+    "CustomAction Unknown returned actual error code 54",
+    "x" * 4097 + "CustomAction CheckMigration returned actual error code 2",
+])
+def test_unrecognized_diagnostic_cannot_replace_installer_error(tmp_path, record):
+    code = tmp_path / "msiexec.exitcode"
+    code.write_text("1603", encoding="ascii")
+    log = code.with_suffix(".log")
+    log.write_text(record, encoding="utf-8")
+    result = evaluate_pending_update(
+        {"exit_code_path": str(code), "log_path": str(log)}, current_version="1.4.26")
+    assert result["status"] == "failed" and result["msi_exit_code"] == 1603
+    assert result["msi_diagnostic"] == {} and result["log_tail"] == ""

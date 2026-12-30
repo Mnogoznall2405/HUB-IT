@@ -6,6 +6,7 @@ import codecs
 from collections import deque
 from dataclasses import dataclass
 import hashlib
+import io
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -375,34 +376,87 @@ def _msi_log_tail(path: Path, max_lines: int = 40) -> str:
     return "\n".join(lines[-max(1, int(max_lines)) :])
 
 
-_MSI_ACTIONS = frozenset({
-    "CheckMigration", "CheckRemoval", "VerifyPilotFiles", "ResumeAgent", "LaunchConditions",
+_GATE_ACTIONS = {"StopForUpgrade", "VerifyUpdate", "StartUpdated", "CheckCleanSlate"}
+_CUSTOM_ACTIONS = _GATE_ACTIONS | {"CheckMigration", "CheckRemoval", "VerifyPilotFiles", "ResumeAgent"}
+_MSI_ACTIONS = _CUSTOM_ACTIONS | {
+    "LaunchConditions",
     "InstallValidate", "InstallInitialize", "RemoveExistingProducts", "InstallFiles",
     "InstallFinalize", "StartServices", "StopServices", "InstallServices", "WriteRegistryValues",
-})
+}
+_CUSTOM_FAILURE = re.compile(
+    r"(?:MSI \([sc]\) \([0-9a-fA-F]{2,4}:[0-9a-fA-F]{2,4}\) \[[0-9:]{12}\]: )?"
+    r"CustomAction ([A-Za-z]+) returned actual error code ([1-9][0-9]{0,4})(?: \(.*\))?"
+)
+_ACTION_FAILURE = re.compile(
+    r"(?:Action ended|Действие закончено) [0-9:]{7,8}: ([A-Za-z]+)\. "
+    r"(?:Return value|Возвращ[её]нное значение) 3\."
+)
+
+
+def _gate_receipt(text: str) -> Dict[str, Any]:
+    # The MSI recovery helper can substitute a single, task-specific diagnostic for the log.
+    if text.endswith(":ReturnValue3"):
+        action = text.removesuffix(":ReturnValue3")
+        return {"action": action} if action in _MSI_ACTIONS else {}
+    match = re.fullmatch(r"([A-Za-z]+):([1-9][0-9]{0,4})(?: stage=([a-z0-9_]+))?", text)
+    if not match or match[1] not in _MSI_ACTIONS:
+        return {}
+    action, code, stage = match[1], int(match[2]), match[3]
+    if action not in _CUSTOM_ACTIONS:
+        return {"action": action} if code == 3 and not stage else {}
+    if stage and action not in _GATE_ACTIONS:
+        return {}
+    result = {"action": action, "custom_code": code}
+    if not stage:
+        return result
+    if stage not in {"preflight", "source", "operations", "queues", "storage", "backup",
+                     "stop", "state", "verify", "startup"}:
+        categories = {40: "agent", 41: "restricted", 42: "invalid", 43: "directory",
+                      44: "windows", 45: "programs"}
+        op = re.fullmatch(r"operations_([a-z]+)(?:_(delete|source|target))?(?:_q([12]))?", stage)
+        if not op or action != "StopForUpgrade" or op[1] != categories.get(code):
+            return {}
+        if not op[2] and code != 42 and (op[3] or code not in {40, 44, 45}):
+            return {}
+    result["stage"] = stage
+    return result
 
 
 def _msi_failure_diagnostic(path: Path) -> Dict[str, Any]:
-    # The final cleanup lines often hide the first failure. Never forward MSI properties.
+    # Skip oversized lines in chunks; never parse their suffix as a new log entry.
     try:
         with path.open("rb") as stream:
-            raw = stream.read(8 * 1024 * 1024)
-    except OSError:
+            size = os.fstat(stream.fileno()).st_size
+            if not 0 < size <= 64 * 1024 * 1024:
+                return {}
+            bom = stream.peek(3)[:3]
+            encoding = "utf-16" if bom.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+            with io.TextIOWrapper(stream, encoding=encoding, errors="surrogateescape") as reader:
+                if size <= 192:
+                    receipt = _gate_receipt(reader.read(193).rstrip("\r\n"))
+                    if receipt:
+                        return receipt
+                    reader.seek(0)
+                while line := reader.readline(4097):
+                    if len(line) > 4096:
+                        while line and not line.endswith("\n"):
+                            line = reader.readline(4097)
+                        continue
+                    line = line.rstrip("\n")
+                    if encoding == "utf-8-sig" and not line.isascii():
+                        line = line.encode("utf-8", "surrogateescape")
+                        try:
+                            line = line.decode("utf-8")
+                        except UnicodeDecodeError:
+                            line = line.decode("cp1251", errors="replace")
+                    custom = _CUSTOM_FAILURE.fullmatch(line)
+                    if custom and custom[1] in _CUSTOM_ACTIONS:
+                        return {"action": custom[1], "custom_code": int(custom[2])}
+                    failed = _ACTION_FAILURE.fullmatch(line)
+                    if failed and failed[1] in _MSI_ACTIONS:
+                        return {"action": failed[1]}
+    except (OSError, UnicodeError):
         return {}
-    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        data = raw.decode("utf-16", errors="replace")
-    else:
-        try:
-            data = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            data = raw.decode("cp1251", errors="replace")
-    for line in data.splitlines():
-        custom = re.search(r"\bCustomAction (\w+) returned actual error code (\d{1,5})\b", line)
-        if custom and custom[1] in _MSI_ACTIONS and int(custom[2]) != 0:
-            return {"action": custom[1], "custom_code": int(custom[2])}
-        failed = re.search(r": (\w+)\. (?:Return value|Возвращ[её]нное значение) 3\.", line, re.I)
-        if failed and failed[1] in _MSI_ACTIONS:
-            return {"action": failed[1]}
     return {}
 
 
