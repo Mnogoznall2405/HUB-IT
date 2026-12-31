@@ -21,6 +21,7 @@ OBJECT_ROLE_KEYS = (
     "pto_manager",
     "umto_coordinator",
     "chief_project_engineer",
+    "site_manager",
 )
 CONSTRUCTION_ROLE_KEYS = OBJECT_ROLE_KEYS  # backward-compatible alias
 

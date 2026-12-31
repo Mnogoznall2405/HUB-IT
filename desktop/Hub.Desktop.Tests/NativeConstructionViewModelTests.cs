@@ -77,6 +77,7 @@ public sealed class NativeConstructionViewModelTests
                     Position = "Директор",
                     Department = "УМТО",
                 },
+                new HubConstructionTeamMember { RoleKey = "site_manager", FullName = "Иван Петров" },
             ],
             CreatedAt = "2026-01-05T00:00:00Z",
             UpdatedAt = "2026-11-01T00:00:00Z",
@@ -220,7 +221,10 @@ public sealed class NativeConstructionViewModelTests
             ConstructionObjects = ObjectsPage(Summary("grp-1", "ЖК Северный")),
             ConstructionObjectDetail = Detail("grp-1", "ЖК Северный"),
             ConstructionObjectRequests = RequestsPage(
-                Request("REQ-1", "1С-00142", stage: "ordered"),
+                Request("REQ-1", "1С-00142", stage: "ordered") with
+                {
+                    Approval = new() { Status = "pending", CurrentRoles = ["Начальник участка"] },
+                },
                 Request("REQ-2", "1С-00143", stage: "fulfilled", overdue: true)),
         };
         var model = new ConstructionViewModel(api);
@@ -238,7 +242,8 @@ public sealed class NativeConstructionViewModelTests
         // Счётчики direction_stats перекрывают group-счётчики, как на веб-странице.
         Assert.Equal(9, detail.Directions[0].ActiveCount);
         Assert.True(detail.Directions[0].HasOverdue);
-        var member = Assert.Single(detail.Team);
+        Assert.Contains(detail.Team, m => m.RoleText == "Начальник участка" && m.FullName == "Иван Петров");
+        var member = Assert.Single(detail.Team, m => m.RoleText == "Руководитель проекта");
         Assert.Equal("Руководитель проекта", member.RoleText);
         Assert.Equal("Иван Иванов", member.FullName);
 
@@ -246,8 +251,52 @@ public sealed class NativeConstructionViewModelTests
         var request = model.Requests[0];
         Assert.Equal("1С-00142", request.Title);
         Assert.Equal("Заказано поставщику", request.StageText);
+        Assert.Contains("Начальник участка", request.ApprovalText);
+        api.ConstructionRequestDetail = new()
+        {
+            DepartmentName = "Служба ИТ",
+            Approval = new()
+            {
+                Status = "pending",
+                Steps = [
+                    new() { Role = "ГИП", State = "pending", Person = "Иванова Анна Петровна" },
+                    new() { Role = "Руководитель подразделения", State = "pending", Person = " " },
+                ],
+                History = [],
+            },
+        };
+        await request.ShowApprovalCommand.ExecuteAsync(null);
+        var steps = request.ApprovalDetails.Split(Environment.NewLine);
+        Assert.Contains("Иванова Анна Петровна", steps[0]);
+        Assert.DoesNotContain("Служба ИТ", steps[0]);
+        Assert.DoesNotContain("не определён", steps[0]);
+        Assert.Contains("Служба ИТ", steps[1]);
+        Assert.Contains("Согласующий не определён в 1С", steps[1]);
+        await request.ShowApprovalCommand.ExecuteAsync(null);
+        api.ConstructionRequestDetail = new()
+        {
+            Approval = new()
+            {
+                Status = "approved",
+                Steps = [new() { Role = "Начальник участка", Decision = "Согласовано" }],
+                History = [new() { Role = "Начальник участка", Decision = "Отклонено", Comment = "Уточнить объём" }],
+            },
+        };
+        await request.ShowApprovalCommand.ExecuteAsync(null);
+        Assert.Equal("Согласовано", request.ApprovalText);
+        Assert.Contains("Уточнить объём", request.ApprovalDetails);
         Assert.Equal("info", request.StageTone);
         Assert.Equal("Заказ PO-77 размещён", request.StateText);
+        await request.ShowApprovalCommand.ExecuteAsync(null);
+        api.ConstructionRequestDetail = new()
+        {
+            Stage = new() { Key = "created", Label = "Заявка создана" },
+            CurrentState = new() { Description = "Ожидает назначения закупщика" },
+            Approval = new() { Status = "rejected", Steps = [new() { State = "rejected", Role = "ГИП" }] },
+        };
+        await request.ShowApprovalCommand.ExecuteAsync(null);
+        Assert.Equal("Отклонено · ГИП", request.ApprovalText);
+        Assert.DoesNotContain("Ожидает назначения", request.StateText);
         Assert.Equal("3 позиции", request.PositionsText);
         Assert.Contains("Кабель ВВГ", request.NomenclatureText);
         Assert.True(model.Requests[1].Overdue);

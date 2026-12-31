@@ -583,6 +583,14 @@
                                                                     </Border>
                                                                 </WrapPanel>
                                                             </Grid>
+                                                            <Button Margin="0,8,0,0" HorizontalAlignment="Left"
+                                                                    Visibility="{Binding HasApproval, Converter={StaticResource BoolToVisibility}}"
+                                                                    Command="{Binding ShowApprovalCommand}" ToolTip="Этапы и история согласования">
+                                                                <TextBlock Text="{Binding ApprovalText}" TextWrapping="Wrap" />
+                                                            </Button>
+                                                            <TextBlock Margin="0,6,0,0" TextWrapping="Wrap" FontSize="13"
+                                                                       Text="{Binding ApprovalDetails}"
+                                                                       Visibility="{Binding HasApprovalDetails, Converter={StaticResource BoolToVisibility}}" />
                                                             <Border Margin="0,8,0,0"
                                                                     Padding="10,8"
                                                                     Background="{DynamicResource HubSurfaceBrush}"

@@ -75,6 +75,7 @@ const direction = {
   group_name: 'ЕАСИ',
   managed: true,
   object_team: [
+    { role_key: 'site_manager', employee_code: 'E-3', full_name: 'Тестов И.И.' },
     {
       role_key: 'chief_project_engineer',
       employee_code: 'E-2',
@@ -155,7 +156,8 @@ describe('ConstructionDirectionDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'ЕАСИ' })).toBeInTheDocument();
     expect(screen.getByText('ГИП Г.Г.')).toBeInTheDocument();
-    expect(screen.queryByText(/Начальник участка/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Начальник участка')).toBeInTheDocument();
+    expect(screen.getByText('Тестов И.И.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Заявки по этапам' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Распределение активных заявок по этапам: 1' })).toBeInTheDocument();
     expect(screen.queryByText(/Excel-данные пока не подключены/)).not.toBeInTheDocument();
@@ -287,6 +289,99 @@ describe('ConstructionDirectionDetail', () => {
       expect(current.searchParams.get('warehouse')).toBe(request.warehouse_ref);
     });
     expect(await screen.findByLabelText('Склад назначения')).toBeInTheDocument();
+  });
+
+  it('opens the current approver and keeps an earlier rejection in the history only', async () => {
+    const approval = {
+      status: 'pending', approved: 1, current_roles: ['Начальник участка'],
+      steps: [
+        { role: 'Руководитель проекта', state: 'approved', decision: 'Согласовано', at: '2026-12-01' },
+        { role: 'Начальник участка', state: 'pending', person: '' },
+      ],
+    };
+    const older = { ...approval, current_roles: ['Руководитель проекта'] };
+    mockGetDirectionRequests.mockResolvedValue({ ...listResponse, items: [{ ...request, approval: older }] });
+    mockGetDirectionRequest.mockResolvedValue({
+      ...request, department_name: 'Служба ИТ', approval: {
+        ...approval,
+        history: [{ role: 'Руководитель проекта', decision: 'Отклонено', comment: 'Нужна спецификация' }],
+      },
+    });
+    renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=requests`);
+    fireEvent.click(await screen.findByRole('button', { name: /Открыть заявку .*На согласовании · Руководитель проекта/ }));
+    const route = await screen.findByRole('region', { name: 'Согласование заявки' });
+    expect(route.querySelector('[aria-current="step"]')).toHaveTextContent('Начальник участка');
+    expect(route).toHaveTextContent('Согласовано 1 из 2');
+    const current = route.querySelector('[aria-current="step"]');
+    expect(current).toHaveTextContent('Служба ИТ');
+    expect(current).toHaveTextContent('Согласующий не определён в 1С');
+    expect(screen.getAllByText('Согласующий не определён в 1С')).toHaveLength(1);
+    fireEvent.click(screen.getByText('История согласования · 1'));
+    expect(route.querySelector('details[open]')).toHaveTextContent('Отклонено');
+    expect(screen.getByText('Нужна спецификация')).toBeVisible();
+    expect(route.querySelector('[aria-current="step"]')).toHaveTextContent('Ждём решения');
+    fireEvent.click(screen.getByRole('button', { name: 'К заявкам объекта' }));
+    expect(await screen.findByRole('button', { name: /Открыть заявку .*На согласовании · Начальник участка/ })).toBeVisible();
+  });
+
+  it('shows the named approver instead of the department on a pending step', async () => {
+    mockGetDirectionRequest.mockResolvedValue({
+      ...request, department_name: 'Служба ИТ',
+      approval: { status: 'pending', approved: 0, steps: [
+        { role: 'Руководитель подразделения', state: 'pending', person: 'Иванова Анна Петровна' },
+      ] },
+    });
+    renderPage(`/construction/objects/construction-easi/directions/${GROUP}/requests/${request.request_ref}?tab=requests`);
+    const route = await screen.findByRole('region', { name: 'Согласование заявки' });
+    expect(route.querySelector('[aria-current="step"]')).toHaveTextContent('Иванова Анна Петровна');
+    expect(route).not.toHaveTextContent('Служба ИТ');
+    expect(route).not.toHaveTextContent('Согласующий не определён в 1С');
+  });
+
+  it('does not report an unknown approver when only the summary loaded', async () => {
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      matches: query.includes('min-width:1200px'), media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const approval = { status: 'pending', approved: 0, current_roles: ['ГИП'], steps: [{ role: 'ГИП', state: 'pending' }] };
+      mockGetDirectionRequests.mockResolvedValue({ ...listResponse, items: [{ ...request, approval }] });
+      mockGetDirectionRequest.mockRejectedValue(new Error('Ошибка загрузки карточки'));
+      renderPage(`/construction/objects/construction-easi/directions/${GROUP}/requests/${request.request_ref}?tab=requests`);
+      const route = await screen.findByRole('region', { name: 'Согласование заявки' });
+      expect(route).toHaveTextContent('Ждём решения');
+      expect(route).not.toHaveTextContent('Согласующий не определён в 1С');
+    } finally {
+      matchMedia.mockRestore();
+    }
+  });
+
+  it('retains the live approval when a direct link resolves before the request list', async () => {
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      matches: query.includes('min-width:1200px'), media: query, onchange: null,
+      addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      let release;
+      const slowList = new Promise(resolve => { release = resolve; });
+      mockGetDirectionRequests.mockImplementation((_id, _group, opts) =>
+        opts.limit === 1 ? Promise.resolve(listResponse) : slowList);
+      mockGetDirectionRequest.mockResolvedValue({
+        ...request, approval: { status: 'rejected', approved: 0, steps: [
+          { role: 'ГИП', state: 'rejected', decision: 'Отклонено', comment: 'Уточнить объём' },
+        ] },
+      });
+      renderPage(`/construction/objects/construction-easi/directions/${GROUP}/requests/${request.request_ref}?tab=requests`);
+      expect(await screen.findByText('Уточнить объём')).toBeVisible();
+      await act(async () => { release({
+        ...listResponse, items: [{ ...request, approval: { status: 'pending', current_roles: ['ГИП'] } }],
+      }); });
+      expect(await screen.findByRole('button', { name: /Открыть заявку .*Отклонено · ГИП/ })).toBeVisible();
+    } finally {
+      matchMedia.mockRestore();
+    }
   });
 
   it('loads requests with buyer and responsible filters from URL', async () => {

@@ -504,6 +504,130 @@ def test_bsbf_keeps_history_and_enables_work_only_for_saved_projects(monkeypatch
     assert client.get(root + "/directions/" + GROUP_ONE).json()["managed"]
     assert not client.get(root + "/directions/" + GROUP_TWO).json()["managed"]
     updated = client.get(root).json()
-    payload.update(groups=updated["groups"], expected_updated_at=updated["updated_at"])
-    assert client.put("/construction/management/objects/bsbf-10", json=payload).status_code == 200
-    assert client.get(root + "/directions/" + GROUP_TWO).json()["managed"]
+    async def employee(code):
+        return {"employee_code": code, "full_name": "Сотрудник " + code}
+
+    monkeypatch.setattr(construction_api, "_resolve_person", employee)
+    roles = ["project_lead", "pto_manager", "umto_coordinator", "chief_project_engineer", "site_manager"]
+    payload.update(groups=updated["groups"], expected_updated_at=updated["updated_at"],
+                   roles=[{"role_key": key, "employee_code": f"E{i}"} for i, key in enumerate(roles)])
+    endpoint = "/construction/management/objects/bsbf-10"
+    saved = client.put(endpoint, json=payload)
+    assert saved.status_code == 200
+    for group in (GROUP_ONE, GROUP_TWO):
+        direction = client.get(root + "/directions/" + group).json()
+        assert direction["managed"]
+        assert [m["employee_code"] for m in direction["object_team"] if m["role_key"] == "site_manager"] == ["E4"]
+    # Partial edits from older clients must not clear the new site-wide role.
+    payload.update(expected_updated_at=saved.json()["updated_at"], roles=payload["roles"][:-1])
+    saved = client.put(endpoint, json=payload)
+    assert len(saved.json()["team"]) == 5
+    payload.update(expected_updated_at=saved.json()["updated_at"],
+                   roles=[{"role_key": "site_manager", "employee_code": "E5"}])
+    saved = client.put(endpoint, json=payload)
+    assert [m["employee_code"] for m in saved.json()["team"] if m["role_key"] == "site_manager"] == ["E5"]
+    assert any(m["employee_code"] == "E4" and m["valid_to"] for m in client.get(root).json()["role_history"])
+
+
+@pytest.fixture
+def approval_case(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from backend.services import construction_bsbf as source, construction_approvals as approvals
+
+    ref, other = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    headers = [request_row(request_ref=key, parent="С00005336") for key in (ref, other)]
+    snapshot = source.build_sites(headers, {})
+    snapshot["rows"] = headers
+    monkeypatch.setattr(source, "portfolio", ConstructionSnapshotStore(
+        loader=lambda _: dict(snapshot, summaries={}, lock=threading.Lock())))
+    monkeypatch.setattr(construction_api, "get_construction_management_service",
+                        lambda: SimpleNamespace(get_object=lambda *args, **kwargs: {}))
+    monkeypatch.setattr(source.bsbf_service, "_rebuild_document_ref", lambda c, doc, key: key)
+    for name in ("_load_lines", "_load_assignments", "_load_document_events", "_load_bsbf_reserves"):
+        monkeypatch.setattr(source, name, lambda *args, **kwargs: [])
+    monkeypatch.setattr(source, "_read", lambda payload: source.read_bsbf(None, payload))
+    route = [
+        dict(role="Начальник участка", decision="Согласовано", active=False),
+        dict(role="Руководитель проекта", decision="", active=True),
+        dict(role="Менеджер", decision="", active=False),
+    ]
+    history = [dict(role="Начальник участка", decision="Отклонено", comment="Нужен расчёт")]
+    monkeypatch.setattr(approvals, "_read_rows", lambda c, refs, *, history_only, detail:
+                        {ref: history if history_only else [dict(step) for step in route]} if ref in refs else {})
+    client = _api_client(permissions=["construction.read"])
+    url = f"/construction/objects/bsbf-25/directions/{GROUP_ONE}/requests"
+    return client, url, ref, other, route
+
+
+def test_approval_route_and_history_are_scoped_to_the_request(monkeypatch, approval_case):
+    from backend.services import construction_approvals as approvals
+
+    client, url, ref, other, route = approval_case
+    data = client.get(url, params={"view": "all"}).json()
+    by_ref = {item["request_ref"]: item["approval"] for item in data["items"]}
+    assert by_ref[ref]["status"] == "pending"
+    assert by_ref[ref]["current_roles"] == ["Руководитель проекта"]
+    assert by_ref[ref]["approved"] == 1
+    assert "history" not in by_ref[ref]
+    assert by_ref[other]["status"] == "none"
+    detail = client.get(f"{url}/{ref}").json()["approval"]
+    assert detail["history"][0]["comment"] == "Нужен расчёт"
+    assert detail["status"] == "pending"
+    assert client.get(f"{url}/{other}").json()["approval"]["history"] == []
+    route[1].update(decision="Отклонено", active=False, comment="Уточнить объём", person="Сотрудник")
+    assert client.get(f"{url}/{ref}").json()["approval"]["status"] == "rejected"
+    refreshed = client.get(url, params={"view": "all"}).json()["items"]
+    summary = next(item["approval"] for item in refreshed if item["request_ref"] == ref)
+    assert summary["status"] == "rejected"
+    assert "history" not in summary
+    assert all("person" not in step and "comment" not in step for step in summary["steps"])
+    route[1].update(decision="Согласовано")
+    assert client.get(f"{url}/{ref}").json()["approval"]["status"] == "incomplete"
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(approvals, "_read_rows", unavailable)
+    response = client.get(f"{url}/{ref}")
+    assert response.status_code == 200
+    assert response.json()["approval"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("newer_read", ["detail", "first_list"])
+def test_slow_detail_does_not_replace_newer_approval(monkeypatch, approval_case, newer_read):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from backend.services import construction_bsbf as source
+
+    client, url, ref, _, route = approval_case
+    if newer_read == "detail":
+        assert client.get(url, params={"view": "all"}).status_code == 200
+    route[1].update(decision="Согласовано", active=False)
+    # A slow earlier detail must not undo the decision observed by a later read.
+    started, release = threading.Event(), threading.Event()
+    real_read = source._read
+
+    def slow_first(payload):
+        result = real_read(payload)
+        if not started.is_set():
+            started.set()
+            assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(source, "_read", slow_first)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(client.get, f"{url}/{ref}")
+        try:
+            assert started.wait(5)
+            route[2].update(decision="Согласовано")
+            if newer_read == "detail":
+                assert client.get(f"{url}/{ref}").json()["approval"]["status"] == "approved"
+            else:
+                first = client.get(url, params={"view": "all"}).json()["items"]
+                assert next(item["approval"]["status"] for item in first if item["request_ref"] == ref) == "approved"
+        finally:
+            release.set()
+        assert older.result().json()["approval"]["status"] == "incomplete"
+    refreshed = client.get(url, params={"view": "all"}).json()["items"]
+    assert next(item["approval"]["status"] for item in refreshed if item["request_ref"] == ref) == "approved"

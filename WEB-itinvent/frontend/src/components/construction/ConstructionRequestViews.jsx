@@ -1,3 +1,4 @@
+import { ApprovalRoute, ApprovalSummary, approvalTitle } from './ConstructionApproval';
 import {
   Box,
   Button,
@@ -271,10 +272,16 @@ export function ConstructionRequestJourney({ request, compact = false }) {
   );
 }
 
-function RequestBadges({ request }) {
+function RequestBadges({ request, detail = false }) {
+  const waiting = request.approval?.status === 'pending';
+  const rejected = request.approval?.status === 'rejected';
+  const showApproval = detail && (waiting || rejected);
   return (
     <Stack direction="row" useFlexGap flexWrap="wrap" spacing={0.65}>
-      <Chip
+      {showApproval ? (
+        <Chip size="small" variant="outlined" color={rejected ? 'error' : 'primary'}
+          label={rejected ? 'Отклонено' : 'На согласовании'} />
+      ) : <Chip
         size="small"
         label={request?.stage?.label || 'Этап не определён'}
         color={request?.stage?.key === 'fulfilled'
@@ -283,7 +290,7 @@ function RequestBadges({ request }) {
             ? 'warning'
             : 'primary'}
         variant={request?.stage?.key === 'fulfilled' ? 'filled' : 'outlined'}
-      />
+      />}
       {request?.overdue ? <Chip size="small" color="error" label="Просрочено" /> : null}
       {request?.attention_required && request?.stage?.key !== 'needs_review' ? (
         <Chip size="small" color="warning" icon={<WarningAmberRoundedIcon />} label="Проверить данные" />
@@ -311,7 +318,7 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
     >
       <ButtonBase
         onClick={() => onOpen(item.request_ref)}
-        aria-label={`Открыть заявку ${item.request_number}`}
+        aria-label={[`Открыть заявку ${item.request_number}`, item.approval && approvalTitle(item.approval)].filter(Boolean).join(', ')}
         sx={{
           display: 'block',
           width: '100%',
@@ -339,6 +346,7 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
             </Box>
             <RequestBadges request={item} />
           </Stack>
+          <ApprovalSummary approval={item.approval} />
           <Box
             sx={{
               p: 1,
@@ -346,10 +354,10 @@ export function ConstructionRequestCard({ item, selected = false, onOpen }) {
               bgcolor: 'action.hover',
             }}
           >
-            <Typography variant="body2" fontWeight={800} sx={{ overflowWrap: 'anywhere' }}>
-              {item.current_state?.description || item.progress_label || positionsLabel(item.positions_total)}
-            </Typography>
-            <Box sx={{ mt: 1 }}><ConstructionRequestJourney request={item} compact /></Box>
+            {item.current_state?.description && item.stage?.key !== 'created' && (
+              <Typography variant="body2" sx={{ mb: 1, overflowWrap: 'anywhere' }}>{item.current_state.description}</Typography>
+            )}
+            <ConstructionRequestJourney request={item} compact />
           </Box>
           <Stack direction="row" spacing={0.75} alignItems="flex-start">
             <Inventory2OutlinedIcon fontSize="small" sx={{ color: 'text.secondary', mt: 0.15, flexShrink: 0 }} />
@@ -492,9 +500,10 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
               </Typography>
               <Typography color="text.secondary">{positionsLabel(request.positions_total)}</Typography>
             </Box>
-            <RequestBadges request={request} />
+            <RequestBadges request={request} detail />
           </Stack>
-          <Box
+          <ApprovalRoute key={request.request_ref} approval={request.approval} department={request.department_name} formatDate={formatConstructionDate} />
+          {!request.approval && <Box
             role="status"
             sx={{
               p: { xs: 1.25, sm: 1.5 },
@@ -512,7 +521,7 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
                   .filter((value) => value && value !== '—').join(' · ')}
               </Typography>
             ) : null}
-          </Box>
+          </Box>}
           <Box
             component="section"
             aria-labelledby="construction-request-journey-title"
@@ -524,10 +533,19 @@ export function ConstructionRequestDetail({ request, loading, error, showBack = 
           >
             <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" spacing={0.25} sx={{ mb: 1.5 }}>
               <Typography id="construction-request-journey-title" component="h3" variant="subtitle1" fontWeight={600}>
-                Путь заявки
+                {request.approval ? 'Снабжение' : 'Путь заявки'}
               </Typography>
-              <Typography variant="caption" color="text.secondary">Общий для всей номенклатуры</Typography>
+              <Typography variant="body2" color="text.secondary">{request.approval ? state.label : 'Общий для всей номенклатуры'}</Typography>
             </Stack>
+            {request.approval && (
+              <Typography variant="body2" sx={{ mb: 1.5, overflowWrap: 'anywhere' }}>
+                {[
+                  request.stage?.key === 'created' && ['pending', 'rejected'].includes(request.approval.status)
+                    ? null : state.description,
+                  state.document_number, state.date && formatConstructionDate(state.date),
+                ].filter(Boolean).join(' · ')}
+              </Typography>
+            )}
             <ConstructionRequestJourney request={request} />
             <JourneyDocuments request={request} />
           </Box>

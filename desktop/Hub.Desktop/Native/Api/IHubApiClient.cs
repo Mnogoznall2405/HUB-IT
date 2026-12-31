@@ -3190,6 +3190,9 @@ public interface IHubApiClient
         HubConstructionRequestsQuery query,
         CancellationToken cancellationToken);
 
+    Task<HubConstructionRequestItem> GetConstructionRequestAsync(
+        string objectId, string requestRef, CancellationToken cancellationToken);
+
     // ---- Склад 1С ----
 
     /// <summary>

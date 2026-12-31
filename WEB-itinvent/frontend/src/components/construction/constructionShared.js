@@ -3,6 +3,7 @@ export const OBJECT_TEAM_ROLES = [
   { key: 'pto_manager', label: 'Менеджер ПТО', hint: 'Координирует техническую подготовку' },
   { key: 'umto_coordinator', label: 'Координатор УМТО', hint: 'Ведёт снабжение и движение заявок' },
   { key: 'chief_project_engineer', label: 'ГИП — главный инженер проекта', hint: 'Техническое руководство проектом' },
+  { key: 'site_manager', label: 'Начальник участка', hint: 'Руководит работами на площадке' },
 ];
 
 export const EMPTY_FILTER_VALUE = '__empty__';

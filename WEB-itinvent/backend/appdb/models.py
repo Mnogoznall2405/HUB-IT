@@ -308,9 +308,9 @@ class AppConstructionObjectRoleAssignment(AppBase):
     __table_args__ = _table_args(
         CheckConstraint(
             "role_key IN ("
-            "'project_lead', 'pto_manager', 'umto_coordinator', 'chief_project_engineer'"
+            "'project_lead', 'pto_manager', 'umto_coordinator', 'chief_project_engineer', 'site_manager'"
             ")",
-            name="ck_app_construction_object_role_key_v2",
+            name="ck_app_construction_object_role_key_v3",
         ),
         Index("ix_app_construction_object_roles_object", "object_id", "role_key"),
         Index("ix_app_construction_object_roles_employee", "employee_code"),

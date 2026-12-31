@@ -293,7 +293,7 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
           <Box>
             <Typography variant="subtitle1" fontWeight={850}>Постоянная команда площадки</Typography>
             <Typography variant="body2" color="text.secondary">
-              Назначьте ответственных за площадку. Изменения команды сохраняются в истории назначений.
+              Команда общая для всех проектов площадки. Изменения сохраняются в истории назначений.
             </Typography>
           </Box>
           <Box

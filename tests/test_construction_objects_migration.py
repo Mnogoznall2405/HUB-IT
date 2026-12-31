@@ -74,3 +74,35 @@ def test_construction_direction_roles_migration_up_and_down():
         inspector = sa.inspect(connection)
         assert not inspector.has_table("construction_direction_role_assignments")
         assert inspector.has_table("construction_object_role_assignments")
+
+
+def test_site_manager_migration_preserves_history_and_active_uniqueness():
+    import pytest
+
+    revision = REVISION_DIRECTION.with_name("20261230_0197_construction_site_manager.py")
+    engine = sa.create_engine("sqlite+pysqlite:///:memory:")
+    with engine.begin() as conn:
+        operations = Operations(MigrationContext.configure(conn))
+        for path in (REVISION_OBJECTS, REVISION_DIRECTION):
+            _run_revision(path, operations, name="upgrade")
+        table = sa.Table("construction_object_role_assignments", sa.MetaData(), autoload_with=conn)
+
+        def assign(role):
+            conn.execute(table.insert().values(
+                role_key=role, object_id="bsbf-10", employee_code="E1",
+                employee_name="Тест", assigned_by_user_id=1,
+            ))
+
+        assign("chief_project_engineer")
+        _run_revision(revision, operations, name="upgrade")
+        _run_revision(revision, operations, name="downgrade")
+        assert conn.scalar(sa.select(table.c.role_key)) == "chief_project_engineer"
+        with pytest.raises(sa.exc.IntegrityError):
+            assign("site_manager")
+        _run_revision(revision, operations, name="upgrade")
+        assign("site_manager")
+        with pytest.raises(sa.exc.IntegrityError):
+            assign("site_manager")
+        with pytest.raises(RuntimeError, match="site_manager"):
+            _run_revision(revision, operations, name="downgrade")
+        assert conn.scalar(sa.select(sa.func.count()).select_from(table)) == 2

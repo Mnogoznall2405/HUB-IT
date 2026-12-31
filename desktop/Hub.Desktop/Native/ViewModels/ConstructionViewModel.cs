@@ -34,6 +34,7 @@ internal static class ConstructionFormat
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["project_lead"] = "Руководитель проекта",
+            ["site_manager"] = "Начальник участка",
             ["pto_manager"] = "Менеджер ПТО",
             ["umto_coordinator"] = "Координатор УМТО",
             ["chief_project_engineer"] = "ГИП — главный инженер проекта",
@@ -236,9 +237,9 @@ public sealed class ConstructionTeamItemViewModel
 /// просрочка/проверка, состояние, склад, позиции и превью номенклатуры —
 /// как ConstructionRequestCard веба (без перехода в деталь заявки).
 /// </summary>
-public sealed class ConstructionRequestItemViewModel
+public sealed class ConstructionRequestItemViewModel : ObservableObject
 {
-    public ConstructionRequestItemViewModel(HubConstructionRequestItem item)
+    public ConstructionRequestItemViewModel(HubConstructionRequestItem item, IHubApiClient api, string objectId)
     {
         ArgumentNullException.ThrowIfNull(item);
         RequestRef = item.RequestRef?.Trim() ?? string.Empty;
@@ -254,15 +255,46 @@ public sealed class ConstructionRequestItemViewModel
                 + (sectionCodes.Count > 2 ? "…" : string.Empty);
         }
 
+        ApprovalText = FormatApproval(item.Approval);
+        ShowApprovalCommand = new NativeAsyncCommand(async (_, ct) =>
+        {
+            if (ApprovalDetails.Length > 0)
+            {
+                ApprovalDetails = string.Empty;
+                return;
+            }
+            var detail = await api.GetConstructionRequestAsync(objectId, RequestRef, ct);
+            ApprovalText = FormatApproval(detail.Approval);
+            OnPropertyChanged(nameof(ApprovalText));
+            OnPropertyChanged(nameof(HasApproval));
+            if (detail.Stage is not null)
+            {
+                StageText = ConstructionFormat.StageLabel(detail.Stage);
+                StageTone = ConstructionFormat.StageTone(detail.Stage);
+                StateText = FormatSupply(detail);
+                OnPropertyChanged(nameof(StageText));
+                OnPropertyChanged(nameof(StageTone));
+                OnPropertyChanged(nameof(StateText));
+            }
+            OnPropertyChanged(nameof(AutomationName));
+            var approval = detail.Approval;
+            var lines = (approval?.Steps ?? []).Select(step => FormatStep(step, detail.DepartmentName)).ToList();
+            if (approval?.History is { Count: > 0 } history)
+            {
+                lines.Add("История согласования");
+                lines.AddRange(history.Select(step => FormatStep(step, null, history: true)));
+            }
+            else if (approval?.History is null && approval?.Steps is not null)
+            {
+                lines.Add("История недоступна");
+            }
+            ApprovalDetails = string.Join(Environment.NewLine, lines);
+        }, ex => ApprovalDetails = TasksViewModel.DescribeError(ex));
         StageText = ConstructionFormat.StageLabel(item.Stage);
         StageTone = ConstructionFormat.StageTone(item.Stage);
         Overdue = item.Overdue;
         Attention = item.AttentionRequired && item.Stage?.Key != "needs_review";
-        StateText = !string.IsNullOrWhiteSpace(item.CurrentState?.Description)
-            ? item.CurrentState!.Description!.Trim()
-            : !string.IsNullOrWhiteSpace(item.ProgressLabel)
-                ? item.ProgressLabel!.Trim()
-                : ConstructionFormat.PositionsLabel(item.PositionsTotal);
+        StateText = FormatSupply(item);
         var nomenclature = item.NomenclatureItems ?? [];
         NomenclatureText = string.Join(
             "\n",
@@ -291,18 +323,68 @@ public sealed class ConstructionRequestItemViewModel
     public string RequestRef { get; }
     public string Title { get; }
     public string DatesText { get; }
-    public string StageText { get; }
-    public string StageTone { get; }
+    public string StageText { get; private set; }
+    public string StageTone { get; private set; }
     public bool Overdue { get; }
     public bool Attention { get; }
-    public string StateText { get; }
+    public string StateText { get; private set; }
     public string NomenclatureText { get; }
     public bool HasNomenclature => NomenclatureText.Length > 0;
     public string WarehouseText { get; }
     public string PositionsText { get; }
     public string MetaText { get; }
     public bool HasMeta => MetaText.Length > 0;
-    public string AutomationName => $"{Title}, {StageText}";
+    public string ApprovalText { get; private set; }
+    public bool HasApproval => ApprovalText.Length > 0;
+    public NativeAsyncCommand ShowApprovalCommand { get; }
+    private string _approvalDetails = string.Empty;
+    public string ApprovalDetails
+    {
+        get => _approvalDetails;
+        private set
+        {
+            if (SetProperty(ref _approvalDetails, value))
+                OnPropertyChanged(nameof(HasApprovalDetails));
+        }
+    }
+    public bool HasApprovalDetails => ApprovalDetails.Length > 0;
+    public string AutomationName => $"{Title}, {StageText} {ApprovalText}";
+
+    private static string FormatSupply(HubConstructionRequestItem item)
+    {
+        if (item.Stage?.Key == "created" && item.Approval?.Status is "pending" or "rejected")
+            return ConstructionFormat.PositionsLabel(item.PositionsTotal);
+        return !string.IsNullOrWhiteSpace(item.CurrentState?.Description)
+            ? item.CurrentState.Description.Trim()
+            : !string.IsNullOrWhiteSpace(item.ProgressLabel)
+                ? item.ProgressLabel.Trim()
+                : ConstructionFormat.PositionsLabel(item.PositionsTotal);
+    }
+
+    private static string FormatApproval(HubConstructionApproval? approval) => approval?.Status switch
+    {
+        "pending" => "На согласовании · " + string.Join(", ", approval.CurrentRoles ?? []),
+        "rejected" => "Отклонено · " + string.Join(", ", (approval.Steps ?? [])
+            .Where(s => s.State == "rejected").Select(s => s.Role)),
+        "approved" => "Согласовано",
+        "none" => "Нет маршрута в 1С",
+        "unavailable" => "Согласование недоступно",
+        null => string.Empty,
+        _ => "Согласование не завершено",
+    };
+
+    private static string FormatStep(HubConstructionApprovalStep step, string? department, bool history = false)
+    {
+        var decision = !string.IsNullOrWhiteSpace(step.Decision) ? step.Decision :
+            step.State == "pending" ? "Ждём решения" : step.State == "inactive" ? "Не активен" : "Без решения";
+        var date = step.At is not null ? ConstructionFormat.FormatDateTime(step.At)
+            : step.State == "pending" && step.Due is not null ? "до " + ConstructionFormat.FormatDate(step.Due) : null;
+        var missing = !history && step.State == "pending" && string.IsNullOrWhiteSpace(step.Person);
+        var person = missing ? department?.Trim() : step.Person?.Trim();
+        var note = missing ? "Согласующий не определён в 1С" : null;
+        return string.Join(" · ", new[] { step.Role, person, note, decision, date, step.Comment }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+    }
 }
 
 /// <summary>
@@ -906,7 +988,7 @@ public sealed class ConstructionViewModel : ObservableObject
 
         foreach (var item in response.Items ?? [])
         {
-            var row = new ConstructionRequestItemViewModel(item);
+            var row = new ConstructionRequestItemViewModel(item, _api, SelectedObject!.DetailKey);
             if (append && Requests.Any(existing => existing.RequestRef == row.RequestRef))
             {
                 continue;

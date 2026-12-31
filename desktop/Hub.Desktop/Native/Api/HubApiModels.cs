@@ -6439,6 +6439,7 @@ public sealed record HubConstructionNomenclatureItem
 /// </summary>
 public sealed record HubConstructionRequestItem
 {
+    [JsonPropertyName("approval")] public HubConstructionApproval? Approval { get; init; }
     [JsonPropertyName("request_ref")] public string? RequestRef { get; init; }
     [JsonPropertyName("request_number")] public string? RequestNumber { get; init; }
     [JsonPropertyName("system_number")] public string? SystemNumber { get; init; }
@@ -6462,6 +6463,25 @@ public sealed record HubConstructionRequestItem
     [JsonPropertyName("section_codes")] public IReadOnlyList<string>? SectionCodes { get; init; }
     [JsonPropertyName("manager_names")] public IReadOnlyList<string>? ManagerNames { get; init; }
     [JsonPropertyName("supplier_names")] public IReadOnlyList<string>? SupplierNames { get; init; }
+}
+
+public sealed record HubConstructionApproval
+{
+    [JsonPropertyName("status")] public string? Status { get; init; }
+    [JsonPropertyName("current_roles")] public IReadOnlyList<string>? CurrentRoles { get; init; }
+    [JsonPropertyName("steps")] public IReadOnlyList<HubConstructionApprovalStep>? Steps { get; init; }
+    [JsonPropertyName("history")] public IReadOnlyList<HubConstructionApprovalStep>? History { get; init; }
+}
+
+public sealed record HubConstructionApprovalStep
+{
+    [JsonPropertyName("role")] public string? Role { get; init; }
+    [JsonPropertyName("person")] public string? Person { get; init; }
+    [JsonPropertyName("state")] public string? State { get; init; }
+    [JsonPropertyName("decision")] public string? Decision { get; init; }
+    [JsonPropertyName("comment")] public string? Comment { get; init; }
+    [JsonPropertyName("at")] public string? At { get; init; }
+    [JsonPropertyName("due")] public string? Due { get; init; }
 }
 
 /// <summary>Счётчики по направлению (ConstructionDirectionStat).</summary>

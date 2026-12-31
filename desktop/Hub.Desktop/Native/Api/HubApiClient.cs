@@ -8871,6 +8871,19 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         return await ReadJsonAsync<HubConstructionObjectRequestsResponse>(response, cancellationToken);
     }
 
+    public async Task<HubConstructionRequestItem> GetConstructionRequestAsync(
+        string objectId, string requestRef, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(objectId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(requestRef);
+        var deviceId = await GetDeviceIdAsync(cancellationToken);
+        var path = $"construction/objects/{Uri.EscapeDataString(objectId)}/requests/{Uri.EscapeDataString(requestRef)}";
+        using var response = await SendAuthenticatedAsync(
+            token => CreateRequest(HttpMethod.Get, path, token, deviceId),
+            cancellationToken, requestTimeout: ConstructionRequestTimeout);
+        return await ReadJsonAsync<HubConstructionRequestItem>(response, cancellationToken);
+    }
+
     // ---- Склад 1С ----
 
     /// <summary>Запросы склада 1С идут в COM-коннектор — как WAREHOUSE_1C_QUERY_TIMEOUT_MS в вебе.</summary>

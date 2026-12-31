@@ -270,6 +270,7 @@ export default function ConstructionDirectionDetail() {
   const overviewAbortRef = useRef(null);
   const detailAbortRef = useRef(null);
   const listBusyRef = useRef(false);
+  const approvalsDuringList = useRef(new Map());
   const detailBusyRef = useRef(false);
   const nextCursorRef = useRef('');
   const refreshRef = useRef(null);
@@ -388,6 +389,7 @@ export default function ConstructionDirectionDetail() {
     const controller = new AbortController();
     listAbortRef.current = controller;
     listBusyRef.current = true;
+    approvalsDuringList.current.clear();
     setListError('');
     if (silent) setRefreshing(true);
     else setListLoading(true);
@@ -411,7 +413,11 @@ export default function ConstructionDirectionDetail() {
       }
       if (controller.signal.aborted) return null;
       setLoadedKey(listKey);
-      const nextItems = Array.isArray(response?.items) ? response.items : [];
+      // A direct link loads both panes in parallel. Keep decisions already read from the detail.
+      const nextItems = (Array.isArray(response?.items) ? response.items : []).map(item => {
+        const approval = approvalsDuringList.current.get(item.request_ref);
+        return approval ? { ...item, approval } : item;
+      });
       const canAppend = append && !response?.snapshot_changed;
       setItems((current) => {
         if (!canAppend) return nextItems;
@@ -460,6 +466,13 @@ export default function ConstructionDirectionDetail() {
       }
       if (controller.signal.aborted || detailAbortRef.current !== controller) return null;
       setDetail(response || null);
+      if (response?.approval && response.approval.status !== 'unavailable') {
+        // Keep only the route summary when leaving the detail (no names or comments).
+        const { status, approved, current_roles, steps = [] } = response.approval;
+        const summary = { status, approved, current_roles, steps: steps.map(({ role, state }) => ({ role, state })) };
+        if (listBusyRef.current) approvalsDuringList.current.set(ref, summary);
+        setItems((current) => current.map(item => item.request_ref === ref ? { ...item, approval: summary } : item));
+      }
       return response;
     } catch (error) {
       if (!isConstructionRequestCancelled(error)) {

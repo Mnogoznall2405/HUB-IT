@@ -5,7 +5,9 @@ import asyncio
 import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from itertools import count
 
+from backend.services.construction_approvals import approval_summary, load_approvals
 from backend.services.inventory_1c_serial import PROJECT_ROOTS
 from backend.services.warehouse_1c_bsbf import bsbf_service
 from backend.services.warehouse_1c_construction import (
@@ -183,12 +185,16 @@ def read_bsbf(c, payload):
                   _load_document_events(c, references, bsbf=True), _load_bsbf_reserves(c, references)):
         for event in batch:
             events[event["request_ref"]].append(event)
+    detail = bool(payload.get("detail"))
+    approvals = load_approvals(c, references, [r["request_ref"] for r in headers], detail=detail)
     result = []
     for row in headers:
         ref = row["request_ref"]
         view = build_request_view(row, lines[ref], events[ref])
         view.pop("parent", None)
-        result.append(view if payload.get("detail") else _summary_from_view(view))
+        item = view if detail else _summary_from_view(view)
+        item["approval"] = approvals[ref]
+        result.append(item)
     return result
 
 
@@ -210,6 +216,7 @@ def _load(_):
 
 
 portfolio = ConstructionSnapshotStore(loader=_load)
+_approval_reads = count(1)
 
 
 def current_sites():
@@ -228,15 +235,36 @@ def _requests(site_id, group_refs, refresh, filters, request_ref=None, whole_sit
     rows = [r for r in data["rows"] if r["group_ref"] in group_refs]
     if request_ref is not None:
         row = next((r for r in rows if r["request_ref"] == request_ref.lower()), None)
-        return _read({"headers": [row], "detail": True})[0] if row else None
+        if row is None:
+            return None
+        # Concurrent reads can start within one Windows clock tick.
+        sequence = next(_approval_reads)
+        detail = _read({"headers": [row], "detail": True})[0]
+        approval = detail.get("approval")
+        if approval and approval["status"] != "unavailable":
+            key = row["request_ref"]
+            with data["lock"]:
+                current = data["summaries"].get(key)
+                versions = data.setdefault("approval_versions", {})
+                if sequence > versions.get(key, 0):
+                    versions[key] = sequence
+                    if current is not None:
+                        data["summaries"][key] = {**current, "approval": approval_summary(approval)}
+        return detail
 
     # Cache only within this 1C snapshot. Switching site -> project reuses the same rows.
     with data["lock"]:
         summaries = data["summaries"]
         missing = [row for row in rows if row["request_ref"] not in summaries]
+        versions = data.setdefault("approval_versions", {})
         for offset in range(0, len(missing), 16):
+            # A detail started before this batch may still be waiting for 1C.
+            sequence = next(_approval_reads)
             for view in _read({"headers": missing[offset:offset + 16]}):
-                summaries[view["request_ref"]] = view
+                key = view["request_ref"]
+                summaries[key] = view
+                if view.get("approval", {}).get("status") not in (None, "unavailable"):
+                    versions[key] = sequence
         scoped = [summaries[row["request_ref"]] for row in rows]
     return page_construction_requests({
         "id": data["snapshot_id"], "as_of": data["as_of"], "window_from": data["window_from"],

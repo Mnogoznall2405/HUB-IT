@@ -7715,6 +7715,11 @@ public class FakeHubApiClient : IHubApiClient
             ConstructionObjectRequestsFactory?.Invoke(objectId, query) ?? ConstructionObjectRequests);
     }
 
+    public HubConstructionRequestItem ConstructionRequestDetail { get; set; } = new();
+
+    public Task<HubConstructionRequestItem> GetConstructionRequestAsync(
+        string objectId, string requestRef, CancellationToken cancellationToken) => Task.FromResult(ConstructionRequestDetail);
+
     // ---- Склад 1С ----
     public List<HubWarehouse1cCatalogItem> Warehouse1cNomenclatureSearch { get; set; } = [];
     public List<string> Warehouse1cNomenclatureSearchQueries { get; } = [];

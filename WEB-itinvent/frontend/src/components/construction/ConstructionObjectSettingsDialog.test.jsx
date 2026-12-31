@@ -92,6 +92,9 @@ describe('ConstructionObjectSettingsDialog', () => {
     expect(await screen.findAllByDisplayValue('ЕАСИ')).not.toHaveLength(0);
     expect(screen.getByLabelText('Площадка')).toHaveAttribute('readonly');
     expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    mockSearchEmployees.mockResolvedValue({ items: [{ employee_code: 'E12', full_name: 'Тестов Иван' }] });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Начальник участка' }), { target: { value: 'Тестов' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Тестов Иван/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
 
     await waitFor(() => {
@@ -103,6 +106,7 @@ describe('ConstructionObjectSettingsDialog', () => {
           { role_key: 'pto_manager', employee_code: null },
           { role_key: 'umto_coordinator', employee_code: null },
           { role_key: 'chief_project_engineer', employee_code: null },
+          { role_key: 'site_manager', employee_code: 'E12' },
         ],
       });
     });

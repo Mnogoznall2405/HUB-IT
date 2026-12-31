@@ -12,6 +12,7 @@ ConstructionObjectRoleKey = Literal[
     "pto_manager",
     "umto_coordinator",
     "chief_project_engineer",
+    "site_manager",
 ]
 ConstructionRoleKey = ConstructionObjectRoleKey  # backward-compatible alias
 
@@ -127,7 +128,7 @@ class ConstructionRoleSelection(BaseModel):
 class ConstructionObjectSaveRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     groups: list[ConstructionObjectGroupInput] = Field(min_length=1, max_length=100)
-    roles: list[ConstructionRoleSelection] | None = Field(default=None, max_length=4)
+    roles: list[ConstructionRoleSelection] | None = Field(default=None, max_length=5)
     expected_updated_at: datetime | None = None
 
 
