@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { HubBottomNav } from './HubBottomNav';
+import { createContext, useContext } from 'react';
 import { AccessibilityInfo, Animated, Dimensions, Linking, StyleSheet } from 'react-native';
 import { openPortalPath } from '../../navigation/moduleRegistry';
 
@@ -29,8 +30,9 @@ jest.mock('../../preferences/PreferencesContext', () => ({
   usePreferences: () => ({ preferences: { theme_mode: mockTheme, mobile_bottom_nav_items: ['/menu'] } }),
 }));
 
+const mockReadCounts = jest.fn(() => ({}));
 jest.mock('../../navigation/useNavUnreadCounts', () => ({
-  useNavUnreadCounts: () => ({}),
+  useNavUnreadCounts: () => mockReadCounts(),
 }));
 
 jest.mock('../../navigation/moduleRegistry', () => ({
@@ -65,10 +67,31 @@ jest.mock('../../navigation/mobileNavItems', () => ({
   getMailNavigationBadgeMeta: () => null,
 }));
 
+const mockUpdateContext = createContext<(typeof mockUpdateState & { downloadedBytes: number }) | null>(null);
+function mockUseUpdater() {
+  return { state: useContext(mockUpdateContext) || mockUpdateState };
+}
 jest.mock('../../updates/useMobileUpdater', () => ({
   hasPendingMobileUpdate: () => true,
-  useMobileUpdater: () => ({ state: mockUpdateState }),
+  useMobileUpdater: () => mockUseUpdater(),
 }));
+
+it('updates the menu badge without redrawing the bar for every download chunk', async () => {
+  const nav = <HubBottomNav currentPath="/chat" />;
+  const progress = (downloadedBytes: number) => (
+    <mockUpdateContext.Provider value={{ ...mockUpdateState, status: downloadedBytes ? 'downloading' : 'available', downloadedBytes }}>
+      {nav}
+    </mockUpdateContext.Provider>
+  );
+  const view = await render(progress(0));
+  expect(view.queryByTestId('hub-bottom-nav-update-spinner')).toBeNull();
+  mockReadCounts.mockClear();
+  for (let i = 1; i <= 20; i++) await view.rerender(progress(i));
+  expect(view.getByTestId('hub-bottom-nav-update-spinner')).toBeTruthy();
+  expect(mockReadCounts).not.toHaveBeenCalled();
+  await fireEvent.press(view.getByTestId('hub-bottom-nav-menu'));
+  expect(openPortalPath).toHaveBeenCalledWith('/menu');
+});
 
 it.each(['light', 'dark'])('keeps the margins clear and opens OpenCode from the floating bar in %s mode', async theme => {
   mockTheme = theme;

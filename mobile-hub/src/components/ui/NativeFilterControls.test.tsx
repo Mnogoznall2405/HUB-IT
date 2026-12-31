@@ -1,5 +1,6 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Dimensions, Platform, StyleSheet } from 'react-native';
+import * as Reanimated from 'react-native-reanimated';
 import { NativeFilterSheet } from './NativeFilterSheet';
 import { NativeTabPicker } from './NativeTabPicker';
 import { getFluentTokens } from '../../theme/fluentTokens';
@@ -7,6 +8,8 @@ import { NativeSearchRow } from './NativeSearchRow';
 import { NativeSegmentedControl } from './NativeFilterControls';
 
 const tokens = getFluentTokens('light');
+let mockReduced = false;
+jest.mock('../../accessibility/useReducedMotion', () => ({ useReducedMotion: () => mockReduced }));
 const originalWindow = Dimensions.get('window');
 beforeEach(() => { Dimensions.set({ window: { ...originalWindow, width: 320, height: 640, fontScale: 1 } }); });
 afterEach(() => { Dimensions.set({ window: originalWindow }); });
@@ -38,6 +41,34 @@ it('defers Android filter and picker rows until opened, then selects the current
   } finally {
     Object.defineProperty(Platform, 'OS', os);
   }
+});
+
+it('interrupts selection feedback on quick switches and keeps taps available with reduced motion', async () => {
+  const select = jest.fn();
+  const stop = jest.spyOn(Reanimated, 'cancelAnimation');
+  const timing = jest.spyOn(Reanimated, 'withTiming');
+  const control = (selected: string) => <NativeSegmentedControl options={[
+    { value: 'files', label: 'Файлы' }, { value: 'links', label: 'Ссылки' }, { value: 'blocked', label: 'Закрыто' },
+  ]} selected={selected} onSelect={select} disabledValues={['blocked']} tokens={tokens} testIDPrefix="items" />;
+  try {
+    const view = await render(control('files'));
+    expect(timing).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByTestId('items-links'));
+    expect(select).toHaveBeenLastCalledWith('links');
+    await view.rerender(control('links'));
+    await view.rerender(control('files'));
+    expect(stop).toHaveBeenCalledTimes(1);
+    mockReduced = true;
+    await view.rerender(control('files'));
+    expect(stop).toHaveBeenCalledTimes(2);
+    await fireEvent.press(view.getByTestId('items-blocked'));
+    expect(select).toHaveBeenCalledTimes(1);
+    await fireEvent.press(view.getByTestId('items-links'));
+    expect(select).toHaveBeenCalledTimes(2);
+    await view.rerender(control('links'));
+    expect(view.getByTestId('items-links').props.accessibilityState.selected).toBe(true);
+    expect(timing).toHaveBeenCalledTimes(2);
+  } finally { mockReduced = false; timing.mockRestore(); stop.mockRestore(); }
 });
 
 it('keeps task scopes readable and selectable after the container becomes narrower', async () => {

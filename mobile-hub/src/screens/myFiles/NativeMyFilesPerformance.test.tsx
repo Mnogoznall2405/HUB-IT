@@ -1,10 +1,12 @@
-import { act, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as myFilesApi from '../../api/myFilesApi';
 import { readNativeCollectionSnapshot } from '../../cache/nativeSnapshotCache';
 import type { MyFileRecord } from '../../api/myFilesApi';
 import { NativeMyFilesScreen } from './NativeMyFilesScreen';
 
 const mockMyFileCardRender = jest.fn();
+
+jest.mock('../../files/nativeAttachmentDownloads', () => ({ openNativeFile: jest.fn(), shareNativeFile: jest.fn() }));
 
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
@@ -127,6 +129,38 @@ it.each([200, 500])('shows a 300 ms live list without waiting for a %i ms disk r
     expect(mockedApi.getMyFilesQuota).toHaveBeenCalledTimes(1);
     expect(openedAt).toBe(300);
   } finally { jest.useRealTimers(); }
+});
+
+it('reuses search names while typing and replaces them on a refresh with the same file IDs', async () => {
+  let reads = 0;
+  const items = Array.from({ length: 2000 }, (_, index) => Object.defineProperty({
+    ...files[0], id: String(index), original_file_name: `Документ ${index}.pdf`,
+  }, 'download_file_name', {
+    enumerable: true,
+    get() {
+      reads++;
+      return index === 1999 ? 'СМЕТА.pdf' : `Архив ${index}.pdf`;
+    },
+  }));
+  mockedApi.listMyFiles.mockResolvedValueOnce({ items, folders: [], breadcrumbs: [], folder: null });
+  const view = await render(<NativeMyFilesScreen />);
+  await view.findByText('Документ 0.pdf');
+  reads = 0;
+  const input = view.getByLabelText('Поиск файлов по названию');
+  for (const term of ['с', 'см', 'сме', 'смет', 'смета']) {
+    await fireEvent.changeText(input, term);
+    expect(view.getByText('Найдено: 1 из 2000')).toBeTruthy();
+    expect(view.getByText('Документ 1999.pdf')).toBeTruthy();
+  }
+  const searchReads = reads;
+  mockedApi.listMyFiles.mockResolvedValueOnce({
+    items: [{ ...items[1999], download_file_name: 'Отчёт.pdf' }], folders: [], breadcrumbs: [], folder: null,
+  });
+  await act(async () => { view.getByTestId('native-my-files-list').props.onRefresh(); });
+  expect(await view.findByText('Ничего не найдено')).toBeTruthy();
+  await fireEvent.changeText(input, 'ОТЧЁТ');
+  expect(view.getByText('Документ 1999.pdf')).toBeTruthy();
+  expect(searchReads).toBe(items.length);
 });
 
 it('does not rerender mounted file cards for a refresh spinner', async () => {

@@ -13,6 +13,7 @@ import { readNativeAddressBookSnapshot } from '../../cache/nativeAddressBookSnap
 import * as mailConfigApi from '../../api/mailConfigApi';
 import * as mailboxApi from '../../api/mailMailboxesApi';
 import { pickMailAttachments } from '../../mail/nativeMailFiles';
+import * as mailAttachmentVisual from '../../mail/nativeMailAttachmentVisual';
 import * as mailModel from '../../mail/nativeMailModel';
 import * as mailFolders from '../../mail/nativeMailFolders';
 import { clearNativeMailSearchHistory, pushNativeMailSearchQuery, readNativeMailSearchHistory } from '../../mail/nativeMailSearchHistory';
@@ -524,6 +525,32 @@ it('loads native mail rows and opens the exact mailbox-scoped message', async ()
     pathname: '/(shell)/mail/[messageId]',
     params: { messageId: 'message-1', mailboxId: 'box-1', folder: 'inbox', sequence: '["message-1"]' },
   });
+});
+
+it('keeps expanded attachment previews stable while typing and refreshes them after removal', async () => {
+  jest.useFakeTimers();
+  const classify = jest.spyOn(mailAttachmentVisual, 'getNativeMailAttachmentKind');
+  try {
+    mockedParams.mockReturnValue({ mailboxId: 'box-1' });
+    (pickMailAttachments as jest.Mock).mockResolvedValueOnce(Array.from({ length: 12 }, (_, i) => ({
+      uri: `file:///picked-${i}.png`, name: `Фото-${i}.png`, size: 10, mimeType: 'image/png',
+    })));
+    const view = await render(<NativeMailComposeScreen />);
+    await fireEvent.press(await view.findByTestId('native-mail-add-files'));
+    await fireEvent.press(view.getByText('Показать ещё 10'));
+    expect(view.getByLabelText('Посмотреть изображение Фото-11.png')).toBeTruthy();
+    classify.mockClear();
+    for (let i = 1; i <= 10; i++) {
+      await fireEvent.changeText(view.getByTestId('native-mail-body'), 'а'.repeat(i));
+    }
+    const classifications = classify.mock.calls.length;
+    await fireEvent.press(view.getByLabelText('Удалить вложение Фото-6.png'));
+    expect(view.queryByLabelText('Посмотреть изображение Фото-6.png')).toBeNull();
+    expect(view.getByLabelText('Посмотреть изображение Фото-11.png')).toBeTruthy();
+    expect(view.getByTestId('native-mail-body').props.value).toBe('а'.repeat(10));
+    await view.unmount();
+    expect(classifications).toBe(0);
+  } finally { classify.mockRestore(); jest.useRealTimers(); }
 });
 
 it('autosaves text and attachments once without uploading the file again on the next edit', async () => {

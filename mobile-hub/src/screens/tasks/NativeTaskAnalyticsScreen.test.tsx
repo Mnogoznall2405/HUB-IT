@@ -91,6 +91,37 @@ it('opening analytics offline must not start remote loads',async()=>{
     expect(taskAnalyticsRange('quarter', new Date(2026, 7, 24))).toEqual({ startDate: '2026-07-01', endDate: '2026-08-24' });
   });
 
+  it('does not rescan the project directory when editing dates and keeps object selections tied to projects', async () => {
+    let idReads = 0;
+    const projects = Array.from({ length: 40 }, (_, i) => ({
+      get id() { idReads++; return 'p' + i; }, name: 'Проект ' + i,
+    }));
+    const objects = Array.from({ length: 80 }, (_, i) => ({
+      id: 'o' + i, project_id: 'p' + (i % 40), name: 'Объект ' + i,
+    }));
+    jest.mocked(taskApi.getTaskProjects).mockResolvedValueOnce(projects);
+    jest.mocked(taskApi.getTaskObjects).mockResolvedValueOnce(objects);
+    const view = await render(<NativeTaskAnalyticsScreen />);
+    await view.findByText('40%');
+    idReads = 0;
+    await fireEvent.press(view.getByTestId('native-task-analytics-filters-toggle'));
+    await view.findByTestId('native-task-analytics-object-o79');
+    const opening = idReads;
+    idReads = 0;
+    const input = view.getByTestId('native-task-analytics-start-date');
+    for (const value of ['2025', '2025-01', '2025-01-01']) await fireEvent.changeText(input, value);
+    expect(idReads).toBe(0);
+    expect(opening).toBeLessThanOrEqual(projects.length * 5);
+    await fireEvent.press(view.getByTestId('native-task-analytics-object-o79'));
+    await fireEvent.press(view.getByTestId('native-task-analytics-project-p39'));
+    expect(view.getByTestId('native-task-analytics-object-o79').props.accessibilityState.checked).toBe(true);
+    expect(view.queryByTestId('native-task-analytics-object-o78')).toBeNull();
+    await fireEvent.press(view.getByTestId('native-task-analytics-apply'));
+    expect(taskApi.getTaskAnalytics).toHaveBeenLastCalledWith(expect.objectContaining({
+      project_ids: ['p39'], object_ids: ['o79'], start_date: '2025-01-01',
+    }));
+  });
+
   it('loads native analytics and applies project, object and participant filters', async () => {
     const view = await render(<NativeTaskAnalyticsScreen />);
     await waitFor(() => expect(view.getByText('40%')).toBeTruthy());

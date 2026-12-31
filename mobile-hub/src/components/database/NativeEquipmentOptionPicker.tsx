@@ -31,13 +31,16 @@ export function NativeEquipmentOptionPicker({
 }) {
   const insets = useContext(SafeAreaInsetsContext) ?? initialWindowMetrics?.insets;
   const [query, setQuery] = useState('');
-  useEffect(() => { if (visible) setQuery(''); }, [visible]);
+  useEffect(() => { if (!visible) setQuery(''); }, [visible]);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase('ru-RU');
-    if (!needle) return options;
-    return options.filter((item) => item.name.toLocaleLowerCase('ru-RU').includes(needle));
-  }, [options, query]);
+  const needle = query.trim().toLocaleLowerCase('ru-RU');
+  const searching = visible && Boolean(needle);
+  const names = useMemo(() => searching
+    ? options.map(item => item.name.toLocaleLowerCase('ru-RU'))
+    : null, [options, searching]);
+  const filtered = useMemo(() => names
+    ? options.filter((_, index) => names[index].includes(needle))
+    : options, [names, needle, options]);
 
   return (
     <NativeModal visible={visible} transparent animationType="slide" onRequestClose={onClose}>

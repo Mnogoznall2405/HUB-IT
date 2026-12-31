@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor, within } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import * as api from '../../api/notificationApi';
 import { NativeNotificationsSettingsScreen } from './NativeNotificationsSettingsScreen';
 
@@ -38,14 +38,7 @@ beforeEach(() => {
 });
 
 function channelSwitch(view: Awaited<ReturnType<typeof render>>, label: string) {
-  // The same label may appear both as a channel toggle and as an Android
-  // channel-settings button; pick the row that actually contains a switch.
-  for (const text of view.getAllByText(label)) {
-    const row = text.parent;
-    const found = row ? within(row).queryByRole('switch') : null;
-    if (found) return found;
-  }
-  throw new Error(`Switch row for "${label}" not found`);
+  return view.getByRole('switch', { name: label });
 }
 
 describe('NativeNotificationsSettingsScreen', () => {
@@ -53,16 +46,16 @@ describe('NativeNotificationsSettingsScreen', () => {
     const view = await render(<NativeNotificationsSettingsScreen />);
 
     const filesSwitch = await waitFor(() => channelSwitch(view, 'Мои файлы'));
-    expect(filesSwitch.props.value).toBe(true);
+    expect(filesSwitch).toBeChecked();
     expect(view.getByText('Истечение срока хранения файлов')).toBeTruthy();
 
-    fireEvent(filesSwitch, 'valueChange', false);
+    await fireEvent(filesSwitch, 'valueChange', false);
 
     await waitFor(() => {
       expect(api.updateNotificationPreferences).toHaveBeenCalledWith({ my_files: false });
     });
-    expect(filesSwitch.props.value).toBe(false);
-    expect(channelSwitch(view, 'Лента компании').props.value).toBe(true);
+    expect(filesSwitch).not.toBeChecked();
+    expect(channelSwitch(view, 'Лента компании')).toBeChecked();
     await view.unmount();
   });
 
@@ -70,16 +63,16 @@ describe('NativeNotificationsSettingsScreen', () => {
     const view = await render(<NativeNotificationsSettingsScreen />);
 
     const aiSwitch = await waitFor(() => channelSwitch(view, 'ИИ-агенты'));
-    expect(aiSwitch.props.value).toBe(true);
+    expect(aiSwitch).toBeChecked();
 
-    fireEvent(aiSwitch, 'valueChange', false);
+    await fireEvent(aiSwitch, 'valueChange', false);
 
     await waitFor(() => {
       expect(api.updateNotificationPreferences).toHaveBeenCalledWith({ chat_ai: false });
     });
-    expect(aiSwitch.props.value).toBe(false);
+    expect(aiSwitch).not.toBeChecked();
     // Other chat categories stay enabled.
-    expect(channelSwitch(view, 'Личные сообщения').props.value).toBe(true);
+    expect(channelSwitch(view, 'Личные сообщения')).toBeChecked();
     await view.unmount();
   });
 
@@ -90,12 +83,12 @@ describe('NativeNotificationsSettingsScreen', () => {
     const view = await render(<NativeNotificationsSettingsScreen />);
 
     const master = await waitFor(() => channelSwitch(view, 'Получать уведомления о чатах'));
-    fireEvent(master, 'valueChange', false);
+    await fireEvent(master, 'valueChange', false);
 
     await waitFor(() => {
       expect(api.updateNotificationPreferences).toHaveBeenCalledWith({ chat: false });
     });
-    expect(channelSwitch(view, 'ИИ-агенты').props.value).toBe(false);
+    expect(channelSwitch(view, 'ИИ-агенты')).not.toBeChecked();
     await view.unmount();
   });
 });

@@ -9,7 +9,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import axios from 'axios';
 import * as Crypto from 'expo-crypto';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -1066,6 +1066,34 @@ function MailEditor() {
     ]);
   }, [checkCurrentEditor, draftId, fingerprint, mailboxId, offlineMode, sending]);
 
+  const attachmentRows = useMemo(() => [
+    ...files.map((file, index) => ({
+      key: `${file.uri}:${index}`,
+      file,
+      name: file.name,
+      size: file.size,
+      onRemove: () => setFiles((current) => current.filter((_, position) => position !== index)),
+    })),
+    ...retainedAttachments.map((attachment, index) => ({
+      key: `saved:${attachment.download_token || attachment.id || index}`,
+      name: attachment.name,
+      size: Number(attachment.size || 0),
+      saved: attachment,
+      note: draftId ? undefined : 'Ожидает сохранения в новом ящике',
+      onRemove: () => setRetainedAttachments((current) => current.filter((item) => item !== attachment)),
+    })),
+    ...forwardedAttachments.map((attachment, index) => ({
+      key: `forward:${attachment.download_token || attachment.id || index}`,
+      name: attachment.name || 'Вложение',
+      size: Number(attachment.size || 0),
+      note: 'из письма',
+      onRemove: () => {
+        setForwardedAttachments((current) => current.filter((item) => item !== attachment));
+        setForwardAttachmentsPruned(true);
+      },
+    })),
+  ], [files, retainedAttachments, forwardedAttachments, draftId]);
+
   if (!allowed) {
     return <AccountScreenScaffold title="Письмо" tokens={tokens} onBack={() => goBackOrReplace('/(shell)/mail')}><AccountSectionCard tokens={tokens} title="Нет доступа" description="Для почты нужно право mail.access.">{null}</AccountSectionCard></AccountScreenScaffold>;
   }
@@ -1117,33 +1145,6 @@ function MailEditor() {
     );
   }
 
-  const attachmentRows = [
-    ...files.map((file, index) => ({
-      key: `${file.uri}:${index}`,
-      file,
-      name: file.name,
-      size: file.size,
-      onRemove: () => setFiles((current) => current.filter((_, position) => position !== index)),
-    })),
-    ...retainedAttachments.map((attachment, index) => ({
-      key: `saved:${attachment.download_token || attachment.id || index}`,
-      name: attachment.name,
-      size: Number(attachment.size || 0),
-      saved: attachment,
-      note: draftId ? undefined : 'Ожидает сохранения в новом ящике',
-      onRemove: () => setRetainedAttachments((current) => current.filter((item) => item !== attachment)),
-    })),
-    ...forwardedAttachments.map((attachment, index) => ({
-      key: `forward:${attachment.download_token || attachment.id || index}`,
-      name: attachment.name || 'Вложение',
-      size: Number(attachment.size || 0),
-      note: 'из письма',
-      onRemove: () => {
-        setForwardedAttachments((current) => current.filter((item) => item !== attachment));
-        setForwardAttachmentsPruned(true);
-      },
-    })),
-  ];
   const ccCount = splitMailRecipients(cc).length;
   const bccCount = splitMailRecipients(bcc).length;
   const copySummary = [ccCount ? `Копия: ${ccCount}` : '', bccCount ? `Скрытая копия: ${bccCount}` : ''].filter(Boolean).join(' · ');
@@ -1421,7 +1422,7 @@ type ComposeAttachment = {
   onRemove: () => void;
 };
 
-function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, tokens, limits }: {
+const AttachmentList = memo(function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, tokens, limits }: {
   rows: ComposeAttachment[];
   draftId: string;
   mailboxId: string;
@@ -1510,7 +1511,7 @@ function AttachmentList({ rows, draftId, mailboxId, offlineMode, disabled, token
       ) : null}
     </View>
   );
-}
+});
 
 function AttachmentRow({ disabled, name, size, file, saved, note, tokens, onRemove, preview, onPreview }: Omit<ComposeAttachment, 'key'> & {
   disabled: boolean;

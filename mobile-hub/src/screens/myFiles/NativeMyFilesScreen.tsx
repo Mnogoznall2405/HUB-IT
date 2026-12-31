@@ -1561,22 +1561,29 @@ function NativeMyFilesContent({ libraryId, onSwitch }: { libraryId?: string; onS
   }, [loadData]);
 
   const normalizedQuery = fileQuery.trim().toLocaleLowerCase('ru-RU');
-  const filteredFolders = useMemo(() => {
-    const visible = offlineMode ? folders.filter(folder => !folder.library_id) : folders;
-    if (!normalizedQuery) return visible;
-    return visible.filter((folder) => folder.name.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
-  }, [folders, normalizedQuery, offlineMode]);
+  const searching = Boolean(normalizedQuery);
+  const visibleFolders = useMemo(() => offlineMode
+    ? folders.filter(folder => !folder.library_id) : folders, [folders, offlineMode]);
+  const visibleFiles = useMemo(() => offlineMode
+    ? items.filter(item => !item.library_id) : items, [items, offlineMode]);
+  const folderNames = useMemo(() => searching
+    ? visibleFolders.map(folder => folder.name.toLocaleLowerCase('ru-RU'))
+    : null, [searching, visibleFolders]);
+  const fileNames = useMemo(() => searching
+    ? visibleFiles.map(item => `${item.original_file_name}\n${item.download_file_name}`.toLocaleLowerCase('ru-RU'))
+    : null, [searching, visibleFiles]);
+  const filteredFolders = useMemo(() => folderNames
+    ? visibleFolders.filter((_, index) => folderNames[index].includes(normalizedQuery))
+    : visibleFolders, [folderNames, normalizedQuery, visibleFolders]);
   const filteredFiles = useMemo(() => {
+    if (!expiringActive && !fileNames) return visibleFiles;
     // Страховка от устаревшего backend, который игнорирует expiring=1:
     // фильтруем и на клиенте — для актуального сервера это no-op.
-    let rows = offlineMode ? items.filter(item => !item.library_id) : items;
-    if (expiringActive) {
-      const now = Date.now();
-      rows = rows.filter((item) => isMyFileExpiringSoon(item, now));
-    }
-    if (!normalizedQuery) return rows;
-    return rows.filter((item) => `${item.original_file_name}\n${item.download_file_name}`.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
-  }, [expiringActive, items, normalizedQuery, offlineMode]);
+    const now = Date.now();
+    return visibleFiles.filter((item, index) =>
+      (!expiringActive || isMyFileExpiringSoon(item, now))
+      && (!fileNames || fileNames[index].includes(normalizedQuery)));
+  }, [expiringActive, fileNames, normalizedQuery, visibleFiles]);
 
   const listRows = useMemo<ListRow[]>(() => [
     ...filteredFolders.map((folder): ListRow => ({ kind: 'folder', folder })),

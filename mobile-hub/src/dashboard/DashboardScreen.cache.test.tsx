@@ -212,6 +212,33 @@ describe('DashboardScreen cache', () => {
     expect(view.queryByTestId('dashboard-absence-list')).toBeNull();
   });
 
+  it('reuses searchable absence details across successive keystrokes while keeping multiword matches', async () => {
+    let reads = 0;
+    const others = Array.from({ length: 499 }, (_, id) => ({
+      id, display_name: `Фёдор ${id}`, get department() { reads++; return 'ИТ'; }, kind: 'vacation',
+    }));
+    const target = { id: 499, display_name: 'Артём Котов', department: 'Отдел закупок', kind: 'trip' };
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValue({
+      ...emptyDashboard(), absences_today: { count: 500, items: [others[0]] },
+    });
+    jest.mocked(hubApi.getHubAbsences).mockResolvedValue([...others, target]);
+    const view = await render(<DashboardScreen />);
+    await fireEvent.press(await view.findByLabelText('Все отсутствующие'));
+    await view.findByText('Показано: 500 из 500');
+    const input = view.getByLabelText('Поиск отсутствующих');
+    reads = 0;
+    for (const term of ['ар', 'арт', 'арте', 'артем', 'артем закуп']) {
+      await fireEvent.changeText(input, term);
+      expect(view.getByText('Показано: 1 из 500')).toBeTruthy();
+      expect(view.getByText(target.display_name)).toBeTruthy();
+    }
+    expect(reads).toBeLessThanOrEqual(others.length);
+    await fireEvent.changeText(input, 'командировка ит');
+    expect(view.getByText('Ничего не найдено')).toBeTruthy();
+    await fireEvent.press(view.getByLabelText('Очистить поиск'));
+    expect(view.getByText('Показано: 500 из 500')).toBeTruthy();
+  });
+
   it('keeps the preview searchable when loading fails, then retries from the same list', async () => {
     const preview = { id: 1, display_name: 'Волкова Анна' };
     jest.mocked(hubApi.getHubDashboard).mockResolvedValue({

@@ -1,6 +1,9 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import health from '../../../modules/hubit-device-health';
+import { useReducedMotion } from '../../accessibility/useReducedMotion';
 import { useWindowLayout } from '../layout/useWindowLayout';
 import type { FluentTokens } from '../../theme/fluentTokens';
 
@@ -100,6 +103,19 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
   // rounding so the last tab stays on the row; flexGrow fills the remainder.
   const rounding = columns > 1 ? 1 : 0;
   const basis = Math.max(0, (width - rounding - 8 - (columns - 1) * 3) / columns);
+  const still = useReducedMotion() || health?.lowRamDevice;
+  const previous = useRef(selected);
+  const scale = useSharedValue(1);
+  const feedback = useAnimatedStyle(() => ({ transform: [{ scaleX: scale.value }] }));
+  useLayoutEffect(() => {
+    const changed = previous.current !== selected;
+    previous.current = selected;
+    if (still || !changed) return;
+    // Scale only the fill, never the label or touch area, even on a wrapped row.
+    scale.value = 0.94;
+    scale.value = withTiming(1, { duration: 140, easing: Easing.out(Easing.cubic) });
+    return () => { cancelAnimation(scale); scale.value = 1; };
+  }, [scale, selected, still]);
   return (
     <View
       testID={testIDPrefix ? `${testIDPrefix}-group` : undefined}
@@ -122,11 +138,14 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
             style={({ pressed }) => [
               styles.segment,
               { flexBasis: basis },
-              active && { backgroundColor: tokens.primary },
+              active && still && { backgroundColor: tokens.primary },
               disabled && { opacity: 0.4 },
               pressed && !active && !disabled && { opacity: 0.75 },
             ]}
           >
+            {active && !still ? (
+              <Animated.View pointerEvents="none" style={[styles.segmentFill, { backgroundColor: tokens.primary }, feedback]} />
+            ) : null}
             <Text
               style={[styles.segmentText, { color: active ? tokens.onPrimary : tokens.textSecondary }]}
             >
@@ -237,6 +256,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 8,
   },
+  segmentFill: { ...StyleSheet.absoluteFill, borderRadius: 11 },
   segmentText: { maxWidth: '100%', textAlign: 'center', fontSize: 13, fontWeight: '700' },
   filterButton: {
     maxWidth: '100%',

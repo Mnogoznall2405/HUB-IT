@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { ActivityIndicator, Animated, Easing, Keyboard, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useWindowFontScale } from './useWindowLayout';
 import { bottomNavMetrics } from '../../navigation/bottomNavMetrics';
@@ -49,7 +49,6 @@ export function HubBottomNav({
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
   const unreadCounts = useNavUnreadCounts();
-  const { state: updateState } = useMobileUpdater();
   const [navOffset] = useState(() => new Animated.Value(isHidden ? 1 : 0));
   const wasHidden = useRef(isHidden);
   useEffect(() => {
@@ -90,7 +89,6 @@ export function HubBottomNav({
   const activePath = resolveActiveBottomNavPath(currentPath, items, visibleItems);
   const [rowWidth, setRowWidth] = useState(0);
   const dark = tokens.scheme === 'dark';
-  const updateStatus = hasPendingMobileUpdate(updateState) ? updateState.status : undefined;
 
   return (
     <Animated.View
@@ -118,23 +116,31 @@ export function HubBottomNav({
           onLayout={event => setRowWidth(event.nativeEvent.layout.width)}>
           <SelectionHighlight index={items.findIndex(item => activePath === item.path)} count={items.length}
             width={rowWidth} still={reduceMotion || isHidden} dark={dark} />
-          {items.map((item) => (
-            <NavAction
-              key={item.path}
-              item={item}
-              labelLines={items.length > 5 ? 1 : metrics.lines}
-              active={activePath === item.path}
-              reduceMotion={reduceMotion || isHidden}
-              badgeCount={Math.min(BADGE_OVERFLOW, getNavigationBadgeCount(item.path, unreadCounts))}
-              mailState={item.path === '/mail' ? unreadCounts.mail_state : undefined}
-              updateStatus={item.path === '/menu' ? updateStatus : undefined}
-              tokens={tokens}
-            />
-          ))}
+          {items.map((item) => {
+            const Action = item.path === '/menu' ? MenuAction : NavAction;
+            return (
+              <Action
+                key={item.path}
+                item={item}
+                labelLines={items.length > 5 ? 1 : metrics.lines}
+                active={activePath === item.path}
+                reduceMotion={reduceMotion || isHidden}
+                badgeCount={Math.min(BADGE_OVERFLOW, getNavigationBadgeCount(item.path, unreadCounts))}
+                mailState={item.path === '/mail' ? unreadCounts.mail_state : undefined}
+                tokens={tokens}
+              />
+            );
+          })}
         </View>
       </View>
     </Animated.View>
   );
+}
+
+// Only the menu consumes download progress. NavAction skips identical badge states.
+function MenuAction(props: ComponentProps<typeof NavAction>) {
+  const { state } = useMobileUpdater();
+  return <NavAction {...props} updateStatus={hasPendingMobileUpdate(state) ? state.status : undefined} />;
 }
 
 const ROW_PADDING = 4;

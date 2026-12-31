@@ -57,12 +57,16 @@ export function ForwardMessageSheet({
     setSelectedId(null);
     setQuery(value);
   };
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    if (!normalized) return conversations;
-    return conversations.filter((item) => String(item.title || '').toLowerCase().includes(normalized));
-  }, [conversations, query]);
-  const recipient = filtered.find((item) => item.id === selectedId);
+  const normalized = query.trim().toLowerCase();
+  const searching = visible && Boolean(normalized);
+  const names = useMemo(() => searching
+    ? conversations.map(item => String(item.title || '').toLowerCase())
+    : null, [conversations, searching]);
+  const filtered = useMemo(() => names
+    ? conversations.filter((_, index) => names[index].includes(normalized))
+    : conversations, [conversations, names, normalized]);
+  if (!visible) return null;
+  const recipient = selectedId === null ? undefined : filtered.find((item) => item.id === selectedId);
   const confirmLabel = recipient ? `Переслать → ${recipient.title || 'Диалог'}` : 'Выберите получателя';
 
   return (

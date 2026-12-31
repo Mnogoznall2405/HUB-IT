@@ -1,5 +1,5 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { FlatList, KeyboardAvoidingView, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getHubAbsences, type HubDashboardAbsence } from '../api/hubApi';
@@ -26,7 +26,7 @@ function absenceKind(item: HubDashboardAbsence) {
   );
 }
 
-function AbsenceRow({ item, tokens, detail = false }: {
+const AbsenceRow = memo(function AbsenceRow({ item, tokens, detail = false }: {
   item: HubDashboardAbsence;
   tokens: FluentTokens;
   detail?: boolean;
@@ -54,7 +54,7 @@ function AbsenceRow({ item, tokens, detail = false }: {
       </View>
     </View>
   );
-}
+});
 
 function normalize(text: string) {
   return text.toLowerCase().replace(/ё/g, 'е').trim();
@@ -80,14 +80,16 @@ export function DashboardAbsenceList({ tokens, items, count, on, offline, close 
 
   const loading = truncated && !offline && !failed && !full;
   const rows = full ?? items;
+  const searching = Boolean(query.trim());
+  // Build once per search, and rebuild if the full day replaces the preview.
+  const labels = useMemo(() => searching
+    ? rows.map(item => normalize([item.display_name, item.department, absenceKind(item)].join(' ')))
+    : null, [rows, searching]);
   const filtered = useMemo(() => {
-    if (!query.trim()) return rows;
+    if (!labels) return rows;
     const words = normalize(query).split(/\s+/);
-    return rows.filter(item => {
-      const haystack = normalize([item.display_name, item.department, absenceKind(item)].join(' '));
-      return words.every(word => haystack.includes(word));
-    });
-  }, [query, rows]);
+    return rows.filter((_, index) => words.every(word => labels[index].includes(word)));
+  }, [labels, query, rows]);
 
   return (
     <NativeModal visible animationType="slide" onRequestClose={close}>

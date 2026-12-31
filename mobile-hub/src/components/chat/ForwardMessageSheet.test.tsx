@@ -7,6 +7,37 @@ import { ForwardMessageSheet } from './ForwardMessageSheet';
 const message = { id: 'synthetic', body_text: 'Текст' } as ChatMessage;
 const conversations = [{ id: 'one', title: 'Анна' }, { id: 'two', title: 'Борис' }] as ChatConversationSummary[];
 
+it('reuses names while narrowing a forward search and ignores the hidden list while typing', async () => {
+  let names = 0;
+  let ids = 0;
+  const others = Array.from({ length: 500 }, (_, index) => ({
+    get id() { ids++; return String(index); },
+    get title() { names++; return 'Отдел ' + index; },
+  }));
+  const props = { conversations: [...conversations, ...others] as ChatConversationSummary[],
+    busy: false, onClose: jest.fn(), onForward: jest.fn() };
+  const view = await render(<ForwardMessageSheet {...props} message={message} />);
+  names = 0;
+  for (const query of ['а', 'ан', 'анн', 'анна']) {
+    await fireEvent.changeText(view.getByLabelText('Поиск диалога для пересылки'), query);
+  }
+  await fireEvent.press(view.getByLabelText('Переслать в Анна'));
+  expect(view.getByLabelText('Переслать → Анна')).toBeTruthy();
+  const searchReads = names;
+  const updated = [{ ...conversations[0], title: 'Ирина' }, { ...conversations[1], title: 'Анна Иванова' }];
+  await view.rerender(<ForwardMessageSheet {...props} message={message} conversations={updated} />);
+  expect(view.queryByLabelText('Переслать → Анна')).toBeNull();
+  expect(view.getByLabelText('Переслать в Анна Иванова')).toBeTruthy();
+  await view.rerender(<ForwardMessageSheet {...props} message={null} />);
+  ids = 0;
+  for (let i = 0; i < 10; i++) {
+    await view.rerender(<ForwardMessageSheet {...props} message={null} onClose={jest.fn()} />);
+  }
+  expect(view.queryByLabelText('Переслать → Анна')).toBeNull();
+  expect(searchReads).toBeLessThanOrEqual(others.length);
+  expect(ids).toBe(0);
+});
+
 it('clears the previous search after closing, without clearing a visible retry', async () => {
   const props = { message, conversations, busy: false, onClose: jest.fn(), onForward: jest.fn() };
   const view = await render(<ForwardMessageSheet {...props} />);

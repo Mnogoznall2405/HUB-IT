@@ -258,6 +258,9 @@ export function NativeSecuritySettingsScreen() {
         <View style={styles.switchRow}>
           <Text style={{ color: tokens.textPrimary, fontWeight: '700', flex: 1 }}>Блокировать после сворачивания</Text>
           <Switch
+            accessible
+            accessibilityLabel="Блокировать после сворачивания"
+            accessibilityState={{ checked: lockEnabled, disabled: !biometricEnabled || Boolean(busy) }}
             value={lockEnabled}
             disabled={!biometricEnabled || Boolean(busy)}
             onValueChange={(value) => {

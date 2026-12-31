@@ -1,6 +1,6 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatApiError } from '../../api/formatError';
 import { TaskSection, TaskSheet } from '../../components/tasks/TaskDetailPanels';
@@ -201,6 +201,93 @@ function FilterOption({ label, subtitle, selected, tokens, onPress, testID }: {
   );
 }
 
+// Editing a date must not rebuild every project, object and participant row.
+const AnalyticsDirectories = memo(function AnalyticsDirectories({
+  tokens, projects, objects, participants, projectIds, objectIds, participantUserIds, setFilters,
+}: Pick<AnalyticsFilters, 'projectIds' | 'objectIds' | 'participantUserIds'> & {
+  tokens: FluentTokens;
+  projects: TaskProject[];
+  objects: TaskObject[];
+  participants: TaskAssignee[];
+  setFilters: Dispatch<SetStateAction<AnalyticsFilters>>;
+}) {
+  const projectNames = useMemo(() => new Map(projects.map(item => [String(item.id), item.name])), [projects]);
+  const objectsById = useMemo(() => new Map(objects.map(item => [String(item.id), item])), [objects]);
+  const selectedProjects = useMemo(() => new Set(projectIds), [projectIds]);
+  const selectedObjects = useMemo(() => new Set(objectIds), [objectIds]);
+  const selectedParticipants = useMemo(() => new Set(participantUserIds), [participantUserIds]);
+  const visibleObjects = useMemo(() => selectedProjects.size
+    ? objects.filter(item => selectedProjects.has(String(item.project_id)))
+    : objects, [selectedProjects, objects]);
+  return (
+    <>
+      {projects.length ? (
+        <View>
+          <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Проекты</Text>
+          {projects.map((item) => (
+            <FilterOption
+              key={item.id}
+              testID={`native-task-analytics-project-${item.id}`}
+              label={item.name}
+              subtitle={item.code || undefined}
+              selected={selectedProjects.has(String(item.id))}
+              tokens={tokens}
+              onPress={() => setFilters((current) => {
+                const projectIds = toggleValue(current.projectIds, String(item.id));
+                const objectIds = current.objectIds.filter((objectId) => {
+                  const object = objectsById.get(objectId);
+                  return object ? projectIds.includes(String(object.project_id)) : false;
+                });
+                return { ...current, projectIds, objectIds };
+              })}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {visibleObjects.length ? (
+        <View>
+          <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Объекты</Text>
+          {visibleObjects.map((item) => (
+            <FilterOption
+              key={item.id}
+              testID={`native-task-analytics-object-${item.id}`}
+              label={item.name}
+              subtitle={projectNames.get(String(item.project_id))}
+              selected={selectedObjects.has(String(item.id))}
+              tokens={tokens}
+              onPress={() => setFilters((current) => ({
+                ...current,
+                objectIds: toggleValue(current.objectIds, String(item.id)),
+              }))}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {participants.length ? (
+        <View>
+          <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Исполнители</Text>
+          {participants.map((item) => (
+            <FilterOption
+              key={item.id}
+              testID={`native-task-analytics-participant-${item.id}`}
+              label={item.full_name || item.username || `Пользователь ${item.id}`}
+              subtitle={[item.job_title, item.department].filter(Boolean).join(' · ') || undefined}
+              selected={selectedParticipants.has(item.id)}
+              tokens={tokens}
+              onPress={() => setFilters((current) => ({
+                ...current,
+                participantUserIds: toggleValue(current.participantUserIds, item.id),
+              }))}
+            />
+          ))}
+        </View>
+      ) : null}
+    </>
+  );
+});
+
 function AnalyticsGroupSection({ title, rows, label, tokens }: {
   title: string;
   rows: TaskAnalyticsGroup[];
@@ -286,12 +373,6 @@ export function NativeTaskAnalyticsScreen() {
       .catch(() => undefined);
     return () => { active = false; requestRef.current += 1; };
   }, [allowed, load, offlineMode]);
-
-  const visibleObjects = useMemo(() => (
-    filters.projectIds.length
-      ? objects.filter((item) => filters.projectIds.includes(String(item.project_id)))
-      : objects
-  ), [filters.projectIds, objects]);
 
   const validationError = useMemo(() => {
     if (!validDateInput(filters.startDate) || !validDateInput(filters.endDate)) {
@@ -462,69 +543,11 @@ export function NativeTaskAnalyticsScreen() {
             ))}
           </View>
 
-          {projects.length ? (
-            <View>
-              <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Проекты</Text>
-              {projects.map((item) => (
-                <FilterOption
-                  key={item.id}
-                  testID={`native-task-analytics-project-${item.id}`}
-                  label={item.name}
-                  subtitle={item.code || undefined}
-                  selected={filters.projectIds.includes(String(item.id))}
-                  tokens={tokens}
-                  onPress={() => setFilters((current) => {
-                    const projectIds = toggleValue(current.projectIds, String(item.id));
-                    const objectIds = current.objectIds.filter((objectId) => {
-                      const object = objects.find((entry) => String(entry.id) === objectId);
-                      return object ? projectIds.includes(String(object.project_id)) : false;
-                    });
-                    return { ...current, projectIds, objectIds };
-                  })}
-                />
-              ))}
-            </View>
-          ) : null}
-
-          {visibleObjects.length ? (
-            <View>
-              <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Объекты</Text>
-              {visibleObjects.map((item) => (
-                <FilterOption
-                  key={item.id}
-                  testID={`native-task-analytics-object-${item.id}`}
-                  label={item.name}
-                  subtitle={projects.find((project) => String(project.id) === String(item.project_id))?.name}
-                  selected={filters.objectIds.includes(String(item.id))}
-                  tokens={tokens}
-                  onPress={() => setFilters((current) => ({
-                    ...current,
-                    objectIds: toggleValue(current.objectIds, String(item.id)),
-                  }))}
-                />
-              ))}
-            </View>
-          ) : null}
-
-          {participants.length ? (
-            <View>
-              <Text style={[styles.fieldTitle, { color: tokens.textSecondary }]}>Исполнители</Text>
-              {participants.map((item) => (
-                <FilterOption
-                  key={item.id}
-                  testID={`native-task-analytics-participant-${item.id}`}
-                  label={item.full_name || item.username || `Пользователь ${item.id}`}
-                  subtitle={[item.job_title, item.department].filter(Boolean).join(' · ') || undefined}
-                  selected={filters.participantUserIds.includes(item.id)}
-                  tokens={tokens}
-                  onPress={() => setFilters((current) => ({
-                    ...current,
-                    participantUserIds: toggleValue(current.participantUserIds, item.id),
-                  }))}
-                />
-              ))}
-            </View>
-          ) : null}
+          <AnalyticsDirectories
+            tokens={tokens} projects={projects} objects={objects} participants={participants}
+            projectIds={filters.projectIds} objectIds={filters.objectIds}
+            participantUserIds={filters.participantUserIds} setFilters={setFilters}
+          />
           {validationError ? <Text accessibilityRole="alert" style={[styles.statusText, { color: tokens.error }]}>{validationError}</Text> : null}
           <View style={styles.buttonRow}>
             <View style={styles.flex}>

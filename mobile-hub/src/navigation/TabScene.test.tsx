@@ -4,6 +4,8 @@ import { Animated, TextInput } from 'react-native';
 import { TabScene } from './TabScene';
 
 let mockReduced = false;
+let mockLowRam = false;
+jest.mock('../../modules/hubit-device-health', () => ({ get lowRamDevice() { return mockLowRam; } }));
 let mockFocused = true;
 jest.mock('expo-router', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('../accessibility/useReducedMotion', () => ({ useReducedMotion: () => mockReduced }));
@@ -17,6 +19,18 @@ afterEach(() => {
   jest.restoreAllMocks();
   mockFocused = true;
   mockReduced = false;
+  mockLowRam = false;
+});
+
+it('keeps content and focus usable without scaling a full screen on low-memory devices', async () => {
+  mockLowRam = true;
+  const timing = jest.spyOn(Animated, 'timing');
+  const last = { current: 'tasks' };
+  const view = await render(<TabScene routeKey="mail" last={last}><Draft /></TabScene>);
+  await fireEvent.changeText(view.getByTestId('draft'), 'Ответ');
+  expect(last.current).toBe('mail');
+  expect(view.getByTestId('draft').props.value).toBe('Ответ');
+  expect(timing).not.toHaveBeenCalled();
 });
 
 it('preserves the draft, interrupts a quick switch and skips startup, same-tab updates and reduced motion', async () => {

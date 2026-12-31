@@ -199,7 +199,14 @@ function ToggleRow({
     <View style={indent ? styles.toggleIndent : null}>
       <View style={styles.toggle}>
         <Text style={{ color: tokens.textPrimary, fontWeight: '700', flex: 1 }}>{label}</Text>
-        <Switch accessibilityLabel={label} value={value} onValueChange={onValueChange} disabled={disabled} />
+        <Switch
+          accessible
+          accessibilityLabel={label}
+          accessibilityState={{ checked: value, disabled }}
+          value={value}
+          onValueChange={onValueChange}
+          disabled={disabled}
+        />
       </View>
       {description ? (
         <Text style={{ color: tokens.textSecondary, fontSize: 12, marginTop: -4, marginBottom: 6, paddingRight: 52 }}>

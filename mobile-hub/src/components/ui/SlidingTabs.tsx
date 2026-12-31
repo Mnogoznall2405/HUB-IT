@@ -1,8 +1,28 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Pressable, Text, View, type LayoutRectangle, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import health from '../../../modules/hubit-device-health';
 import { useReducedMotion } from '../../accessibility/useReducedMotion';
+
+// Keep measurements for the next tap, but only redraw when the selected tab moves.
+function createTabLayout() {
+  const frames = new Map<string, LayoutRectangle>();
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(update: () => void) {
+      listeners.add(update);
+      return () => { listeners.delete(update); };
+    },
+    get: (key: string) => frames.get(key),
+    measure(key: string, rect: LayoutRectangle) {
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const old = frames.get(key);
+      if (old && old.x === rect.x && old.y === rect.y && old.width === rect.width && old.height === rect.height) return;
+      frames.set(key, rect);
+      listeners.forEach(update => update());
+    },
+  };
+}
 
 export function SlidingTabs<T extends string>({
   options, selected, onSelect, testIDPrefix, style, tabStyle, labelStyle, highlight, activeColor, textColor, radius,
@@ -20,8 +40,8 @@ export function SlidingTabs<T extends string>({
   radius: number;
 }) {
   const still = useReducedMotion() || health?.lowRamDevice;
-  const [frames, setFrames] = useState<Record<string, LayoutRectangle>>({});
-  const target = frames[selected];
+  const [layout] = useState(createTabLayout);
+  const target = useSyncExternalStore(layout.subscribe, () => layout.get(selected), () => undefined);
   const previous = useRef<{ key: T; frame: LayoutRectangle } | null>(null);
   const position = useSharedValue([0, 1]);
   const width = target?.width || 1;
@@ -52,15 +72,7 @@ export function SlidingTabs<T extends string>({
         return (
           <Pressable key={key} testID={`${testIDPrefix}-${key}`} accessibilityRole="tab"
             accessibilityState={{ selected: active }} onPress={() => onSelect(key)}
-            onLayout={event => {
-              const rect = event.nativeEvent.layout;
-              if (rect.width <= 0 || rect.height <= 0) return;
-              setFrames(current => {
-                const old = current[key];
-                if (old && old.x === rect.x && old.y === rect.y && old.width === rect.width && old.height === rect.height) return current;
-                return { ...current, [key]: rect };
-              });
-            }}
+            onLayout={event => layout.measure(key, event.nativeEvent.layout)}
             style={[tabStyle, active && (!target || still) && { backgroundColor: highlight }]}>
             <Text style={[labelStyle, { color: active ? activeColor : textColor }]}>{label}</Text>
           </Pressable>
