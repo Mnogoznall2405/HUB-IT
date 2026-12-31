@@ -141,6 +141,7 @@ jest.mock('expo-print', () => ({ printAsync: jest.fn(async () => undefined) }));
 
 const params = useLocalSearchParams as jest.Mock;
 const equipment = {
+  revision: '421',
   inv_no: 'INV-1',
   serial_no: 'SN-1',
   hw_serial_no: '',
@@ -1233,7 +1234,7 @@ it('lazy-loads service history and exposes native recording actions', async () =
   await act(async () => {
     fireEvent.press(view.getByTestId('native-equipment-tab-works'));
   });
-  await waitFor(() => expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, ['cleaning', 'component']));
+  await waitFor(() => expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, ['cleaning', 'component'], 'ITINVENT'));
   expect(view.getAllByText('Чистка компьютера').length).toBeGreaterThan(0);
   expect(view.getByTestId('native-equipment-record-work-cleaning')).toBeTruthy();
 });
@@ -1258,7 +1259,65 @@ it('edits allowlisted equipment fields natively with database.write', async () =
     'INV-1',
     expect.objectContaining({ serial_no: 'SN-NEW' }),
     'ITINVENT',
+    '421',
   ));
+});
+
+it('does not copy cached acts from another catalog when opening an unqualified inventory number', async () => {
+  params.mockReturnValue({ invNo: 'INV-1' });
+  (snapshotCache.readNativeSnapshot as jest.Mock).mockResolvedValue({
+    savedAt: 1, data: { currentDatabase: { id: 'OLD' } },
+  });
+  (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockImplementation(
+    async (_scope: string, _user: number, key: string) => key === 'OLD:INV-1' ? {
+      savedAt: 1, data: {
+        databaseId: 'OLD', equipment, loadedTabs: ['acts'],
+        acts: [{ doc_no: 99, doc_number: 'OLD-99', items: [] }],
+      },
+    } : null,
+  );
+  const view = await render(<NativeEquipmentDetailScreen />);
+  await waitFor(() => expect(snapshotCache.writeNativeEntitySnapshot).toHaveBeenCalledWith(
+    'database-item-details', 17, 'ITINVENT:INV-1', expect.objectContaining({ acts: [] }),
+  ));
+  await fireEvent.press(view.getByTestId('native-equipment-tab-acts'));
+  expect(await view.findByText('Акт A-7')).toBeTruthy();
+  expect(view.queryByText('Акт OLD-99')).toBeNull();
+  expect(databaseApi.getEquipmentActs).toHaveBeenCalledWith('INV-1', 'ITINVENT');
+});
+
+it('ignores a delayed detail refresh after saving a cached card', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+  (snapshotCache.readNativeEntitySnapshot as jest.Mock).mockResolvedValue({
+    savedAt: 123, data: { databaseId: 'ITINVENT', equipment, loadedTabs: [] },
+  });
+  let finish!: (row: typeof equipment) => void;
+  (databaseApi.getEquipment as jest.Mock).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  (databaseApi.updateEquipment as jest.Mock).mockResolvedValueOnce({ ...equipment, serial_no: 'MY-DRAFT', revision: '422' });
+  const view = await render(<NativeEquipmentDetailScreen />);
+  await fireEvent.press(await view.findByTestId('native-equipment-edit'));
+  await fireEvent.changeText(await view.findByTestId('native-equipment-edit-serial_no'), 'MY-DRAFT');
+  await fireEvent.press(view.getByTestId('native-equipment-edit-save'));
+  await act(async () => { finish(equipment); });
+  await fireEvent.press(await view.findByTestId('native-equipment-edit'));
+  expect((await view.findByTestId('native-equipment-edit-serial_no')).props.value).toBe('MY-DRAFT');
+  expect(equipmentCatalog.patchNativeEquipmentCatalogItem).toHaveBeenLastCalledWith(
+    17, 'ITINVENT', expect.objectContaining({ revision: '422' }),
+  );
+});
+
+it('keeps unsaved changes visible after another employee changes the card', async () => {
+  mockPermissions = ['database.read', 'database.write'];
+  params.mockReturnValue({ invNo: 'INV-1', databaseId: 'ITINVENT' });
+  (databaseApi.updateEquipment as jest.Mock).mockRejectedValueOnce({ response: { status: 412 } });
+  const view = await render(<NativeEquipmentDetailScreen />);
+  await fireEvent.press(await view.findByTestId('native-equipment-edit'));
+  await fireEvent.changeText(await view.findByTestId('native-equipment-edit-serial_no'), 'MY-DRAFT');
+  await fireEvent.press(view.getByTestId('native-equipment-edit-save'));
+  expect(await view.findByText(/Карточка уже изменена/)).toBeTruthy();
+  expect(view.getByTestId('native-equipment-edit-serial_no').props.value).toBe('MY-DRAFT');
+  expect(databaseApi.updateEquipment).toHaveBeenCalledTimes(1);
 });
 
 it('does not load database data without database.read', async () => {
@@ -1405,8 +1464,8 @@ it('deletes selected cards one DELETE per item and keeps failures selected', asy
   await waitFor(() => expect(view.getByText(/Удалить выбранные карточки \(2\)/)).toBeTruthy());
   await act(async () => { fireEvent.press(view.getByTestId('native-database-bulk-action-confirm')); });
   await waitFor(() => expect(databaseApi.deleteEquipment).toHaveBeenCalledTimes(2));
-  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(1, 'INV-1', 'ITINVENT');
-  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(2, 'INV-2', 'ITINVENT');
+  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(1, 'INV-1', 'ITINVENT', { revision: '421' });
+  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(2, 'INV-2', 'ITINVENT', { revision: '421' });
   await waitFor(() => expect(view.getByText(/Удалено: 1 из 2/)).toBeTruthy());
   // Без database.delete_equipment_history повтор с историей не предлагается.
   expect(view.queryByTestId('native-database-bulk-delete-with-history')).toBeNull();
@@ -1439,7 +1498,7 @@ it('offers with_history retry for 409-blocked deletes with the history permissio
   const retry = view.getByTestId('native-database-bulk-delete-with-history');
   await act(async () => { fireEvent.press(retry); });
   await waitFor(() => expect(databaseApi.deleteEquipment).toHaveBeenCalledTimes(3));
-  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(3, 'INV-2', 'ITINVENT', { withHistory: true });
+  expect(databaseApi.deleteEquipment).toHaveBeenNthCalledWith(3, 'INV-2', 'ITINVENT', { withHistory: true, revision: '421' });
   // Все позиции удалены — диалог закрывается сам, выделение снимается.
   await waitFor(() => expect(view.queryByTestId('native-database-selection')).toBeNull());
 });
@@ -2399,6 +2458,100 @@ it('keeps the pending job scoped to its database and frozen selection across rer
   expect(databaseApi.submitEquipmentTransfer).toHaveBeenCalledTimes(1);
 });
 
+it.each([{ id: 98765 }, { employee_name: 'Новый владелец' }, { hub_db_id: 'OTHER' }])(
+  'blocks deletion if compact row changed before confirmation (%j)', async change => {
+    const ref = createRef<NativeEquipmentActionsHandle>();
+    const row = { ...equipment, id: 1, employee_name: '' };
+    (databaseApi.getEquipmentByInvNos as jest.Mock).mockResolvedValueOnce({ equipment: [{ ...row, ...change }], not_found: [] });
+    const view = await render(
+      <NativeEquipmentActions ref={ref} equipment={{ ...row, revision: undefined }} databaseId="ITINVENT"
+        canWrite canDeleteEquipment offline={false} surface="general"
+        tokens={getFluentTokens('light')} onChanged={jest.fn()} onDeleted={jest.fn()} />
+    );
+    await act(async () => { ref.current?.open('delete'); });
+    await fireEvent.press(view.getByTestId('native-equipment-action-confirm'));
+    expect(databaseApi.deleteEquipment).not.toHaveBeenCalled();
+  },
+);
+
+it('pins the revision of a compact list item before deletion and rejects a conflicting write', async () => {
+  const ref = createRef<NativeEquipmentActionsHandle>();
+  const onDeleted = jest.fn();
+  (databaseApi.getEquipmentByInvNos as jest.Mock).mockResolvedValueOnce({ equipment: [equipment], not_found: [] });
+  (databaseApi.deleteEquipment as jest.Mock).mockRejectedValueOnce({ response: { status: 412 } });
+  const card = (revision?: string) => (
+    <NativeEquipmentActions ref={ref} equipment={{ ...equipment, revision }} databaseId="ITINVENT"
+      canWrite canDeleteEquipment canDeleteEquipmentHistory offline={false} surface="general"
+      tokens={getFluentTokens('light')} onChanged={jest.fn()} onDeleted={onDeleted} />
+  );
+  const view = await render(card());
+  await act(async () => { ref.current?.open('delete'); });
+  expect(databaseApi.getEquipmentByInvNos).toHaveBeenCalledWith(['INV-1'], 'ITINVENT');
+  await view.rerender(card('422'));
+  await fireEvent.press(view.getByTestId('native-equipment-action-confirm'));
+  expect(databaseApi.deleteEquipment).toHaveBeenCalledWith('INV-1', 'ITINVENT', { revision: '421' });
+  expect(await view.findByText(/Карточка изменилась/)).toBeTruthy();
+  expect(view.queryByTestId('native-equipment-delete-with-history')).toBeNull();
+  expect(onDeleted).not.toHaveBeenCalled();
+});
+
+it.each(['lookup', 'confirmation', 'first request'])(
+  'cancels the deletion plan when the session changes during %s', async phase => {
+    let generation = 10;
+    const store = jest.requireActual<typeof import('../../auth/tokenStore')>('../../auth/tokenStore');
+    const session = jest.spyOn(store, 'getSessionGeneration').mockImplementation(() => generation);
+    try {
+      const ref = createRef<NativeEquipmentActionsHandle>();
+      const second = { ...equipment, inv_no: 'INV-2' };
+      const targets = [equipment, second];
+      const onChanged = jest.fn();
+      const onDeleted = jest.fn();
+      if (phase === 'lookup') {
+        (databaseApi.getEquipmentByInvNos as jest.Mock).mockImplementationOnce(async () => {
+          generation++;
+          return { equipment: targets, not_found: [] };
+        });
+      }
+      const remove = databaseApi.deleteEquipment as jest.Mock;
+      if (phase === 'first request') {
+        remove.mockImplementationOnce(async () => {
+          generation++;
+          throw new Error('Сессия изменена');
+        });
+      }
+      const view = await render(<NativeEquipmentActions ref={ref} equipment={equipment}
+        targets={phase === 'lookup' ? targets.map(item => ({ ...item, revision: undefined })) : targets}
+        databaseId="ITINVENT" canWrite canDeleteEquipment offline={false} surface="general"
+        tokens={getFluentTokens('light')} onChanged={onChanged} onDeleted={onDeleted} />);
+      await act(async () => { ref.current?.open('delete'); });
+      if (phase !== 'lookup') {
+        const button = view.getByTestId('native-equipment-action-confirm');
+        if (phase === 'confirmation') generation++;
+        await fireEvent.press(button);
+      }
+      expect(remove).toHaveBeenCalledTimes(phase === 'first request' ? 1 : 0);
+      expect(view.queryByTestId('native-equipment-action-confirm')).toBeNull();
+      expect(onChanged).not.toHaveBeenCalled();
+      expect(onDeleted).not.toHaveBeenCalled();
+    } finally { session.mockRestore(); }
+  },
+);
+
+it('drops confirmation if a different catalog has the same inventory number and revision', async () => {
+  const ref = createRef<NativeEquipmentActionsHandle>();
+  const card = (databaseId: string) => (
+    <NativeEquipmentActions ref={ref} equipment={equipment} databaseId={databaseId}
+      canWrite canDeleteEquipment offline={false} surface="general"
+      tokens={getFluentTokens('light')} onChanged={jest.fn()} onDeleted={jest.fn()} />
+  );
+  const view = await render(card('A'));
+  await act(async () => { ref.current?.open('delete'); });
+  expect(view.getByTestId('native-equipment-action-confirm')).toBeTruthy();
+  await view.rerender(card('B'));
+  expect(view.queryByTestId('native-equipment-action-confirm')).toBeNull();
+  expect(databaseApi.deleteEquipment).not.toHaveBeenCalled();
+});
+
 it('drops a bulk work run when the database scope changes mid-flight', async () => {
   const second = { ...equipment, inv_no: 'INV-2', raw: { INV_NO: 'INV-2' } };
   let releaseFirst: (value: unknown) => void = () => undefined;
@@ -2541,7 +2694,7 @@ it('keeps destructive equipment deletion behind database.delete_equipment and co
   await waitFor(() => expect(view.getByTestId('native-equipment-delete')).toBeTruthy());
   await act(async () => { fireEvent.press(view.getByTestId('native-equipment-delete')); });
   await act(async () => { fireEvent.press(view.getByTestId('native-equipment-action-confirm')); });
-  await waitFor(() => expect(databaseApi.deleteEquipment).toHaveBeenCalledWith('INV-1', 'ITINVENT'));
+  await waitFor(() => expect(databaseApi.deleteEquipment).toHaveBeenCalledWith('INV-1', 'ITINVENT', { revision: '421' }));
 });
 
 it('deletes a consumable only with database.delete', async () => {
@@ -2756,7 +2909,7 @@ it('summarizes last maintenance on the card tab via a background works load', as
   await waitFor(() => expect(view.getByText(/20\.08\.2026/)).toBeTruthy());
   expect(view.getByText(/4 дн\. назад/)).toBeTruthy();
   expect(view.getByText('нет записей')).toBeTruthy();
-  expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, ['cleaning', 'component']);
+  expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, ['cleaning', 'component'], 'ITINVENT');
 });
 
 it('opens the works tab from the maintenance link without a second request', async () => {
@@ -2847,7 +3000,7 @@ it('picks a model through the searchable picker sheet', async () => {
   await act(async () => { fireEvent.press(view.getByTestId('native-equipment-picker-option-8')); });
   await waitFor(() => expect(view.getByText('ThinkCentre M720')).toBeTruthy());
   await act(async () => { fireEvent.press(view.getByTestId('native-equipment-edit-save')); });
-  await waitFor(() => expect(databaseApi.updateEquipment).toHaveBeenCalledWith('INV-1', expect.objectContaining({ model_no: 8 }), 'ITINVENT'));
+  await waitFor(() => expect(databaseApi.updateEquipment).toHaveBeenCalledWith('INV-1', expect.objectContaining({ model_no: 8 }), 'ITINVENT', '421'));
 });
 
 it('persists the saved card to the offline snapshot and catalog patch (MB-14)', async () => {
@@ -2870,7 +3023,7 @@ it('persists the saved card to the offline snapshot and catalog patch (MB-14)', 
   await act(async () => { fireEvent.changeText(view.getByTestId('native-equipment-edit-serial_no'), 'SN-NEW'); });
   await act(async () => { fireEvent.press(view.getByTestId('native-equipment-edit-save')); });
   await waitFor(() => expect(databaseApi.updateEquipment).toHaveBeenCalledWith(
-    'INV-1', expect.objectContaining({ serial_no: 'SN-NEW' }), 'ITINVENT',
+    'INV-1', expect.objectContaining({ serial_no: 'SN-NEW' }), 'ITINVENT', '421',
   ));
 
   await waitFor(() => expect(equipmentCatalog.patchNativeEquipmentCatalogItem).toHaveBeenCalledWith(17, 'ITINVENT', updated));
@@ -2997,6 +3150,7 @@ it('does not block an unrelated edit when the stored IP is already invalid', asy
     'INV-1',
     expect.objectContaining({ status_no: 9 }),
     'ITINVENT',
+    '421',
   ));
 });
 
@@ -5103,7 +5257,7 @@ it('waits for equipment before loading a directly opened works tab', async () =>
 
   await act(async () => { releaseEquipment(equipment); });
   await waitFor(() => expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledTimes(1));
-  expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, expect.any(Array));
+  expect(databaseApi.getEquipmentWorkHistories).toHaveBeenCalledWith(equipment, expect.any(Array), 'ITINVENT');
 });
 
 it('waits for the resolved database before loading an initially selected acts tab', async () => {

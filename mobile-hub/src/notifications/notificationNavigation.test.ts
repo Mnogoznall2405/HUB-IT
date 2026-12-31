@@ -15,6 +15,15 @@ function responseWithData(data: Record<string, unknown>): NotificationResponse {
 }
 
 describe('notification portal navigation', () => {
+  it('opens the actual task from a direct FCM push on iOS without an Expo body', () => {
+    const response = responseWithData({});
+    response.notification.request.trigger = {
+      type: 'push',
+      payload: { aps: { alert: 'Задача' }, task_id: '412', route: '/tasks' },
+    };
+    expect(portalPathFromNotificationResponse(response)).toBe('/tasks?task=412');
+  });
+
   it.each([
     ['/tasks?task=42', '/tasks?task=42'],
     ['/mail?folder=inbox&message=one', '/mail?folder=inbox&message=one'],

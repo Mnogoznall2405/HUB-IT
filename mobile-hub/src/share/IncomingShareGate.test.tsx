@@ -118,7 +118,7 @@ describe('incoming file share', () => {
   });
 
   it('copies the files only after a chat is chosen, queues them for that chat and opens it', async () => {
-    const copied = [realCopiedFile('retry.jpg', 'image/jpeg')];
+    const copied = [realCopiedFile('retry.jpg', 'image/jpeg'), realCopiedFile('retry.pdf', 'application/pdf')];
     jest.mocked(copyIncomingShareFiles).mockResolvedValue(copied);
     const view = await render(<IncomingShareGate />);
     await fireEvent.press(await view.findByText('Отправить в чат'));
@@ -130,6 +130,35 @@ describe('incoming file share', () => {
       params: { conversationId: 'c2', shareId: fileShare.id },
     }));
     expect(queueIncomingShare).toHaveBeenCalledWith(fileShare, 'chat', { copiedFiles: copied, conversationId: 'c2' });
+  });
+
+  it.each(['chat', 'task'])('explains a partial import instead of losing files in a %s draft', async target => {
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue([realCopiedFile('partial.jpg', 'image/jpeg')]);
+    const view = await render(<IncomingShareGate />);
+    if (target === 'chat') {
+      await fireEvent.press(await view.findByText('Отправить в чат'));
+      await fireEvent.press(await view.findByTestId('share-chat-c2'));
+    } else {
+      await fireEvent.press(await view.findByText('Создать задачу'));
+    }
+    expect(queueIncomingShare).not.toHaveBeenCalled();
+    expect(router.push).not.toHaveBeenCalled();
+    expect(openPortalPath).not.toHaveBeenCalled();
+    expect(view.getByText(/Не все файлы доступны/)).toBeTruthy();
+  });
+
+  it('lets the user retry a failed task navigation without leaving a queued share or copying twice', async () => {
+    jest.mocked(copyIncomingShareFiles).mockResolvedValue([
+      realCopiedFile('retry-task.jpg', 'image/jpeg'), realCopiedFile('retry-task.pdf', 'application/pdf'),
+    ]);
+    jest.mocked(openPortalPath).mockImplementationOnce(() => { throw new Error('navigation unavailable'); });
+    const view = await render(<IncomingShareGate />);
+    await fireEvent.press(await view.findByText('Создать задачу'));
+    expect(queueIncomingShare).not.toHaveBeenCalled();
+    expect(view.getByText(/Не удалось открыть/)).toBeTruthy();
+    await fireEvent.press(view.getByText('Создать задачу'));
+    expect(queueIncomingShare).toHaveBeenCalledTimes(1);
+    expect(copyIncomingShareFiles).toHaveBeenCalledTimes(1);
   });
 
   it('stages a durable draft for mail and opens the editor instead of the volatile queue', async () => {
@@ -335,6 +364,18 @@ describe('incoming file share', () => {
     expect(copyIncomingShareFiles).not.toHaveBeenCalled();
     await fireEvent.press(view.getByText('Отменить'));
     expect(discardIncomingShare).toHaveBeenCalledWith(expect.objectContaining({ id: 'share-overflow' }));
+  });
+
+  it('does not duplicate oversized share batches in the app cache', async () => {
+    const files = fileShare.files.map(file => ({ ...file, size: 600 * 1024 * 1024 }));
+    jest.mocked(getPendingIncomingTextShare).mockResolvedValue({ ...fileShare, files });
+    const view = await render(<IncomingShareGate />);
+    expect(await view.findByText('Поделиться в HUB-IT')).toBeTruthy();
+    expect(view.queryByText('Отправить в чат')).toBeNull();
+    expect(view.getByText(/Общий размер файлов превышает 1 ГБ/)).toBeTruthy();
+    expect(copyIncomingShareFiles).not.toHaveBeenCalled();
+    await fireEvent.press(view.getByText('Отменить'));
+    expect(discardIncomingShare).toHaveBeenCalledWith(expect.objectContaining({ id: fileShare.id }));
   });
 
   it('rejects a batch over a smaller server-configured limit before copying or drafting', async () => {

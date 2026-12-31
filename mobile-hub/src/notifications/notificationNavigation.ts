@@ -1,4 +1,4 @@
-import type { NotificationResponse } from 'expo-notifications';
+import type { NotificationRequest, NotificationResponse } from 'expo-notifications';
 import {
   hrefForPortalPath,
   routePathForPortalPath,
@@ -9,9 +9,19 @@ import { normalizeNativeRoutePath } from '../navigation/nativeRoutePath';
 
 export type NotificationOpenHref = NativeModuleHref;
 
+export function notificationRequestData(request?: NotificationRequest): Record<string, unknown> {
+  const data = request?.content?.data;
+  if (data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length) return data;
+  // Expo iOS only populates content.data from an object in userInfo.body.
+  // Direct FCM pushes instead carry HUB fields alongside aps in userInfo.
+  // Never combine identifiers from different envelopes.
+  const trigger = request?.trigger;
+  const payload = trigger && 'type' in trigger && trigger.type === 'push' ? trigger.payload : null;
+  return payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+}
+
 export function notificationData(response: NotificationResponse): Record<string, unknown> {
-  const data = response?.notification?.request?.content?.data;
-  return data && typeof data === 'object' ? data as Record<string, unknown> : {};
+  return notificationRequestData(response?.notification?.request);
 }
 
 function mergeChatWorkspaceParam(path: string, workspace: string): string {

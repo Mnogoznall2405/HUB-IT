@@ -7,6 +7,8 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
@@ -95,7 +97,7 @@ class HubitShareIntentModule : Module() {
       var totalBytes = 0L
       for ((index, uri) in streams.withIndex()) {
         val meta = readMeta(context, uri, null)
-        if (meta.size > MAX_FILE_BYTES) continue
+        if (meta.size > MAX_FILE_BYTES || meta.size > MAX_TOTAL_BYTES - totalBytes) continue
         val fileDir = File(shareDir, index.toString())
         fileDir.mkdirs()
         val target = File(fileDir, safeFileName(meta.name))
@@ -104,7 +106,7 @@ class HubitShareIntentModule : Module() {
           val input = context.contentResolver.openInputStream(uri)
           if (input != null) {
             input.use { source ->
-              target.outputStream().use { sink -> written = source.copyTo(sink) }
+              target.outputStream().use { sink -> written = copyBounded(source, sink, MAX_TOTAL_BYTES - totalBytes) }
             }
           }
         } catch (error: Exception) {
@@ -151,6 +153,21 @@ class HubitShareIntentModule : Module() {
         File(context.cacheDir, SHARE_CACHE_DIR).deleteRecursively()
       }
       Unit
+    }
+  }
+
+  // Providers can report an unknown or stale size. Read at most one byte
+  // beyond the remaining allowance, without writing the overflowing chunk.
+  private fun copyBounded(source: InputStream, sink: OutputStream, limit: Long): Long {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var written = 0L
+    while (true) {
+      val remaining = limit - written
+      val count = source.read(buffer, 0, minOf(buffer.size.toLong(), remaining + 1).toInt())
+      if (count < 0) return written
+      if (count == 0 || count > remaining) return -1L
+      sink.write(buffer, 0, count)
+      written += count
     }
   }
 

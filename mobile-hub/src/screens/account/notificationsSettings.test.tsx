@@ -1,4 +1,5 @@
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import * as api from '../../api/notificationApi';
 import { NativeNotificationsSettingsScreen } from './NativeNotificationsSettingsScreen';
 
@@ -42,6 +43,45 @@ function channelSwitch(view: Awaited<ReturnType<typeof render>>, label: string) 
 }
 
 describe('NativeNotificationsSettingsScreen', () => {
+  it.each([
+    { os: 'ios', splitScreen: false },
+    { os: 'android', splitScreen: false },
+    { os: 'android', splitScreen: true },
+  ] as const)('refreshes permission once after returning from $os settings (split screen: $splitScreen)', async ({ os, splitScreen }) => {
+    const platform = jest.replaceProperty(Platform, 'OS', os);
+    const listeners = new Set<(status: AppStateStatus) => void>();
+    const subscription = jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, callback) => {
+      listeners.add(callback);
+      return { remove: () => { listeners.delete(callback); } };
+    });
+    try {
+      mockExecute.mockResolvedValueOnce({ status: 'denied' });
+      const view = await render(<NativeNotificationsSettingsScreen />);
+      await view.findByText('Запрещены в настройках устройства');
+      const settings = view.getByText(os === 'ios' ? 'Настройки iOS' : 'Настройки Android');
+      await fireEvent.press(settings);
+      expect(mockExecute).toHaveBeenCalledWith('notifications.openSettings');
+      if (splitScreen) {
+        await fireEvent.press(settings);
+        expect(mockExecute).toHaveBeenNthCalledWith(3, 'notifications.openSettings');
+        expect(listeners.size).toBe(1);
+      }
+      await act(async () => {
+        if (!splitScreen) listeners.forEach(callback => callback('background'));
+        listeners.forEach(callback => callback('active'));
+        if (!splitScreen) listeners.forEach(callback => callback('active'));
+      });
+      expect(view.getByText('Включены')).toBeTruthy();
+      expect(mockExecute).toHaveBeenCalledTimes(splitScreen ? 4 : 3);
+      expect(mockExecute).toHaveBeenLastCalledWith('notifications.getState');
+      expect(listeners.size).toBe(0);
+      expect(api.getNotificationPreferences).toHaveBeenCalledTimes(1);
+      await view.unmount();
+    } finally {
+      subscription.mockRestore();
+      platform.restore();
+    }
+  });
   it('shows the My Files expiry channel and saves only my_files', async () => {
     const view = await render(<NativeNotificationsSettingsScreen />);
 

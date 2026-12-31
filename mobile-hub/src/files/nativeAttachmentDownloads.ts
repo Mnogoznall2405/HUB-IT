@@ -449,6 +449,12 @@ export async function downloadTrustedChatMedia(
   return subscribeChatMediaDownload(entry, options.signal);
 }
 
+function nativeHandoffType(file: File, mimeType?: string | null): string {
+  const declared = mimeType?.split(';', 1)[0].trim().toLowerCase();
+  if (declared && declared !== 'application/octet-stream' && !declared.endsWith('/*')) return declared;
+  return file.type || 'application/octet-stream';
+}
+
 export async function openNativeFile(file: File, mimeType?: string | null): Promise<void> {
   if (Platform.OS === 'ios') {
     if (await filePreview?.previewAsync(file.uri)) return;
@@ -456,11 +462,18 @@ export async function openNativeFile(file: File, mimeType?: string | null): Prom
     return shareNativeFile(file, file.name, mimeType);
   }
   if (Platform.OS !== 'android') throw new Error('Открытие файла доступно только в приложении');
-  await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
-    data: file.contentUri,
-    type: String(mimeType || file.type || 'application/octet-stream'),
-    flags: FLAG_GRANT_READ_URI_PERMISSION,
-  });
+  try {
+    await IntentLauncher.startActivityAsync(ANDROID_VIEW_ACTION, {
+      data: file.contentUri,
+      type: nativeHandoffType(file, mimeType),
+      flags: FLAG_GRANT_READ_URI_PERMISSION,
+    });
+  } catch (error) {
+    const reason = error as { code?: string; message?: string } | null;
+    if (reason?.code !== 'ERR_ACTIVITY_NOT_FOUND'
+      && !/ActivityNotFoundException|No Activity found to handle Intent/i.test(reason?.message || '')) throw error;
+    return shareNativeFile(file, file.name, mimeType);
+  }
 }
 
 export async function shareNativeFile(
@@ -474,6 +487,6 @@ export async function shareNativeFile(
   if (signal?.aborted) return;
   await Sharing.shareAsync(file.uri, {
     dialogTitle: `Поделиться: ${sanitizeNativeFileName(fileName)}`,
-    mimeType: String(mimeType || file.type || 'application/octet-stream'),
+    mimeType: nativeHandoffType(file, mimeType),
   });
 }

@@ -40,7 +40,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
   // Only a display hint: never save the splash colour as the user's preference.
   // Keep the pre-auth theme during 0 -> user, then rely on the scoped cache.
   const [startupTheme, setStartupTheme] = useState<UserPreferences['theme_mode'] | null>(
-    Platform.OS === 'android' ? 'dark' : null,
+    Platform.OS === 'android' ? 'dark' : Platform.OS === 'ios' ? 'system' : null,
   );
   const preferencesRef = useRef(preferences);
   const epoch = useRef(0);
@@ -159,7 +159,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
   // A pre-auth cache can be empty or stale. Use it only if restoration
   // actually ends on the signed-out screen, never between two launch frames.
   useEffect(() => {
-    if (Platform.OS === 'android' && !userId && !owner && !restoringSession && !loading) {
+    if ((Platform.OS === 'android' || Platform.OS === 'ios') && !userId && !owner && !restoringSession && !loading) {
       setStartupTheme(preferences.theme_mode);
     }
   }, [loading, owner, preferences.theme_mode, restoringSession, userId]);

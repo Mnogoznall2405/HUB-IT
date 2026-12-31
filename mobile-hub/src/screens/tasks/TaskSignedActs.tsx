@@ -27,7 +27,7 @@ export function TaskSignedActs({ taskId, reminderId, databaseId, recent, tokens,
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    void getTransferActReminder(reminderId, controller.signal).then(data => {
+    void getTransferActReminder(reminderId, controller.signal, databaseId).then(data => {
       if (controller.signal.aborted) return;
       if (data.task_id !== taskId || data.reminder_id !== reminderId || (data.db_id || '') !== (databaseId || '')) {
         throw new Error('Не удалось подтвердить привязку актов к задаче.');

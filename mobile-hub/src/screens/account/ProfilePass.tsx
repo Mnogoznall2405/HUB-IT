@@ -55,7 +55,7 @@ function GravityInput({ tiltX, tiltY }: { tiltX: SharedValue<number>; tiltY: Sha
 export function ProfilePass({ children, enabled, onLayout }: {
   children: ReactNode; enabled: boolean; onLayout: (event: LayoutChangeEvent) => void;
 }) {
-  const active = useMotionActive(enabled && Platform.OS === 'android');
+  const active = useMotionActive(enabled && (Platform.OS === 'android' || Platform.OS === 'ios'));
   const tiltX = useSharedValue(0);
   const tiltY = useSharedValue(0);
   const card = useAnimatedStyle(() => ({

@@ -41,11 +41,12 @@ export async function putPhotoUploadChunk(
   index: number,
   chunk: ArrayBuffer,
   signal?: AbortSignal,
+  databaseId?: string,
 ): Promise<PhotoUploadState> {
   const { data } = await apiClient.put(
     `/equipment/photo-uploads/${encodeURIComponent(uploadId)}/chunks/${index}`,
     chunk,
-    { headers: { 'Content-Type': 'application/octet-stream' }, timeout: CHUNK_TIMEOUT_MS, signal },
+    { headers: { ...scoped(databaseId).headers, 'Content-Type': 'application/octet-stream' }, timeout: CHUNK_TIMEOUT_MS, signal },
   );
   return data as PhotoUploadState;
 }
@@ -53,15 +54,16 @@ export async function putPhotoUploadChunk(
 export async function completePhotoUpload(
   uploadId: string,
   signal?: AbortSignal,
+  databaseId?: string,
 ): Promise<{ file_no: number; item_id: number; file_name: string }> {
   const { data } = await apiClient.post(
     `/equipment/photo-uploads/${encodeURIComponent(uploadId)}/complete`,
     null,
-    { timeout: CHUNK_TIMEOUT_MS, signal },
+    { ...scoped(databaseId), timeout: CHUNK_TIMEOUT_MS, signal },
   );
   return data as { file_no: number; item_id: number; file_name: string };
 }
 
-export async function abortPhotoUpload(uploadId: string): Promise<void> {
-  await apiClient.delete(`/equipment/photo-uploads/${encodeURIComponent(uploadId)}`);
+export async function abortPhotoUpload(uploadId: string, databaseId?: string): Promise<void> {
+  await apiClient.delete(`/equipment/photo-uploads/${encodeURIComponent(uploadId)}`, scoped(databaseId));
 }

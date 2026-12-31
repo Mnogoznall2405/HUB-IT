@@ -338,16 +338,28 @@ describe('notification background action task', () => {
     expect(Notifications.clearLastNotificationResponseAsync).toHaveBeenCalledTimes(1);
   });
 
-  it('marks a mailbox-scoped message read without opening the app', async () => {
+  it.each(['android', 'ios'])('marks a mailbox-scoped message read for the intended account on %s', async platform => {
     const mailResponse = response();
     mailResponse.actionIdentifier = HUBIT_MAIL_MARK_READ_ACTION;
     mailResponse.notification.request.identifier = 'mail:message-7';
-    mailResponse.notification.request.content.data = {
+    const data = {
       route: '/mail?folder=inbox&message=message-7&mailbox_id=mailbox-2',
       message_id: 'message-7',
       mailbox_id: 'mailbox-2',
       recipient_user_id: '7',
     };
+    if (platform === 'ios') {
+      delete mailResponse.notification.request.content.data;
+      mailResponse.notification.request.trigger = { type: 'push', payload: data };
+    } else {
+      mailResponse.notification.request.content.data = data;
+    }
+
+    jest.mocked(tokenStore.getSessionUserId).mockResolvedValueOnce(8);
+    await expect(handleNotificationBackgroundTask(mailResponse)).resolves.toBe(
+      Notifications.BackgroundNotificationTaskResult.Failed,
+    );
+    expect(mailApi.markMailMessageRead).not.toHaveBeenCalled();
 
     await expect(handleNotificationBackgroundTask(mailResponse)).resolves.toBe(
       Notifications.BackgroundNotificationTaskResult.NewData,

@@ -213,7 +213,7 @@ function NativeMailImagePage({
   }), [applyZoom, canNext, canPrevious, changePage, dismiss, settle, translateX, translateY]);
 
   if (!current) return null;
-  const topInset = Math.max(safeInsets?.top || 0, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 47);
+  const topInset = safeInsets?.top ?? (Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 47);
   const bottomInset = Math.max(safeInsets?.bottom || 0, 12);
   const dismissOpacity = translateY.interpolate({
     inputRange: [0, Math.max(220, height / 2)],
@@ -227,7 +227,10 @@ function NativeMailImagePage({
   const zoomDisabled = loading || imageUnavailable;
 
   return (
-      <View testID="native-mail-image-viewer" style={[styles.root, { paddingTop: topInset, paddingBottom: bottomInset }]}>
+      <View testID="native-mail-image-viewer" style={[styles.root, {
+        paddingTop: topInset, paddingBottom: bottomInset,
+        paddingLeft: safeInsets?.left ?? 0, paddingRight: safeInsets?.right ?? 0,
+      }]}>
         <Animated.View pointerEvents="none" style={[styles.backdrop, { opacity: dismissOpacity }]} />
         <View style={styles.topBar}>
           <IconAction icon="close" label="Закрыть просмотр изображений" onPress={onClose} />

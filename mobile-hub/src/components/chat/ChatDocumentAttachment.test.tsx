@@ -29,7 +29,10 @@ describe('ChatDocumentAttachment', () => {
     expect(view.getByText('quarterly-report.pdf')).toBeTruthy();
     expect(view.getByText('PDF • 1.5 МБ')).toBeTruthy();
 
-    await fireEvent.press(view.getByLabelText('Открыть файл quarterly-report.pdf. PDF • 1.5 МБ'));
+    const openFile = view.getByLabelText('Открыть файл quarterly-report.pdf. PDF • 1.5 МБ');
+    expect(openFile.props.accessibilityHint).toMatch(/открывает файл|открывает его/);
+    expect(openFile.props.accessibilityHint).not.toContain('Android');
+    await fireEvent.press(openFile);
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onMore).not.toHaveBeenCalled();
 

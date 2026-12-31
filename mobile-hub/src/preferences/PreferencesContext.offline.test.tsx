@@ -83,10 +83,11 @@ it('masks the previous account preferences while the next account cache is still
 });
 
 it.each([
-  ['dark', false], ['light', false], ['system', false], ['dark', true],
-] as const)('keeps the Android startup theme until the %s user cache resolves (restoring %s)', async (mode, restoring) => {
+  ['android', 'dark', false], ['android', 'light', false], ['android', 'system', false],
+  ['android', 'dark', true], ['ios', 'system', true], ['ios', 'dark', false],
+] as const)('keeps the %s startup theme until the %s user cache resolves (restoring %s)', async (os, mode, restoring) => {
   const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
-  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
   mockUser = 0;
   mockRestoring = restoring;
   let shared!: (value: typeof DEFAULT_PREFERENCES) => void;
@@ -102,7 +103,7 @@ it.each([
   const screen = () => <PreferencesProvider><ReadTheme /></PreferencesProvider>;
   try {
     const view = await render(screen());
-    expect(frames).toEqual(expect.arrayContaining(['dark']));
+    expect(frames).toEqual(expect.arrayContaining([os === 'ios' ? 'system' : 'dark']));
     expect(frames).not.toContain('light');
     await act(async () => shared({ ...DEFAULT_PREFERENCES, theme_mode: restoring ? 'light' : mode }));
     if (restoring) expect(frames).not.toContain('light');

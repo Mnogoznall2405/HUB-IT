@@ -1,5 +1,7 @@
 # HUB-IT Mobile для Android и iOS
 
+[Нативные модули, разрешения и приёмка на устройствах](NATIVE_MODULES.md) · [Реестр пакетов, версий и классов по платформам](NATIVE_AUTOLINKING.md)
+
 HUB-IT использует Expo SDK 57, React Native 0.86 и общий сервер `/api/v1`. На обеих платформах доступны нативные экраны, вход с 2FA, SecureStore и уведомления. Старые ссылки `/web` и `/portal` ведут в соответствующий раздел или в меню. Вкладка OpenCode открывает `/mobile/opencode` во встроенном WebView. [Карта экранов](../documentation/technical/MOBILE_HUB_NATIVE_SCREEN_MIGRATION_MAP.md).
 
 Идентификатор приложения на обеих платформах — `ru.zsgp.hubit.mobile`. Версия и номер сборки берутся из [package.json](package.json). Android использует target/compile SDK 36. Минимальная версия iOS и iPadOS — 16.4.
@@ -28,8 +30,9 @@ HUB-IT использует Expo SDK 57, React Native 0.86 и общий сер�
 Требуются Node.js с npm и доступный HUB-IT backend. Для локального Android build дополнительно нужны JDK 17, Android SDK 36 и CMake 3.22.1.
 
 ```powershell
-cd C:\Project\Image_scan\mobile-hub
-npm install
+cd mobile-hub
+npm ci
+npm run native:check
 npx expo-doctor
 npx expo start
 ```
@@ -45,7 +48,7 @@ EXPO_PUBLIC_NATIVE_NOTIFICATIONS_ENABLED=true
 
 `10.0.2.2` — loopback хоста из стандартного Android Emulator. Для физического телефона укажите доступный ему HTTPS/LAN-адрес.
 
-Expo Go подходит для быстрой проверки UI. Remote push нужно проверять в development/preview APK, а не в Expo Go.
+В Expo Go доступна только часть интерфейса. Для проверки собственных модулей, уведомлений и системного меню «Поделиться» используйте нативную development или preview сборку нужной платформы.
 
 ## Развёртывание сборки на новой машине
 

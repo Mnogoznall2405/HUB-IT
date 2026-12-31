@@ -162,7 +162,9 @@ export function normalizeAndroidProcessHealth(
 export async function getAndroidProcessHealthSnapshot(
   currentBuildFirstSeenAt?: string | null,
 ): Promise<AndroidProcessHealthSnapshot> {
-  if (Platform.OS !== 'android' || !HubitDeviceHealthModule) return emptySnapshot('unavailable');
+  if (Platform.OS !== 'android' || typeof HubitDeviceHealthModule?.getHistoricalProcessExitInfoAsync !== 'function') {
+    return emptySnapshot('unavailable');
+  }
   try {
     return normalizeAndroidProcessHealth(
       await HubitDeviceHealthModule.getHistoricalProcessExitInfoAsync(),

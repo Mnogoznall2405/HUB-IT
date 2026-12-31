@@ -12,6 +12,7 @@ import {
   getEquipmentByInvNos,
   getEquipmentHistory,
   getEquipmentWorkHistories,
+  getTransferActReminder,
   getUploadedEquipmentActDraft,
   listAvailableDatabases,
   listConsumables,
@@ -174,14 +175,45 @@ it('browses a request-scoped equipment page without a search query', async () =>
   });
 });
 
+it('keeps the task catalog and cancellation signal when looking up signed acts', async () => {
+  const { signal } = new AbortController();
+  client.get.mockResolvedValueOnce({ data: { db_id: 'B' } });
+  await getTransferActReminder('task/1', signal, 'B');
+  expect(client.get).toHaveBeenCalledWith('/equipment/transfer/reminders/task%2F1', {
+    signal, headers: { 'X-Database-ID': 'B' },
+  });
+});
+
+it('uses the revision read from the server and advances it after saving', async () => {
+  client.get.mockResolvedValueOnce({ data: { inv_no: '123', revision: '414' } });
+  const card = await getEquipment('123', 'B');
+  client.patch.mockResolvedValueOnce({ data: { inv_no: '123', revision: '415' } });
+  const saved = await updateEquipment('123', { part_no: 'new' }, 'B', card.revision);
+  expect(client.patch).toHaveBeenCalledWith('/equipment/123', { part_no: 'new' }, {
+    headers: { 'X-Database-ID': 'B', 'If-Match': '"414"' },
+  });
+  client.delete.mockResolvedValueOnce({ data: {} });
+  await deleteEquipment('123', 'B', { revision: saved.revision, withHistory: true });
+  expect(client.delete).toHaveBeenCalledWith('/equipment/123', {
+    headers: { 'X-Database-ID': 'B', 'If-Match': '"415"' }, params: { with_history: true },
+  });
+});
+
+it('refuses unversioned changes and malformed revision headers', async () => {
+  await expect(updateEquipment('123', { part_no: 'bad' }, 'B', undefined)).rejects.toThrow(/верси/);
+  await expect(deleteEquipment('123', 'B', { revision: '*' })).rejects.toThrow(/верси/);
+  expect(client.patch).not.toHaveBeenCalled();
+  expect(client.delete).not.toHaveBeenCalled();
+});
+
 it('updates only allowlisted equipment fields in the selected database', async () => {
   client.patch.mockResolvedValueOnce({ data: { INV_NO: 'INV/2', SERIAL_NO: 'SN-NEW', DESCRIPTION: 'Updated' } });
-  await expect(updateEquipment('INV/2', { serial_no: ' SN-NEW ', description: ' Updated ' }, 'OBJ-ITINVENT'))
+  await expect(updateEquipment('INV/2', { serial_no: ' SN-NEW ', description: ' Updated ' }, 'OBJ-ITINVENT', '101'))
     .resolves.toMatchObject({ inv_no: 'INV/2', serial_no: 'SN-NEW', description: 'Updated' });
   expect(client.patch).toHaveBeenCalledWith('/equipment/INV%2F2', {
     serial_no: 'SN-NEW',
     description: 'Updated',
-  }, { headers: { 'X-Database-ID': 'OBJ-ITINVENT' } });
+  }, { headers: { 'X-Database-ID': 'OBJ-ITINVENT', 'If-Match': '"101"' } });
 });
 
 it('validates and updates consumable quantity request-scoped', async () => {
@@ -267,11 +299,13 @@ it('keeps partial work history when one independent endpoint fails', async () =>
     inv_no: 'INV-1',
     serial_no: 'SN-1',
     hw_serial_no: 'HW-1',
-  } as never, ['cartridge', 'component']);
+  } as never, ['cartridge', 'component'], 'B');
   expect(client.get).toHaveBeenNthCalledWith(1, '/json/works/cartridge/history', {
+    headers: { 'X-Database-ID': 'B' },
     params: { serial_number: 'SN-1', hw_serial_number: 'HW-1', inv_no: 'INV-1' },
   });
   expect(client.get).toHaveBeenNthCalledWith(2, '/json/works/component/history', {
+    headers: { 'X-Database-ID': 'B' },
     params: { serial_number: 'SN-1', hw_serial_number: 'HW-1' },
   });
   expect(result.histories).toEqual([{ kind: 'cartridge', count: 2, last_date: '2026-08-20', time_ago_str: '4 дн. назад' }]);
@@ -338,11 +372,11 @@ it('creates and deletes equipment and consumables in the selected database', asy
     type_no: 3, status_no: 4, model_name: 'Model',
   }, 'OBJ');
   await createConsumable({ branch_no: 1, loc_no: 2, type_no: 8, qty: 2, model_name: 'Toner' }, 'OBJ');
-  await deleteEquipment('INV/9', 'OBJ');
+  await deleteEquipment('INV/9', 'OBJ', { revision: '25' });
   await deleteConsumable(19, 'OBJ');
   expect(client.post).toHaveBeenNthCalledWith(1, '/equipment/create', expect.objectContaining({ serial_no: 'SN-9' }), { headers: { 'X-Database-ID': 'OBJ' } });
   expect(client.post).toHaveBeenNthCalledWith(2, '/equipment/consumables/create', expect.objectContaining({ qty: 2 }), { headers: { 'X-Database-ID': 'OBJ' } });
-  expect(client.delete).toHaveBeenNthCalledWith(1, '/equipment/INV%2F9', { headers: { 'X-Database-ID': 'OBJ' } });
+  expect(client.delete).toHaveBeenNthCalledWith(1, '/equipment/INV%2F9', { headers: { 'X-Database-ID': 'OBJ', 'If-Match': '"25"' } });
   expect(client.delete).toHaveBeenNthCalledWith(2, '/equipment/consumables/19', { headers: { 'X-Database-ID': 'OBJ' } });
 });
 
@@ -475,7 +509,9 @@ it('loads recent equipment snapshots and records a cleaning natively', async () 
       mac_address: '', network_name: '', domain_name: '', description: '', hub_db_id: '', hub_db_name: '', raw: {},
     },
   });
-  expect(client.post).toHaveBeenCalledWith('/json/works/cleaning', expect.objectContaining({ serial_number: 'SN-1', db_name: 'OBJ' }));
+  expect(client.post).toHaveBeenCalledWith('/json/works/cleaning',
+    expect.objectContaining({ serial_number: 'SN-1', db_name: 'OBJ' }),
+    { headers: { 'X-Database-ID': 'OBJ' } });
 });
 
 it('passes the universal search field scope for model lookups', async () => {

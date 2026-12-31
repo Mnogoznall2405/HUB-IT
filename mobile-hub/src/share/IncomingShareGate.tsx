@@ -10,6 +10,7 @@ import { NATIVE_CHAT_ENABLED } from '../chat/nativeChatFeature';
 import { validateMailUploadFiles } from '../mail/nativeMailFiles';
 import { checkMailAttachmentLimits, DEFAULT_MAIL_LIMITS, loadMailAttachmentLimits } from '../mail/mailAttachmentLimits';
 import { NATIVE_MAIL_ENABLED } from '../mail/nativeMailFeature';
+import { CHAT_UPLOAD_MAX_BYTES } from '../files/filePolicy';
 import type { NativePickedFile } from '../files/nativeFilePicker';
 import { openPortalPath } from '../navigation/moduleRegistry';
 import { useAppFluentTokens } from '../theme/fluentTokens';
@@ -144,7 +145,7 @@ export function IncomingShareGate() {
       }
       shareRef.current = next;
       setStep('choose');
-      setError(next.tooManyFiles ? 'Выберите не более 50 файлов и повторите отправку.' : '');
+      setError('');
       setShare(next);
     }
   }, []);
@@ -181,6 +182,9 @@ export function IncomingShareGate() {
 
   const files = share?.files || [];
   const hasFiles = files.length > 0;
+  const limitError = share?.tooManyFiles ? 'Выберите не более 50 файлов и повторите отправку.'
+    : files.reduce((total, file) => total + file.size, 0) > CHAT_UPLOAD_MAX_BYTES
+      ? 'Общий размер файлов превышает 1 ГБ. Выберите меньше файлов.' : '';
   const openingMail = stagedMail?.waiting;
   const activeTarget = openingMail ? 'mail' : busyTarget;
   const busy = activeTarget !== null;
@@ -253,11 +257,22 @@ export function IncomingShareGate() {
         setError('Не удалось подготовить файлы: тип не поддерживается, файл пустой или недоступен.');
         return;
       }
+      if (copiedFiles.length !== (current.files?.length || 0)) {
+        setError('Не все файлы доступны. Выберите их заново в исходном приложении.');
+        return;
+      }
+      // Both destinations consume in an effect. If navigation throws, keep
+      // the original share in the dialog and reuse the copies on retry.
+      try {
+        destination(current.id);
+      } catch {
+        setError('Не удалось открыть редактор. Повторите попытку.');
+        return;
+      }
       queueIncomingShare(current, target, { copiedFiles, conversationId });
       shareRef.current = null;
       setShare(null);
       setStep('choose');
-      destination(current.id);
     } catch {
       if (!stale()) setError('Не удалось подготовить файлы. Попробуйте ещё раз.');
     } finally {
@@ -455,7 +470,7 @@ export function IncomingShareGate() {
                   </View>
                 ) : null}
                 <Text style={[styles.hint, { color: tokens.textSecondary }]}>Отправка только после подтверждения.</Text>
-                {share?.tooManyFiles ? null : (
+                {limitError ? null : (
                 <View style={styles.actions}>
                   {canChat ? choiceRow({
                     target: 'chatList',
@@ -485,7 +500,7 @@ export function IncomingShareGate() {
                 )}
               </ScrollView>
               <View style={[styles.footer, { borderTopColor: tokens.borderSoft }]}>
-                {error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{error}</Text> : null}
+                {limitError || error ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{limitError || error}</Text> : null}
                 {openingMail || busyTarget === 'mail' ? (
                   <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: tokens.textSecondary, textAlign: 'center' }]}>
                     {openingMail ? 'Открываем письмо…' : mailStatus}

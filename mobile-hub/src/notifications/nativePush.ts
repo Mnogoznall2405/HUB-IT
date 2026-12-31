@@ -200,8 +200,11 @@ export async function openAndroidNotificationChannelSettings(channelId: string):
   });
 }
 
+const SESSION_CHANGED: NativePushState = { status: 'disabled', message: 'Сессия изменена.' };
+
 async function replaceStoredPushToken(
   token: string,
+  session: number,
   onStage: (stage: PushStage) => void,
 ): Promise<NativePushState> {
   const normalized = String(token || '').trim();
@@ -209,49 +212,73 @@ async function replaceStoredPushToken(
 
   onStage('runtime');
   const runtime = await notificationApi.getNativePushRuntimeStatus();
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   if (!runtime.configured || !runtime.enabled || !runtime.storage_available) {
     return { status: 'disabled', message: 'Push пока не настроен на сервере HUB-IT' };
   }
 
   onStage('local-token');
   const previous = String((await tokenStore.getNativePushToken()) || '').trim();
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   if (previous && previous !== normalized) {
     try {
       await notificationApi.deleteNativePushToken(previous);
     } catch {
       // Register the rotated token even when stale-token cleanup must be retried later.
     }
+    if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   }
 
   onStage('device-id');
   const deviceId = await tokenStore.getOrCreateClientDeviceId();
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   onStage('register');
   const result = await notificationApi.registerNativePushToken(normalized, deviceId);
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   if (!result.configured || !result.push_enabled || !result.registered) {
     return { status: 'disabled', message: 'Сервер не подтвердил регистрацию push' };
   }
   onStage('store');
   await tokenStore.setNativePushToken(normalized);
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   return { status: 'registered', message: 'Push-уведомления включены' };
 }
 
+// Expo emits the APNs token both as the result of explicit registration and
+// as a listener event. Only identical tokens in the same session are echoes.
+let pendingAppleRegistration: { raw: string; session: number; result: Promise<NativePushState> } | null = null;
+
 async function registerDeviceToken(
   token: Notifications.DevicePushToken,
+  session: number,
   onStage: (stage: PushStage) => void,
 ): Promise<NativePushState> {
+  if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
   const raw = String(token.data || '').trim();
   if (Platform.OS === 'ios') {
     if (token.type !== 'ios' || !raw) return { status: 'error', message: 'Не получен токен Apple.' };
-    const fcm = await iosPush?.getFcmTokenAsync(raw);
-    if (!fcm || fcm === raw) return { status: 'disabled', message: 'В этой сборке не настроены уведомления Firebase для iOS.' };
-    return replaceStoredPushToken(fcm, onStage);
+    const previous = pendingAppleRegistration;
+    if (previous?.session === session && previous.raw === raw) return previous.result;
+    const exchange = async (): Promise<NativePushState> => {
+      // Firebase has a single APNs token. Finish the earlier exchange and
+      // server write first, including when that attempt failed.
+      if (previous) await previous.result.catch(() => undefined);
+      if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
+      const fcm = (await iosPush?.getFcmTokenAsync(raw))?.trim();
+      if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
+      if (!fcm || fcm === raw) return { status: 'disabled', message: 'В этой сборке не настроены уведомления Firebase для iOS.' };
+      return replaceStoredPushToken(fcm, session, onStage);
+    };
+    const request = { session, raw, result: exchange() };
+    pendingAppleRegistration = request;
+    try { return await request.result; }
+    finally { if (pendingAppleRegistration === request) pendingAppleRegistration = null; }
   }
   if (token.type === 'ios') return { status: 'unsupported', message: 'Токен другой платформы.' };
-  return replaceStoredPushToken(raw, onStage);
+  return replaceStoredPushToken(raw, session, onStage);
 }
 
-// Expo also emits the same APNs token through its listener during explicit registration.
-let pendingAppleRegistration = 0;
+let pendingPassiveSync: { session: number; result: Promise<NativePushState> } | null = null;
 
 export async function syncNativePushToken(options: {
   requestPermission?: boolean;
@@ -260,31 +287,41 @@ export async function syncNativePushToken(options: {
     return { status: 'unsupported', message: 'Уведомления доступны в мобильном приложении.' };
   }
 
+  const session = tokenStore.getSessionGeneration();
+  // Settings and AppLifecycle can both resume on the same foreground event.
+  // A deliberate permission prompt must never be swallowed by a passive check.
+  if (options.requestPermission) return runPushSync(session, true);
+  if (pendingPassiveSync?.session === session) return pendingPassiveSync.result;
+  const request = { session, result: runPushSync(session, false) };
+  pendingPassiveSync = request;
+  try { return await request.result; }
+  finally { if (pendingPassiveSync === request) pendingPassiveSync = null; }
+}
+
+async function runPushSync(session: number, requestPermission: boolean): Promise<NativePushState> {
   let stage: PushStage = 'channels';
   try {
     await ensureAndroidNotificationChannel();
+    if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
     stage = 'permission';
     let permission = await Notifications.getPermissionsAsync();
-    if (permission.status !== 'granted' && options.requestPermission) {
+    if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
+    if (permission.status !== 'granted' && requestPermission) {
       permission = await Notifications.requestPermissionsAsync();
+      if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
     }
     if (permission.status !== 'granted') {
       return { status: 'denied', message: 'Разрешение на уведомления не выдано' };
     }
     stage = 'device-token';
-    const apple = Platform.OS === 'ios';
-    if (apple) pendingAppleRegistration += 1;
-    try {
-      const tokenData = await Notifications.getDevicePushTokenAsync();
-      return trackPushRegistrationState(
-        await registerDeviceToken(tokenData, (next) => { stage = next; }),
-        'sync',
-        stage,
-      );
-    } finally {
-      if (apple) pendingAppleRegistration -= 1;
-    }
+    const tokenData = await Notifications.getDevicePushTokenAsync();
+    return trackPushRegistrationState(
+      await registerDeviceToken(tokenData, session, (next) => { stage = next; }),
+      'sync',
+      stage,
+    );
   } catch (error) {
+    if (session !== tokenStore.getSessionGeneration()) return SESSION_CHANGED;
     return trackPushRegistrationState({
       status: 'error',
       message: error instanceof Error ? error.message : 'Не удалось зарегистрировать push',
@@ -294,13 +331,17 @@ export async function syncNativePushToken(options: {
 
 export async function handlePushTokenRotation(token: Notifications.DevicePushToken): Promise<void> {
   if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
-  if (Platform.OS === 'ios' && pendingAppleRegistration) return;
+  const session = tokenStore.getSessionGeneration();
   let stage: PushStage = 'device-token';
   try {
-    if (Platform.OS === 'ios' && (await Notifications.getPermissionsAsync()).status !== 'granted') return;
-    const state = await registerDeviceToken(token, (next) => { stage = next; });
+    if (Platform.OS === 'ios') {
+      if (pendingAppleRegistration?.session === session && pendingAppleRegistration.raw === token.data) return;
+      if ((await Notifications.getPermissionsAsync()).status !== 'granted' || session !== tokenStore.getSessionGeneration()) return;
+    }
+    const state = await registerDeviceToken(token, session, (next) => { stage = next; });
     trackPushRegistrationState(state, 'rotation', stage);
   } catch (error) {
+    if (session !== tokenStore.getSessionGeneration()) return;
     // AppLifecycle fires this listener without awaiting it: the failure is
     // recorded with its stage and must never surface as an unhandled rejection.
     trackPushRegistrationState({

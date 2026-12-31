@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import Foundation
 import FirebaseCore
 import FirebaseMessaging
 

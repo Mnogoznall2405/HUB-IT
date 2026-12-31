@@ -22,6 +22,7 @@ import { processNotificationAction } from '../notifications/notificationActions'
 import { handleNotificationBackgroundTask } from '../notifications/notificationBackgroundTask';
 import {
   notificationOpenHrefFromResponse,
+  notificationRequestData,
   rememberNotificationDestination,
 } from '../notifications/notificationNavigation';
 import { runPendingLogoutCleanup } from '../auth/pendingLogoutCleanup';
@@ -66,7 +67,7 @@ Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     // The conversation on screen already shows the message: no banner, sound
     // or drawer entry for it (the open thread marks it read itself).
-    const data = notification.request.content.data as Record<string, unknown> | undefined;
+    const data = notificationRequestData(notification.request);
     const conversationId = String(data?.conversation_id || data?.conversationId || '').trim();
     const viewing = AppState.currentState === 'active'
       && Boolean(conversationId)

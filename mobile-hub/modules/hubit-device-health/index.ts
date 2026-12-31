@@ -26,7 +26,7 @@ export type HubitUpdateWork = {
 type HubitDeviceHealthNativeModule = {
   readonly lowRamDevice?: boolean;
   setDarkStatusBarIconsAsync?(darkIcons: boolean): Promise<void>;
-  getHistoricalProcessExitInfoAsync(): Promise<HubitAndroidProcessExitResult>;
+  getHistoricalProcessExitInfoAsync?(): Promise<HubitAndroidProcessExitResult>;
   hashUpdateAsync?(version: string, sha256: string, bytes: number, staged: boolean): Promise<string>;
   addListener(
     eventName: 'onUpdateVerification',
@@ -35,8 +35,8 @@ type HubitDeviceHealthNativeModule = {
   getUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;
   startUpdateWorkAsync?(version: string, sha256: string, bytes: number): Promise<HubitUpdateWork>;
   getConnectivityAsync(): Promise<HubitAndroidConnectivityResult>;
-  isIgnoringBatteryOptimizationsAsync(): Promise<boolean>;
-  openBatteryOptimizationSettingsAsync(): Promise<boolean>;
+  isIgnoringBatteryOptimizationsAsync?(): Promise<boolean>;
+  openBatteryOptimizationSettingsAsync?(): Promise<boolean>;
   addListener(
     eventName: 'onConnectivityChanged',
     listener: (event: HubitAndroidConnectivityResult) => void,

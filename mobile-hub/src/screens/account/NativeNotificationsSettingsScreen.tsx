@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import {
   ANDROID_PUSH_CHANNELS,
   CHAT_NOTIFICATION_CHANNEL_LABELS,
@@ -39,6 +39,8 @@ export function NativeNotificationsSettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [pushState, setPushState] = useState<{ status?: string; message?: string } | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const settingsReturn = useRef<ReturnType<typeof AppState.addEventListener> | null>(null);
+  const openingSettings = useRef(false);
   const [status, setStatus] = useState({ error: '', message: '' });
 
   const loadChannels = useCallback(async () => {
@@ -70,6 +72,37 @@ export function NativeNotificationsSettingsScreen() {
     void loadChannels();
     if (Platform.OS !== 'web') void loadPush();
   }, [loadChannels, loadPush]);
+
+  useEffect(() => () => {
+    settingsReturn.current?.remove();
+    settingsReturn.current = null;
+  }, []);
+
+  const openSettings = async (channelId?: string) => {
+    if (openingSettings.current) return;
+    // In split screen Settings may open without HUB leaving the foreground.
+    // Replace the one-shot observer on the next tap even if it never fired.
+    settingsReturn.current?.remove();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active' || settingsReturn.current !== subscription) return;
+      subscription.remove();
+      settingsReturn.current = null;
+      void loadPush();
+    });
+    settingsReturn.current = subscription;
+    openingSettings.current = true;
+    try {
+      if (channelId) await execute('notifications.openChannelSettings', { channelId });
+      else await execute('notifications.openSettings');
+    } catch (error) {
+      if (settingsReturn.current !== subscription) return;
+      subscription.remove();
+      settingsReturn.current = null;
+      setStatus({ error: formatApiError(error, 'Не удалось открыть настройки уведомлений.'), message: '' });
+    } finally {
+      openingSettings.current = false;
+    }
+  };
 
   const toggleChannel = useCallback(async (key: string, enabled: boolean) => {
     if (offlineMode || saving) return;
@@ -153,7 +186,7 @@ export function NativeNotificationsSettingsScreen() {
               tokens={tokens}
               disabled={pushBusy}
               label={Platform.OS === 'ios' ? 'Настройки iOS' : 'Настройки Android'}
-              onPress={() => { void execute('notifications.openSettings'); }}
+              onPress={() => { void openSettings(); }}
             />
           </View>
           {Platform.OS === 'android' ? <>
@@ -167,7 +200,7 @@ export function NativeNotificationsSettingsScreen() {
                   tokens={tokens}
                   disabled={pushBusy}
                   label={label}
-                  onPress={() => { void execute('notifications.openChannelSettings', { channelId }); }}
+                  onPress={() => { void openSettings(channelId); }}
                 />
               ))}
             </View>

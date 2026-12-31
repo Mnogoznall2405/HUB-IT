@@ -1027,6 +1027,7 @@ describe('Native Tasks screens', () => {
     expect(view.getByText('Акт A-17.pdf')).toBeTruthy();
     expect(view.getByText('Акт Б-28.pdf')).toBeTruthy();
     expect(databaseApi.getTransferActReminder).toHaveBeenCalledTimes(1);
+    expect(databaseApi.getTransferActReminder).toHaveBeenCalledWith('rem-1', expect.anything(), 'BRANCH');
   });
 
   it('does not bind a PDF if the task lacks the full list of pending groups', async () => {

@@ -168,6 +168,13 @@ jest.mock('expo-clipboard', () => ({
   getStringAsync: jest.fn(async () => ''),
 }));
 
+// The Android preset has no Activity. Keep the public IntentLauncher
+// constants and replace just the device bridge in the Jest runtime.
+jest.mock('expo-intent-launcher/build/ExpoIntentLauncher.android', () => ({
+  __esModule: true,
+  default: { startActivity: jest.fn() },
+}));
+
 jest.mock('expo-application', () => ({
   nativeApplicationVersion: '1.1.11',
   nativeBuildVersion: '13',

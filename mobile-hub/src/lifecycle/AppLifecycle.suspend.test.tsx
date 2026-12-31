@@ -360,6 +360,19 @@ describe('foreground notification presentation', () => {
     });
   });
 
+  it('suppresses only the open chat when iOS delivers direct Firebase pushes', async () => {
+    setActiveNativeChatConversationId('c-1');
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+    const push = (id: string) => registeredNotificationHandler({ request: {
+      content: {},
+      trigger: { type: 'push', payload: { conversation_id: id, aps: { alert: 'Сообщение' } } },
+    } });
+    await expect(push('c-1')).resolves.toMatchObject({
+      shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false,
+    });
+    await expect(push('c-2')).resolves.toMatchObject({ shouldShowBanner: true, shouldPlaySound: true });
+  });
+
   it('still notifies for another conversation, and for the open one while backgrounded', async () => {
     setActiveNativeChatConversationId('c-1');
     await expect(present('c-2', 'active')).resolves.toMatchObject({ shouldShowBanner: true, shouldPlaySound: true });

@@ -13,6 +13,18 @@ const mockTransition = { progress: new Animated.Value(0), closing: new Animated.
 jest.mock('react-native-screens', () => ({ useTransitionProgress: () => mockTransition }));
 const optionsFor = (options: any, route: object) => typeof options === 'function' ? options({ route }) : options;
 
+it.each(['ios', 'android'] as const)('leaves thread swipes to the guarded chat handler only on iOS (%s)', async (os) => {
+  const platform = jest.replaceProperty(Platform, 'OS', os);
+  try {
+    const stack = await render(<ChatLayout />);
+    const { screenOptions } = stack.getByTestId('native-stack').props;
+    expect(optionsFor(screenOptions, { name: '[conversationId]' }).gestureEnabled).toBe(os === 'ios' ? false : undefined);
+    expect(optionsFor(screenOptions, { name: 'outbox' }).gestureEnabled).toBeUndefined();
+  } finally {
+    platform.restore();
+  }
+});
+
 it('keeps the Android thread touch surface at full size from the first frame', async () => {
   const platform = jest.replaceProperty(Platform, 'OS', 'android');
   mockReduced = false;
@@ -30,7 +42,8 @@ it('keeps the Android thread touch surface at full size from the first frame', a
   }
 });
 
-it('returns a chat and its avatar to the tapped relative position after rotating the phone', async () => {
+it('returns an iOS chat and its avatar to the tapped relative position after rotation', async () => {
+  const platform = jest.replaceProperty(Platform, 'OS', 'ios');
   const initial = Dimensions.get('window');
   mockReduced = false;
   const portrait = { ...initial, width: 400, height: 800 };
@@ -43,8 +56,10 @@ it('returns a chat and its avatar to the tapped relative position after rotating
     mockTransition.closing.setValue(0);
     const view = await render(scene());
     await act(async () => { Dimensions.set({ window: { ...initial, width: 800, height: 400 } }); });
-    mockTransition.closing.setValue(1);
-    mockTransition.goingForward.setValue(0);
+    await act(async () => {
+      mockTransition.closing.setValue(1);
+      mockTransition.goingForward.setValue(0);
+    });
     await view.rerender(scene());
     const row = view.getByTestId('row-reveal').props.style.transform;
     expect(row[0].translateY).toBeCloseTo(-88);
@@ -52,6 +67,7 @@ it('returns a chat and its avatar to the tapped relative position after rotating
     const finalY = 200 + row[0].translateY + (26 - 200 + avatar[1].translateY) * row[4].scaleY;
     expect(finalY).toBeCloseTo(100);
   } finally {
+    platform.restore();
     await act(async () => { Dimensions.set({ window: initial }); });
   }
 });
@@ -87,7 +103,8 @@ it('keeps native navigation without a folding transition on low RAM devices', as
 });
 
 it.each([
-  [ChatLayout, '[conversationId]'],
+  // Android threads deliberately keep a full-size hit area (covered above).
+  ...(Platform.OS === 'ios' ? [[ChatLayout, '[conversationId]'] as const] : []),
   [MailLayout, '[messageId]'],
   [MailLayout, 'conversation/[conversationId]'],
 ] as const)('reveals only a pressed row and reverses on pop for %p %s', async (Layout, name) => {
@@ -105,11 +122,13 @@ it.each([
   const offset = () => view.getByTestId('row-reveal').props.style.transform[0].translateY;
   const first = offset();
   expect(first).toBeLessThan(0);
-  mockTransition.progress.setValue(1);
+  await act(async () => { mockTransition.progress.setValue(1); });
   await view.rerender(screenLayout({ route, children }));
   expect(offset()).toBe(0);
-  mockTransition.closing.setValue(1);
-  mockTransition.goingForward.setValue(0);
+  await act(async () => {
+    mockTransition.closing.setValue(1);
+    mockTransition.goingForward.setValue(0);
+  });
   await view.rerender(screenLayout({ route, children }));
   expect(offset()).toBe(first);
   mockReduced = true;

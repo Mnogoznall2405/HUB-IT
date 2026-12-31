@@ -1,8 +1,8 @@
 {
   "name": "mobile-hub",
-  "version": "1.1.104",
+  "version": "1.1.105",
   "hubit": {
-    "androidVersionCode": 106
+    "androidVersionCode": 107
   },
   "main": "expo-router/entry",
   "scripts": {
@@ -26,6 +26,7 @@
     "smoke:device": "powershell -ExecutionPolicy Bypass -File scripts/device-smoke.ps1",
     "android": "expo run:android",
     "ios": "expo run:ios",
+    "native:check": "node scripts/native-inventory.cjs",
     "postinstall": "patch-package"
   },
   "dependencies": {

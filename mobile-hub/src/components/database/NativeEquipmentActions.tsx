@@ -1,6 +1,7 @@
 import { NativeModal as Modal } from '../ui/NativeModal';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as Crypto from 'expo-crypto';
+import { getSessionGeneration, subscribeAccessTokenChanges } from '../../auth/tokenStore';
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,6 +16,7 @@ import { SafeAreaInsetsContext, initialWindowMetrics } from 'react-native-safe-a
 import {
   deleteEquipment,
   emailDbTransferAct,
+  getEquipmentByInvNos,
   getEquipmentTransferJob,
   listConsumables,
   listEquipmentBranches,
@@ -231,6 +233,10 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
   // Инв. номера, которые сервер отказался удалять без with_history (409) —
   // предлагаются к повтору только с правом database.delete_equipment_history.
   const [deleteRetryInvNos, setDeleteRetryInvNos] = useState<string[]>([]);
+  const [deletePlan, setDeletePlan] = useState<{ databaseId: string; session: number; versions: Map<string, string> } | null>(null);
+  const deleteVersions = deletePlan && deletePlan.databaseId === databaseId ? deletePlan.versions : null;
+  const confirmDisabled = busy || offline || (action === 'delete' && !deleteVersions);
+  const [checkingDelete, setCheckingDelete] = useState(false);
   const attemptRef = useRef<{ signature: string; key: string } | null>(null);
   const lastResultRef = useRef<TransferResult | null>(null);
   const mountedRef = useRef(true);
@@ -267,9 +273,38 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
   const workAction = action === 'cartridge' || action === 'battery' || action === 'component' || action === 'cleaning';
   const dbTransferActive = action === 'db-transfer' && !dbResult;
 
+  const cancelDeletion = useCallback(() => {
+    pollSeqRef.current += 1;
+    setCheckingDelete(false);
+    setDeletePlan(null);
+    setDeleteRetryInvNos([]);
+    lastResultRef.current = null;
+    setBusy(false);
+    setError('');
+    setAction(null);
+  }, []);
+
   useEffect(() => {
+    if (databaseScopeRef.current !== databaseId && action === 'delete') cancelDeletion();
     databaseScopeRef.current = databaseId;
-  }, [databaseId]);
+  }, [action, databaseId, cancelDeletion]);
+
+  useEffect(() => {
+    if (!deletePlan || action !== 'delete') return;
+    const check = () => {
+      if (deletePlan.session !== getSessionGeneration()) cancelDeletion();
+    };
+    check();
+    return subscribeAccessTokenChanges(check);
+  }, [action, cancelDeletion, deletePlan]);
+
+  // A session can change before the screen unmounts or the token listener fires.
+  const deletionCurrent = useCallback((seq: number, session: number) => {
+    if (!mountedRef.current || seq !== pollSeqRef.current || databaseScopeRef.current !== databaseId) return false;
+    if (session === getSessionGeneration()) return true;
+    cancelDeletion();
+    return false;
+  }, [cancelDeletion, databaseId]);
 
   const usesLocationFields = (action === 'owner' || action === 'location') && !result && !pendingJob;
 
@@ -392,6 +427,47 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
     setPendingJob(job);
   }, []);
 
+  // The compact list may omit revision. Resolve it once, before the user
+  // confirms. Keep the same preconditions for retries with history.
+  const prepareDelete = useCallback(async () => {
+    const seq = ++pollSeqRef.current;
+    const session = getSessionGeneration();
+    const current = () => deletionCurrent(seq, session);
+    setDeletePlan(null);
+    setCheckingDelete(true);
+    setError('');
+    try {
+      if (!databaseId) throw new Error('Выберите каталог оборудования.');
+      const versions = new Map<string, string>();
+      const missing = actionItems.filter(item => !item.revision);
+      for (const item of actionItems) {
+        if (item.hub_db_id && item.hub_db_id !== databaseId) throw new Error('Каталог изменился. Обновите список перед удалением.');
+        if (item.revision) versions.set(item.inv_no.trim(), item.revision);
+      }
+      for (let offset = 0; offset < missing.length; offset += 500) {
+        const batch = missing.slice(offset, offset + 500);
+        const rows = await getEquipmentByInvNos(batch.map(item => item.inv_no), databaseId);
+        if (!current()) return;
+        const byNumber = new Map(rows.equipment.map(item => [item.inv_no.trim(), item]));
+        for (const item of batch) {
+          const fresh = byNumber.get(item.inv_no.trim());
+          const fields = ['serial_no', 'type_name', 'model_name', 'employee_name', 'branch_name', 'location_name', 'status_name'] as const;
+          if (!fresh?.revision || (fresh.hub_db_id && fresh.hub_db_id !== databaseId)
+            || (item.id != null && String(item.id) !== String(fresh.id))
+            || fields.some(key => (item[key] ?? '') !== (fresh[key] ?? ''))) {
+            throw new Error('Карточка изменилась или недоступна. Обновите список перед удалением.');
+          }
+          versions.set(item.inv_no.trim(), fresh.revision);
+        }
+      }
+      if (current()) setDeletePlan({ databaseId, session, versions });
+    } catch (cause) {
+      if (current()) setError(formatApiError(cause, 'Не удалось проверить версии карточек. Обновите список.'));
+    } finally {
+      if (current()) setCheckingDelete(false);
+    }
+  }, [actionItems, databaseId, deletionCurrent]);
+
   const openAction = useCallback((kind: ActionKind) => {
     const pending = pendingJobRef.current;
     if (pending) {
@@ -406,8 +482,9 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
         ? current
         : targetDatabases[0].id);
     }
+    if (kind === 'delete') void prepareDelete();
     setAction(kind);
-  }, [targetDatabases]);
+  }, [prepareDelete, targetDatabases]);
 
   const close = useCallback(() => {
     if (busy && !pendingJobRef.current) return;
@@ -417,6 +494,11 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
       setBusy(false);
     }
     const lastResult = lastResultRef.current;
+    if (action === 'delete') {
+      if (checkingDelete) pollSeqRef.current += 1;
+      setDeletePlan(null);
+      setCheckingDelete(false);
+    }
     setAction(null);
     setError('');
     setNotice('');
@@ -451,7 +533,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
       setIssuerPick(null);
     }
     onClosed?.(lastResult);
-  }, [busy, equipment.branch_no, equipment.employee_name, equipment.loc_no, onClosed]);
+  }, [action, busy, checkingDelete, equipment.branch_no, equipment.employee_name, equipment.loc_no, onClosed]);
 
   const finishTransferJob = useCallback(async (job: PendingTransferJob, next: TransferResult, seq: number) => {
     if (!mountedRef.current || pollSeqRef.current !== seq) return;
@@ -748,7 +830,12 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
   }, [action, actionItems, busy, componentType, databaseId, offline, onChanged, selectedConsumable, workAction]);
 
   const confirmDelete = useCallback(async (withHistory = false, onlyInvNos?: Set<string>) => {
-    if (action !== 'delete' || busy || offline || !canDeleteEquipment) return;
+    if (action !== 'delete' || busy || offline || !canDeleteEquipment || !deletePlan || !deleteVersions) return;
+    if (!deletionCurrent(pollSeqRef.current, deletePlan.session)) return;
+    if (actionItems.length !== deleteVersions.size || actionItems.some(item => !deleteVersions.has(item.inv_no.trim()))) {
+      setError('Выбор изменился. Откройте подтверждение удаления заново.');
+      return;
+    }
     const items = onlyInvNos
       ? actionItems.filter((item) => onlyInvNos.has(String(item.inv_no || '').trim()))
       : actionItems;
@@ -759,27 +846,32 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
     setBusy(true);
     setError('');
     setDeleteRetryInvNos([]);
-    const scopeDb = databaseId || '';
     const seq = ++pollSeqRef.current;
+    const current = () => deletionCurrent(seq, deletePlan.session);
     const deleted: string[] = [];
     const failed: { inv_no: string; error: string }[] = [];
     const historyBlocked: string[] = [];
     // Как одиночное удаление в вебе: один DELETE на каждую карточку,
     // частичные ошибки собираются и показываются списком.
     for (const item of items) {
-      if (!mountedRef.current || pollSeqRef.current !== seq || databaseScopeRef.current !== scopeDb) return;
+      if (!current()) return;
       const invNo = String(item.inv_no || '').trim();
       try {
-        if (withHistory) await deleteEquipment(invNo, databaseId, { withHistory: true });
-        else await deleteEquipment(invNo, databaseId);
+        await deleteEquipment(invNo, databaseId, {
+          revision: deleteVersions.get(invNo), ...(withHistory ? { withHistory: true } : {}),
+        });
+        if (!current()) return;
         deleted.push(invNo);
       } catch (cause) {
+        if (!current()) return;
         const status = Number((cause as { response?: { status?: unknown } })?.response?.status);
         if (!withHistory && status === 409) historyBlocked.push(invNo);
-        failed.push({ inv_no: invNo, error: formatApiError(cause, 'Не удалось удалить.') });
+        failed.push({ inv_no: invNo, error: status === 412
+          ? 'Карточка изменилась. Обновите данные перед удалением.'
+          : formatApiError(cause, 'Не удалось удалить.') });
       }
     }
-    if (!mountedRef.current || pollSeqRef.current !== seq || databaseScopeRef.current !== scopeDb) return;
+    if (!current()) return;
     const summary: TransferResult = {
       success_count: deleted.length,
       failed_count: failed.length,
@@ -795,6 +887,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
           // со списка при закрытии диалога (recordTransferChange → flush).
           try { await onChanged('delete', summary, { invNos: [...deleted], databaseId }); } catch { /* список обновит следующее чтение */ }
         }
+        if (!current()) return;
         try { onDeleted(deleted); } catch { /* навигация/уведомление не критичны */ }
       }
       if (failed.length) {
@@ -810,7 +903,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
     } finally {
       if (pollSeqRef.current === seq) setBusy(false);
     }
-  }, [action, actionItems, busy, canDeleteEquipment, canDeleteEquipmentHistory, close, databaseId, offline, onChanged, onDeleted, targets?.length]);
+  }, [action, actionItems, busy, canDeleteEquipment, canDeleteEquipmentHistory, close, databaseId, deletePlan, deleteVersions, deletionCurrent, offline, onChanged, onDeleted, targets?.length]);
 
   const runDbTransfer = useCallback(async () => {
     if (action !== 'db-transfer' || busy || offline || inFlightRef.current || pendingJobRef.current) return;
@@ -1357,6 +1450,7 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
               <View style={[styles.dangerBox, { backgroundColor: tokens.panelInset }]}> 
                 <Text style={[styles.dangerTitle, { color: tokens.error }]}>{multiple ? `Удалить выбранные карточки (${targetInvNos.length}) без возможности восстановления?` : 'Удалить карточку без возможности восстановления?'}</Text>
                 <Text style={[styles.dangerText, { color: tokens.textSecondary }]}>Сервер отменит удаление, если с оборудованием связаны акты или история.</Text>
+                {checkingDelete ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.textSecondary }}>Проверяем версии карточек…</Text> : null}
                 {deleteRetryInvNos.length ? (
                   <Pressable
                     testID={`${testIDPrefix}-delete-with-history`}
@@ -1376,10 +1470,10 @@ export const NativeEquipmentActions = forwardRef<NativeEquipmentActionsHandle, {
               <Pressable
                 testID={`${testIDPrefix}-action-confirm`}
                 accessibilityRole="button"
-                accessibilityState={{ disabled: busy || offline }}
-                disabled={busy || offline}
+                accessibilityState={{ disabled: confirmDisabled }}
+                disabled={confirmDisabled}
                 onPress={() => { if (pendingJob) void refreshTransferJob(); else if (transferAction) void runTransfer(); else if (workAction) void runWork(); else if (action === 'db-transfer') void runDbTransfer(); else void confirmDelete(); }}
-                style={[styles.primary, { backgroundColor: action === 'delete' ? tokens.error : tokens.primary, opacity: busy || offline ? 0.55 : 1 }]}
+                style={[styles.primary, { backgroundColor: action === 'delete' ? tokens.error : tokens.primary, opacity: confirmDisabled ? 0.55 : 1 }]}
               >
                 {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{pendingJob ? 'Проверить статус' : action === 'delete' ? 'Удалить' : action === 'db-transfer' ? 'Перенести' : 'Выполнить'}</Text>}
               </Pressable>

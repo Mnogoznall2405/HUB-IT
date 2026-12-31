@@ -37,13 +37,17 @@ class HubitFolderZipModule : Module() {
         promise.reject("ERR_FOLDER_PICK_IN_PROGRESS", "Folder selection is already in progress", null)
         return@AsyncFunction
       }
-      pendingPromise = promise
       val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
       }
-      appContext.throwingActivity.startActivityForResult(intent, OPEN_FOLDER_CODE)
+      pendingPromise = promise
+      try {
+        appContext.throwingActivity.startActivityForResult(intent, OPEN_FOLDER_CODE)
+      } catch (error: Exception) {
+        pendingPromise = null
+        promise.reject(error.toCodedException())
+      }
     }
 
     OnActivityResult { _, (requestCode, resultCode, intent) ->
@@ -56,15 +60,7 @@ class HubitFolderZipModule : Module() {
       }
 
       val treeUri = intent.data!!
-      try {
-        val takeFlags = intent.flags and (
-          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-        context.contentResolver.takePersistableUriPermission(treeUri, takeFlags)
-      } catch (_: Exception) {
-        // The temporary read grant is enough for immediate packing.
-      }
-
+      // The tree is read only for this export. Do not retain access afterwards.
       worker.execute {
         try {
           promise.resolve(packTree(treeUri))
@@ -88,7 +84,9 @@ class HubitFolderZipModule : Module() {
     val rootName = readDisplayName(rootUri).ifBlank { "folder" }
     val safeRootName = sanitizeSegment(rootName)
     val outputDirectory = File(context.cacheDir, "hubit-folder-archives").apply { mkdirs() }
-    val outputFile = File(outputDirectory, "${UUID.randomUUID()}-$safeRootName.zip")
+    // Keep the display name in the asset. A UUID prefix plus a long
+    // Cyrillic directory name can exceed the filesystem's 255-byte limit.
+    val outputFile = File(outputDirectory, "${UUID.randomUUID()}.zip")
     val stats = PackStats()
     val usedEntries = mutableSetOf<String>()
 

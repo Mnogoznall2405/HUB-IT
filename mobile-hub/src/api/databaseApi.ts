@@ -11,6 +11,7 @@ export type CurrentDatabase = DatabaseOption & {
 };
 
 export type EquipmentRecord = {
+  revision?: string;
   id?: number | string | null;
   inv_no: string;
   serial_no: string;
@@ -297,6 +298,15 @@ function databaseHeaders(databaseId?: string): { headers: { 'X-Database-ID': str
   return normalized ? { headers: { 'X-Database-ID': normalized } } : undefined;
 }
 
+function cardWriteHeaders(databaseId: string | undefined, revision: string | undefined) {
+  // PostgreSQL exposes the row revision as text. Never send an unconditional
+  // write for an old cached card, or accept a wildcard precondition.
+  if (!revision || !/^\d+$/.test(revision)) {
+    throw new Error('Не удалось проверить версию карточки. Обновите данные и повторите действие.');
+  }
+  return { headers: { ...databaseHeaders(databaseId)?.headers, 'If-Match': `"${revision}"` } };
+}
+
 function asNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
@@ -314,6 +324,7 @@ export function normalizeEquipmentRecord(value: unknown): EquipmentRecord | null
   if (!invNo) return null;
   return {
     id: readFirst(row, ['id', 'ID'], null) as number | string | null,
+    revision: asText(row.revision) || undefined,
     inv_no: invNo,
     serial_no: asText(readFirst(row, ['serial_no', 'SERIAL_NO'])),
     hw_serial_no: asText(readFirst(row, ['hw_serial_no', 'HW_SERIAL_NO'])),
@@ -512,7 +523,8 @@ export type EquipmentUpdatePayload = Partial<Pick<
 export async function updateEquipment(
   invNo: string,
   payload: EquipmentUpdatePayload,
-  databaseId?: string,
+  databaseId: string | undefined,
+  revision: string | undefined,
 ): Promise<EquipmentRecord> {
   const normalized = asText(invNo);
   if (!normalized) throw new Error('Не указан инвентарный номер');
@@ -524,7 +536,7 @@ export async function updateEquipment(
   const { data } = await apiClient.patch(
     `/equipment/${encodeURIComponent(normalized)}`,
     body,
-    databaseHeaders(databaseId),
+    cardWriteHeaders(databaseId, revision),
   );
   const result = normalizeEquipmentRecord(data);
   if (!result) throw new Error('Сервер вернул некорректную карточку оборудования');
@@ -756,6 +768,7 @@ export async function listConsumables({
 async function getEquipmentWorkHistory(
   kind: EquipmentWorkKind,
   equipment: EquipmentRecord,
+  databaseId?: string,
 ): Promise<EquipmentWorkHistory> {
   const serialNumber = asText(equipment.serial_no);
   const hardwareSerialNumber = asText(equipment.hw_serial_no);
@@ -764,22 +777,23 @@ async function getEquipmentWorkHistory(
 
   if (kind === 'cartridge') {
     const params = { ...commonParams, inv_no: equipment.inv_no };
-    const { data } = await apiClient.get('/json/works/cartridge/history', { params });
+    const { data } = await apiClient.get('/json/works/cartridge/history', { params, ...databaseHeaders(databaseId) });
     return normalizeWorkHistory(kind, data);
   }
-  const { data } = await apiClient.get(`/json/works/${kind}/history`, { params: commonParams });
+  const { data } = await apiClient.get(`/json/works/${kind}/history`, { params: commonParams, ...databaseHeaders(databaseId) });
   return normalizeWorkHistory(kind, data);
 }
 
 export async function getEquipmentWorkHistories(
   equipment: EquipmentRecord,
   kinds: EquipmentWorkKind[],
+  databaseId?: string,
 ): Promise<EquipmentWorkHistoriesResult> {
   const hasSerial = Boolean(asText(equipment.serial_no) || asText(equipment.hw_serial_no));
   const unavailable = kinds.filter((kind) => kind !== 'cartridge' && !hasSerial);
   const loadable = kinds.filter((kind) => !unavailable.includes(kind));
   const settled = await Promise.allSettled(
-    loadable.map(async (kind) => ({ kind, history: await getEquipmentWorkHistory(kind, equipment) })),
+    loadable.map(async (kind) => ({ kind, history: await getEquipmentWorkHistory(kind, equipment, databaseId) })),
   );
   const histories: EquipmentWorkHistory[] = [];
   const failed: EquipmentWorkKind[] = [];
@@ -1045,12 +1059,12 @@ export async function createEquipment(
 
 export async function deleteEquipment(
   invNo: string,
-  databaseId?: string,
-  options?: { withHistory?: boolean },
+  databaseId: string | undefined,
+  options: { revision: string | undefined; withHistory?: boolean },
 ): Promise<void> {
   const normalized = asText(invNo);
   if (!normalized) throw new Error('Не указан инвентарный номер');
-  const config = databaseHeaders(databaseId) || {};
+  const config = cardWriteHeaders(databaseId, options.revision);
   await apiClient.delete(`/equipment/${encodeURIComponent(normalized)}`, {
     ...config,
     ...(options?.withHistory ? { params: { with_history: true } } : {}),
@@ -1192,13 +1206,13 @@ export async function getEquipmentTransferJob(jobId: string, databaseId?: string
 
 export const UPLOADED_ACT_PARSE_TIMEOUT_MS = 180_000;
 
-export async function getTransferActReminder(reminderId: string, signal: AbortSignal) {
+export async function getTransferActReminder(reminderId: string, signal: AbortSignal, databaseId?: string) {
   const { data } = await apiClient.get<{
     reminder_id: string;
     task_id: string;
     db_id?: string | null;
     completed_groups: Array<{ matched_doc_no?: number; matched_doc_number?: string; inv_nos: string[] }>;
-  }>(`/equipment/transfer/reminders/${encodeURIComponent(reminderId)}`, { signal });
+  }>(`/equipment/transfer/reminders/${encodeURIComponent(reminderId)}`, { signal, ...databaseHeaders(databaseId) });
   return data;
 }
 
@@ -1357,7 +1371,7 @@ export async function recordEquipmentWork({
   if (!common.branch || !common.location) throw new EquipmentWorkValidationError('В карточке не указаны филиал и размещение');
   if (kind !== 'cartridge' && !serialNumber) throw new EquipmentWorkValidationError('В карточке не указан серийный номер');
   if (kind === 'cleaning' || kind === 'battery') {
-    await apiClient.post(`/json/works/${kind}`, common);
+    await apiClient.post(`/json/works/${kind}`, common, databaseHeaders(databaseId));
     return {};
   }
   if (!consumable?.id) throw new EquipmentWorkValidationError('Выберите расходник');

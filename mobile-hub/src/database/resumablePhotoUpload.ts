@@ -102,7 +102,7 @@ export async function uploadPhotoResumable(
 
   // Ключ не зависит от пути к файлу: копия снимка на диске после перезапуска — тот же снимок.
   const fileKey = file.uploadKey || file.uri;
-  const cacheKey = `${itemId}|${fileKey}`;
+  const cacheKey = `${itemId}|${databaseId || ''}|${fileKey}`;
   // Снимки очереди (uploadKey) не кэшируем: подготовленная копия живёт в cache и
   // система может вычистить её между повторами, а запись останется — загрузка уйдёт в пустоту.
   // Для keyed каждый раз готовим заново из долговечной копии очереди.
@@ -160,14 +160,14 @@ export async function uploadPhotoResumable(
     const offset = index * chunkSize;
     const length = Math.min(chunkSize, size - offset);
     const chunk = deps.readChunk(prepared.uri, offset, length);
-    await withRetry(() => deps.putChunk(session.upload_id, index, chunk, signal), deps, signal);
+    await withRetry(() => deps.putChunk(session.upload_id, index, chunk, signal, databaseId), deps, signal);
     sent = Math.min(size, sent + length);
     onProgress?.(sent, size);
   }
 
   let done: { file_no: number; item_id: number; file_name: string };
   try {
-    done = await withRetry(() => deps.complete(session.upload_id, signal), deps, signal);
+    done = await withRetry(() => deps.complete(session.upload_id, signal, databaseId), deps, signal);
   } catch (error) {
     // Подготовленная копия могла быть вытеснена ОС: ключевой повтор обязан
     // подготовить файл заново, а не читать умерший временный путь.

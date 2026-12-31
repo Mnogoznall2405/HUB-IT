@@ -4,6 +4,12 @@ import {
   uploadPhotoResumable,
   type ResumableUploadDeps,
 } from './resumablePhotoUpload';
+import apiClient from '../api/client';
+import { abortPhotoUpload } from '../api/equipmentPhotoUploadApi';
+
+jest.mock('../api/client', () => ({
+  __esModule: true, default: { post: jest.fn(), put: jest.fn(), delete: jest.fn() },
+}));
 
 const CHUNK = 4;
 const SIZE = 10; // 3 куска: 4 + 4 + 2
@@ -60,6 +66,25 @@ const photo = () => {
 };
 
 describe('uploadPhotoResumable', () => {
+  it('pins upload, resumed chunks, completion and cancellation to the original catalog', async () => {
+    const state = { upload_id: 'photo-B', status: 'uploading', item_id: 7, size: SIZE,
+      chunk_size: CHUNK, total_chunks: 3, received: [0], file_no: null };
+    const client = apiClient as unknown as { post: jest.Mock; put: jest.Mock; delete: jest.Mock };
+    client.post.mockResolvedValueOnce({ data: state }).mockResolvedValueOnce({ data: { file_no: 555, item_id: 7 } });
+    client.put.mockResolvedValue({ data: state });
+    const { prepare, readChunk, makeClientId } = fakeServer().deps;
+    await expect(uploadPhotoResumable(7, photo(), 'B', {}, { prepare, readChunk, makeClientId })).resolves.toBe(555);
+    await abortPhotoUpload('other', 'B');
+    const headers = expect.objectContaining({ 'X-Database-ID': 'B' });
+    expect(client.put).toHaveBeenCalledTimes(2);
+    for (const [url, , config] of client.put.mock.calls) {
+      expect(url).toMatch(/photo-B\/chunks\/[12]$/);
+      expect(config.headers).toEqual({ 'Content-Type': 'application/octet-stream', 'X-Database-ID': 'B' });
+    }
+    for (const [, , config] of client.post.mock.calls) expect(config.headers).toEqual(headers);
+    expect(client.delete).toHaveBeenCalledWith('/equipment/photo-uploads/other', { headers });
+  });
+
   it('survives a dropped connection mid-upload without resending accepted chunks', async () => {
     const server = fakeServer();
     server.failures.push(() => null, () => networkError(), () => networkError());

@@ -124,7 +124,7 @@ export function ChatDocumentAttachment({
         accessibilityLabel={busy
           ? `${status}: ${fileName}`
           : `Открыть файл ${fileName}${idleMeta ? `. ${idleMeta}` : ''}`}
-        accessibilityHint={onOpen && !busy ? 'Скачивает файл и открывает его в приложении Android' : undefined}
+        accessibilityHint={onOpen && !busy ? 'Скачивает файл и открывает его на устройстве' : undefined}
         accessibilityState={{ disabled: !onOpen || busy, busy }}
       >
         {narrow && !busy && !failed ? null : <View

@@ -15,7 +15,7 @@ const androidHttpsAppLinks = buildAndroidHttpsAppLinksConfig(
 );
 const mobileVersion = readMobileVersionMetadata();
 // Android draws before encrypted user preferences are available. Match the first BrandedLoader.
-const androidLaunchBackground = '#0a1523';
+const darkLaunchBackground = '#07101b';
 
 const config: ExpoConfig = {
   name: 'HUB-IT',
@@ -27,6 +27,7 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: 'ru.zsgp.hubit.mobile',
+    deploymentTarget: '16.4',
     buildNumber: String(mobileVersion.versionCode),
     supportsTablet: true,
     ...(iosGoogleServicesFile ? { googleServicesFile: iosGoogleServicesFile } : {}),
@@ -41,16 +42,17 @@ const config: ExpoConfig = {
     package: 'ru.zsgp.hubit.mobile',
     versionCode: mobileVersion.versionCode,
     softwareKeyboardLayoutMode: 'resize',
-    backgroundColor: androidLaunchBackground,
+    backgroundColor: darkLaunchBackground,
     ...androidHttpsAppLinks,
     permissions: [
-    'android.permission.REQUEST_INSTALL_PACKAGES',
-    // F-CONTACT: read-only contact picking; the expo-contacts plugin would
-    // also add WRITE_CONTACTS, which we don't need.
-    'android.permission.READ_CONTACTS',
-  ],
+      'android.permission.REQUEST_INSTALL_PACKAGES',
+      'android.permission.READ_CONTACTS',
+    ],
     blockedPermissions: [
       'android.permission.SYSTEM_ALERT_WINDOW',
+      // Expo auto-plugins also contribute permissions during prebuild.
+      'android.permission.WRITE_CONTACTS',
+      'android.permission.READ_MEDIA_AUDIO',
     ],
     ...(googleServicesFile ? { googleServicesFile } : {}),
     adaptiveIcon: {
@@ -86,7 +88,7 @@ const config: ExpoConfig = {
     [
       'expo-camera',
       {
-        cameraPermission: 'Разрешить HUB-IT использовать камеру для сканирования инвентарных QR-кодов.',
+        cameraPermission: 'Разрешить HUB-IT сканировать QR-коды и снимать фото для вложений.',
         recordAudioAndroid: false,
         barcodeScannerEnabled: true,
       },
@@ -118,6 +120,7 @@ const config: ExpoConfig = {
     [
       'expo-media-library',
       {
+        granularPermissions: ['photo', 'video'],
         photosPermission: 'Разрешить HUB-IT показывать и сохранять фото и видео.',
         savePhotosPermission: 'Разрешить HUB-IT сохранять вложения в галерею.',
       },
@@ -125,6 +128,7 @@ const config: ExpoConfig = {
     [
       'expo-location',
       {
+        motionUsagePermission: 'Разрешить HUB-IT учитывать наклон устройства для анимации карточки профиля.',
         locationAlwaysPermission: false,
         locationAlwaysAndWhenInUsePermission: false,
         locationWhenInUsePermission: 'Разрешить HUB-IT определять местоположение для отправки геопозиции.',
@@ -152,8 +156,9 @@ const config: ExpoConfig = {
         image: './assets/splash.png',
         imageWidth: 220,
         resizeMode: 'contain',
-        backgroundColor: '#f5f7fa',
-        android: { backgroundColor: androidLaunchBackground },
+        backgroundColor: '#eef3fa',
+        ios: { dark: { backgroundColor: darkLaunchBackground } },
+        android: { backgroundColor: darkLaunchBackground },
       },
     ],
     [

@@ -1,11 +1,29 @@
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Animated, PanResponder, StyleSheet, type PanResponderCallbacks, type GestureResponderEvent, type PanResponderGestureState } from 'react-native';
 import { NativeMailImageViewer } from './NativeMailImageViewer';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 
 const mockReduced = jest.fn(() => false);
 jest.mock('../../accessibility/useReducedMotion', () => ({ useReducedMotion: () => mockReduced() }));
 const items = ['a', 'b', 'c'].map((key) => ({ key, name: `${key}.jpg`, uri: `file:///${key}.jpg` }));
 afterEach(() => { jest.restoreAllMocks(); mockReduced.mockReturnValue(false); });
+
+it('keeps mail viewer actions outside the cutout after rotation without inventing a top inset', async () => {
+  const onClose = jest.fn();
+  const page = <NativeMailImageViewer items={items} currentKey="b" onChange={jest.fn()} onClose={onClose} />;
+  const view = await render(<SafeAreaInsetsContext.Provider value={{ top: 54, bottom: 34, left: 0, right: 0 }}>
+    {page}
+  </SafeAreaInsetsContext.Provider>);
+  expect(view.getByTestId('native-mail-image-viewer')).toHaveStyle({ paddingTop: 54, paddingBottom: 34 });
+  await view.rerender(<SafeAreaInsetsContext.Provider value={{ top: 0, bottom: 0, left: 50, right: 28 }}>
+    {page}
+  </SafeAreaInsetsContext.Provider>);
+  expect(view.getByTestId('native-mail-image-viewer')).toHaveStyle({
+    paddingTop: 0, paddingBottom: 12, paddingLeft: 50, paddingRight: 28,
+  });
+  await fireEvent.press(view.getByLabelText('Закрыть просмотр изображений'));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
 
 it('keeps the outgoing photo outside the viewport and serializes repeated presses', async () => {
   let finish!: (result: { finished: boolean }) => void;

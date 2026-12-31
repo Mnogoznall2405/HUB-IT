@@ -156,6 +156,7 @@ function EquipmentDetailContent() {
   const canDeleteEquipmentHistory = hasPermission('database.delete_equipment_history');
   const [tab, setTab] = useState<EquipmentDetailTab>(asDetailTab(first(params.tab)));
   const [databaseId, setDatabaseId] = useState(requestedDatabaseId);
+  const currentDatabaseRef = useRef(requestedDatabaseId);
   const [equipment, setEquipment] = useState<EquipmentRecord | null>(null);
   const equipmentRef = useRef<EquipmentRecord | null>(null);
   useEffect(() => { equipmentRef.current = equipment; }, [equipment]);
@@ -174,6 +175,10 @@ function EquipmentDetailContent() {
   const [tabError, setTabError] = useState('');
   const [editOpen, setEditOpen] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
+  const [editConflict, setEditConflict] = useState(false);
+  const [editError, setEditError] = useState('');
+  const editSource = useRef<{ databaseId: string; invNo: string; revision: string; session: number } | null>(null);
+  useEffect(() => () => { editSource.current = null; }, [requestedDatabaseId, invNo]);
   const [editDraft, setEditDraft] = useState<EquipmentUpdatePayload>({});
   const [initialDraft, setInitialDraft] = useState<EquipmentUpdatePayload | null>(null);
   const [pickerKind, setPickerKind] = useState<'status' | 'type' | 'model' | 'branch' | 'location' | null>(null);
@@ -217,6 +222,7 @@ function EquipmentDetailContent() {
   useEffect(() => { if (!offlineMode) setCheckFailed(false); }, [offlineMode]);
 
   const applyCachedDetail = useCallback((snapshot: NativeEquipmentDetailSnapshot, keepEquipment = false) => {
+    currentDatabaseRef.current = snapshot.databaseId;
     setDatabaseId(snapshot.databaseId);
     if (!(keepEquipment && equipmentRef.current)) {
       equipmentRef.current = snapshot.equipment;
@@ -241,7 +247,8 @@ function EquipmentDetailContent() {
 
   const loadEquipment = useCallback(async (refresh = false) => {
     const lease = ++requestRef.current;
-    const current = () => requestRef.current === lease;
+    const session = getSessionGeneration();
+    const current = () => requestRef.current === lease && session === getSessionGeneration();
     if (!allowed || !invNo) {
       setLoading(false);
       return;
@@ -252,10 +259,43 @@ function EquipmentDetailContent() {
     const userId = Number(user?.id || 0);
     let cached: NativeEquipmentDetailSnapshot | null = null;
     let cachedDatabaseId = requestedDatabaseId;
-    if (!cachedDatabaseId && userId) {
+    // A bare inventory number is not unique across catalogs. Only use the
+    // last saved selection offline, never to guess the active server catalog.
+    if (!cachedDatabaseId && !offlineMode) {
+      try {
+        cachedDatabaseId = await ensureDatabase();
+      } catch (cause) {
+        if (current()) {
+          setError(formatApiError(cause, 'Не удалось определить каталог оборудования.'));
+          setLoading(false);
+          setRefreshing(false);
+        }
+        return;
+      }
+      if (!current()) return;
+    } else if (!cachedDatabaseId && userId) {
       const bootstrap = await readNativeSnapshot<NativeDatabaseBootstrapSnapshot>('database-bootstrap', userId).catch(() => null);
       if (!current()) return;
       cachedDatabaseId = bootstrap?.data.currentDatabase.id || '';
+    }
+    if (currentDatabaseRef.current && currentDatabaseRef.current !== cachedDatabaseId) {
+      tabRequests.current.clear();
+      appliedDetailSnapshotRef.current = '';
+      currentDatabaseRef.current = '';
+      equipmentRef.current = null;
+      editSource.current = null;
+      setEditOpen(false);
+      setDatabaseId('');
+      setEquipment(null);
+      setActs([]);
+      setHistory([]);
+      setWorkHistory([]);
+      setUnavailableWorkKinds([]);
+      setLoadedTabs(new Set());
+      setInvalidatedTabs(new Set());
+      setTabLoading(false);
+      setTabError('');
+      setWorksSummaryFailed(false);
     }
     if (userId && cachedDatabaseId) {
       const snapshot = await readNativeEntitySnapshot<NativeEquipmentDetailSnapshot>(
@@ -307,10 +347,12 @@ function EquipmentDetailContent() {
       return;
     }
     try {
-      const activeDatabaseId = await ensureDatabase();
+      const activeDatabaseId = requestedDatabaseId ? await ensureDatabase() : cachedDatabaseId;
       if (!current()) return;
+      if (!activeDatabaseId || activeDatabaseId !== cachedDatabaseId) throw new Error('Каталог изменился. Откройте карточку заново.');
       const result = await getEquipment(invNo, activeDatabaseId);
       if (!current()) return;
+      currentDatabaseRef.current = activeDatabaseId;
       setDatabaseId(activeDatabaseId);
       setDetailSource('detail');
       equipmentRef.current = result;
@@ -366,12 +408,14 @@ function EquipmentDetailContent() {
   }, [loadEquipment]));
 
   const loadTab = useCallback(async (target: EquipmentDetailTab, force = false, silent = false) => {
-    if (!allowed || !invNo || target === 'general' || target === 'photos' || (target === 'works' && !equipment)
+    if (!allowed || !invNo || !databaseId || databaseId !== currentDatabaseRef.current
+      || target === 'general' || target === 'photos' || (target === 'works' && !equipment)
       || (!force && loadedTabs.has(target) && !invalidatedTabs.has(target as 'acts' | 'history'))) return;
     const lease = requestRef.current;
     const tabLease = (tabRequests.current.get(target) || 0) + 1;
     tabRequests.current.set(target, tabLease);
-    const current = () => lease === requestRef.current && tabRequests.current.get(target) === tabLease;
+    const current = () => lease === requestRef.current && databaseId === currentDatabaseRef.current
+      && tabRequests.current.get(target) === tabLease;
     if (!silent) {
       setTabLoading(true);
       setTabError('');
@@ -432,7 +476,7 @@ function EquipmentDetailContent() {
         setHistory(result.history);
         nextHistory = result.history;
       } else if (equipment) {
-        const result = await getEquipmentWorkHistories(equipment, equipmentWorkKinds(equipment));
+        const result = await getEquipmentWorkHistories(equipment, equipmentWorkKinds(equipment), databaseId);
         if (!current()) return;
         setWorkHistory(result.histories);
         setUnavailableWorkKinds(result.unavailable);
@@ -595,6 +639,17 @@ function EquipmentDetailContent() {
 
   const openEditor = useCallback(() => {
     if (!equipment || !canWrite || offlineMode) return;
+    if (!equipment.revision || !databaseId) {
+      Alert.alert('Обновите карточку', 'Для редактирования нужна актуальная версия карточки.', [
+        { text: 'Отмена', style: 'cancel' },
+        { text: 'Обновить', onPress: () => { void loadEquipment(true); } },
+      ]);
+      return;
+    }
+    // A background refresh must never attach a newer revision to this draft.
+    editSource.current = { databaseId, invNo: equipment.inv_no, revision: equipment.revision, session: getSessionGeneration() };
+    setEditError('');
+    setEditConflict(false);
     const draft: EquipmentUpdatePayload = {
       serial_no: equipment.serial_no,
       hw_serial_no: equipment.hw_serial_no,
@@ -620,7 +675,7 @@ function EquipmentDetailContent() {
       email: equipment.employee_email,
     }] : []);
     setEditOpen(true);
-  }, [canWrite, equipment, offlineMode]);
+  }, [canWrite, databaseId, equipment, loadEquipment, offlineMode]);
 
   useEffect(() => {
     if (!offlineMode) return;
@@ -719,12 +774,27 @@ function EquipmentDetailContent() {
   }, [editBusy, editDirty]);
 
   const saveEditor = useCallback(async () => {
-    if (!equipment || editBusy || offlineMode || !editDirty) return;
+    const source = editSource.current;
+    if (!equipment || !source || editBusy || editConflict || offlineMode || !editDirty) return;
+    const current = () => source === editSource.current && getSessionGeneration() === source.session
+      && currentDatabaseRef.current === source.databaseId;
+    if (!current() || source.databaseId !== databaseId || source.invNo !== equipment.inv_no) {
+      setEditConflict(true);
+      return;
+    }
     if (editErrors.ip_address || editErrors.mac_address) return;
     setEditBusy(true);
+    setEditError('');
     setError('');
     try {
-      const updated = await updateEquipment(equipment.inv_no, editDraft, databaseId);
+      const updated = await updateEquipment(source.invNo, editDraft, source.databaseId, source.revision);
+      if (!current()) return;
+      // A GET started while the cached card was editable may still contain the previous revision.
+      requestRef.current += 1;
+      tabRequests.current.clear();
+      setLoading(false);
+      setRefreshing(false);
+      setTabLoading(false);
       equipmentRef.current = updated;
       setEquipment(updated);
       setEditOpen(false);
@@ -733,19 +803,24 @@ function EquipmentDetailContent() {
         // The saved row must reach both offline layers now: leaving for
         // offline right after saving must not resurrect the pre-edit card.
         void patchNativeEquipmentCatalogItem(userId, databaseId, updated).catch(() => undefined);
-        void queueDetailSnapshotWrite(() => updateNativeEquipmentDetailSnapshot(
-          userId,
-          databaseId,
-          invNo,
-          { equipment: updated },
-        ).catch(() => undefined)).catch(() => undefined);
+        void queueDetailSnapshotWrite(async () => {
+          if (getSessionGeneration() !== source.session) return;
+          await updateNativeEquipmentDetailSnapshot(userId, databaseId, invNo, { equipment: updated });
+        }).catch(() => undefined);
       }
     } catch (cause) {
-      setError(formatApiError(cause, 'Не удалось сохранить карточку оборудования.'));
+      if (!current()) return;
+      if ((cause as { response?: { status?: number } })?.response?.status === 412) {
+        setEditConflict(true);
+      } else {
+        setEditError(formatApiError(cause, 'Не удалось сохранить карточку оборудования.'));
+      }
     } finally {
       setEditBusy(false);
     }
-  }, [databaseId, editBusy, editDirty, editDraft, editErrors, equipment, invNo, offlineMode, queueDetailSnapshotWrite, user?.id]);
+  }, [databaseId, editBusy, editConflict, editDirty, editDraft, editErrors, equipment, invNo, offlineMode, queueDetailSnapshotWrite, user?.id]);
+
+  const saveDisabled = editBusy || editConflict || !editDirty || offlineMode;
 
   const pickerConfig = useMemo((): {
     title: string;
@@ -1223,11 +1298,30 @@ function EquipmentDetailContent() {
               <Text style={[styles.editorHeaderButton, { color: tokens.textSecondary }]}>Отмена</Text>
             </Pressable>
             {compact ? null : <Text accessibilityRole="header" style={[styles.editorTitle, { color: tokens.textPrimary }]}>Редактирование</Text>}
-            <Pressable testID="native-equipment-edit-save" accessibilityRole="button" accessibilityLabel="Сохранить карточку" accessibilityState={{ disabled: editBusy || !editDirty || offlineMode }} disabled={editBusy || !editDirty || offlineMode} onPress={() => { void saveEditor(); }} style={[styles.editorHeaderAction, compact && styles.editorHeaderActionCompact]}>
-              {editBusy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <Text style={[styles.editorHeaderButton, { color: editDirty && !offlineMode ? tokens.primary : tokens.textTertiary }]}>Сохранить</Text>}
+            <Pressable testID="native-equipment-edit-save" accessibilityRole="button" accessibilityLabel="Сохранить карточку" accessibilityState={{ disabled: saveDisabled }} disabled={saveDisabled} onPress={() => { void saveEditor(); }} style={[styles.editorHeaderAction, compact && styles.editorHeaderActionCompact]}>
+              {editBusy ? <ActivityIndicator size="small" color={tokens.accentText} /> : <Text style={[styles.editorHeaderButton, { color: saveDisabled ? tokens.textTertiary : tokens.primary }]}>Сохранить</Text>}
             </Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editorContent}>
+            {editError ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{editError}</Text> : null}
+            {editConflict ? (
+              <View>
+                <Text accessibilityRole="alert" style={{ color: tokens.warning }}>
+                  Карточка уже изменена. Ваши правки остались в форме. Скопируйте нужные данные перед обновлением.
+                </Text>
+                <Pressable accessibilityRole="button" disabled={offlineMode} onPress={() => {
+                  Alert.alert('Загрузить новую версию?', 'Несохранённые правки будут потеряны.', [
+                    { text: 'Остаться', style: 'cancel' },
+                    { text: 'Обновить', style: 'destructive', onPress: () => {
+                      setEditOpen(false);
+                      void loadEquipment(true);
+                    } },
+                  ]);
+                }} style={{ minHeight: 44, justifyContent: 'center' }}>
+                  <Text style={{ color: tokens.accentText }}>Загрузить новую версию</Text>
+                </Pressable>
+              </View>
+            ) : null}
             {compact ? <Text accessibilityRole="header" style={[styles.editorTitleInContent, { color: tokens.textPrimary }]}>Редактирование</Text> : null}
             {offlineMode ? <Text accessibilityRole="alert" style={[styles.editorOfflineNote, { color: tokens.warning }]}>Нет сети. Изменения можно сохранить после подключения.</Text> : null}
             <Text style={[styles.editorHint, { color: tokens.textSecondary }]}>Инв. № {equipment?.inv_no}. Все справочные значения проверяются сервером текущей базы.</Text>

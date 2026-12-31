@@ -164,6 +164,103 @@ describe('native push lifecycle', () => {
     expect(registerToken).not.toHaveBeenCalled();
   });
 
+  it('coalesces an APNs echo but keeps a changed token received during Firebase registration', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    (Notifications.getDevicePushTokenAsync as jest.Mock).mockResolvedValueOnce({ type: 'ios', data: 'aabbcc' });
+    const exchange = jest.mocked(iosPush!.getFcmTokenAsync);
+    let started!: () => void;
+    const waiting = new Promise<void>(resolve => { started = resolve; });
+    let finish!: (value: string) => void;
+    exchange.mockImplementationOnce(() => new Promise(resolve => {
+      finish = resolve;
+      started();
+    })).mockResolvedValueOnce('fcm-second');
+    const sync = syncNativePushToken();
+    await waiting;
+    const echo = handlePushTokenRotation({ type: 'ios', data: 'aabbcc' });
+    const rotation = handlePushTokenRotation({ type: 'ios', data: 'ddeeff' });
+    finish('fcm-first');
+    await Promise.all([sync, echo, rotation]);
+    expect(registerToken.mock.calls.map(([token]) => token)).toEqual(['fcm-first', 'fcm-second']);
+    await expect(tokenStore.getNativePushToken()).resolves.toBe('fcm-second');
+  });
+
+  it.each(['device-token', 'runtime', 'delete', 'register'])(
+    'does not resume stale push registration after switching sessions during %s', async stage => {
+      let pause!: () => void;
+      const started = new Promise<void>(resolve => { pause = resolve; });
+      let resume!: () => void;
+      const waiting = new Promise<void>(resolve => { resume = resolve; });
+      const hold = async <T>(value: T) => { pause(); await waiting; return value; };
+      await tokenStore.clearNativePushToken();
+      if (stage === 'device-token') {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        jest.mocked(Notifications.getDevicePushTokenAsync).mockImplementationOnce(() =>
+          hold({ type: 'ios' as const, data: 'aabbcc' }));
+      } else if (stage === 'runtime') {
+        getRuntimeStatus.mockImplementationOnce(() => hold({
+          enabled: true, configured: true, storage_available: true, project_id_present: true, service_account_present: true,
+        }));
+      } else if (stage === 'delete') {
+        await tokenStore.setNativePushToken('fcm-old');
+        deleteToken.mockImplementationOnce(() => hold({
+          ok: true, registered: false, push_enabled: true, configured: true, removed: true,
+        }));
+      } else {
+        registerToken.mockImplementationOnce(() => hold({
+          ok: true, registered: true, push_enabled: true, configured: true, removed: false,
+        }));
+      }
+      const registration = stage === 'runtime'
+        ? handlePushTokenRotation({ type: 'android', data: 'fcm-stale' })
+        : syncNativePushToken();
+      await started;
+      await tokenStore.clearTokens();
+      if (stage !== 'register') await tokenStore.setNativePushToken('fcm-new-session');
+      resume();
+      await registration;
+      if (stage === 'device-token') expect(iosPush!.getFcmTokenAsync).not.toHaveBeenCalled();
+      expect(deleteToken).not.toHaveBeenCalledWith('fcm-new-session');
+      expect(registerToken).toHaveBeenCalledTimes(stage === 'register' ? 1 : 0);
+      await expect(tokenStore.getNativePushToken()).resolves.toBe(stage === 'register' ? null : 'fcm-new-session');
+    },
+  );
+
+  it.each([true, false])('shares the foreground sync with settings only in the same session (switched: %s)', async switched => {
+    let start!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    let resume!: () => void;
+    const waiting = new Promise<void>(resolve => { resume = resolve; });
+    getRuntimeStatus.mockImplementationOnce(async () => {
+      start();
+      await waiting;
+      return { enabled: true, configured: true, storage_available: true, project_id_present: true, service_account_present: true };
+    });
+    const foreground = syncNativePushToken({ requestPermission: false });
+    await started;
+    if (switched) await tokenStore.clearTokens();
+    const settings = syncNativePushToken();
+    resume();
+    await expect(Promise.all([foreground, settings])).resolves.toMatchObject([
+      { status: switched ? 'disabled' : 'registered' }, { status: 'registered' },
+    ]);
+    expect(Notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(switched ? 2 : 1);
+    expect(registerToken).toHaveBeenCalledTimes(1);
+    await syncNativePushToken({ requestPermission: false });
+    expect(registerToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not swallow an explicit permission request during a passive sync', async () => {
+    (Notifications.getPermissionsAsync as jest.Mock)
+      .mockResolvedValueOnce({ status: 'denied' }).mockResolvedValueOnce({ status: 'denied' });
+    const [passive, explicit] = await Promise.all([
+      syncNativePushToken(), syncNativePushToken({ requestPermission: true }),
+    ]);
+    expect(passive.status).toBe('denied');
+    expect(explicit.status).toBe('registered');
+    expect(Notifications.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+  });
+
   it('resolves a failed token rotation and logs only stage and status', async () => {
     jest.spyOn(tokenStore, 'getOrCreateClientDeviceId').mockResolvedValueOnce('mobile-device-9');
     registerToken.mockRejectedValueOnce(Object.assign(

@@ -32,9 +32,9 @@ jest.mock('../../preferences/PreferencesContext', () => ({
   usePreferences: () => ({ preferences: { theme_mode: 'dark' } }),
 }));
 
-it('keeps the profile usable and releases the tilt sensor when scrolled away or motion is disabled', async () => {
+it.each(['android', 'ios'] as const)('on %s releases the tilt sensor when scrolled away or motion is disabled', async platform => {
   const os = Platform.OS;
-  Platform.OS = 'android';
+  Platform.OS = platform;
   try {
     const screen = await render(<NativeProfileScreen />);
     const card = screen.getByTestId('profile-pass');
