@@ -78,13 +78,15 @@ if not _PYTEST_USE_LIVE_APP_DB:
     os.environ["INVENTORY_SERVER_DB_PATH"] = str(_pytest_inventory_runtime / "queue.sqlite3")
 
 
-# Scan runtime URL (from the root .env otherwise) must never reach tests: the PG
-# tests INSERT/DELETE and claim_next_jobs() takes any queued job. Only an explicit
-# SCAN_TEST_DATABASE_URL (guarded in test_scan_pg_compat) is passed through.
-# load_dotenv does not override existing keys, even an empty one.
-os.environ["SCAN_DATABASE_URL"] = str(os.getenv("SCAN_TEST_DATABASE_URL") or "").strip()
-# The test database is disposable: let Scan create its schema there (production only checks the version).
-os.environ["SCAN_SCHEMA_DEV_AUTO_CREATE"] = "1" if os.environ["SCAN_DATABASE_URL"] else "0"
+# scan_server.app opens a store and reconciles the queue during import,
+# before per-test fixtures run. Never use an inherited database or archive.
+# test_scan_pg_compat passes its own validated SCAN_TEST_DATABASE_URL directly.
+_pytest_scan_runtime = Path(__file__).resolve().parents[1] / ".pytest_runtime" / f"scan_{os.getpid()}"
+os.environ["SCAN_SERVER_DATA_DIR"] = str(_pytest_scan_runtime)
+os.environ["SCAN_SERVER_DB_PATH"] = str(_pytest_scan_runtime / "scan.sqlite3")
+os.environ["SCAN_SERVER_ARCHIVE_DIR"] = str(_pytest_scan_runtime / "archive")
+os.environ["SCAN_DATABASE_URL"] = ""
+os.environ["SCAN_SCHEMA_DEV_AUTO_CREATE"] = "1" if os.getenv("SCAN_TEST_DATABASE_URL", "").strip() else "0"
 
 
 @pytest.fixture

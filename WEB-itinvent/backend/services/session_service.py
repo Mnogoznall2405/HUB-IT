@@ -916,11 +916,24 @@ class SessionService:
                     return False
                 if cached_owner is not None:
                     return cached_owner == expected_owner
-            # cached active with unknown owner: load and cache the verified owner
-            active = self._active_flight.do(
-                (normalized_id, self._active_cache_generation()),
-                lambda: self._is_session_active_uncached(normalized_id),
-            )
+            # Presence maintenance can invalidate the owner between lookup
+            # and verification. Retry once in the new generation. Logout can
+            # invalidate the same row, so never rely on the old answer alone.
+            for _ in range(2):
+                generation = self._active_cache_generation()
+                active = self._active_flight.do(
+                    (normalized_id, generation),
+                    lambda: self._is_session_active_uncached(normalized_id),
+                )
+                if not active:
+                    return False
+                cached = self._cache_get_active_owner(normalized_id)
+                if cached is not None:
+                    is_active, cached_owner = cached
+                    return bool(is_active) and cached_owner == expected_owner
+                if generation == self._active_cache_generation():
+                    break
+            return False
         else:
             # Assistant grants are high-value portable credentials. Their callers
             # may require a fresh revocation boundary instead of the short-lived
@@ -930,13 +943,6 @@ class SessionService:
             # must not turn a valid owner-bound session into a spurious denial.
             active, owner_user_id = self._lookup_session_active_uncached(normalized_id)
             return bool(active) and owner_user_id == expected_owner
-        if not active:
-            return False
-        cached = self._cache_get_active_owner(normalized_id)
-        if cached is None:
-            return False
-        is_active, cached_owner = cached
-        return bool(is_active) and cached_owner == expected_owner
 
     def _trusted_device_still_valid(self, item: dict) -> bool:
         """False when the session is bound to a revoked/expired trusted device.

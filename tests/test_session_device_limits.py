@@ -184,6 +184,48 @@ def test_session_owner_binding(tmp_path, monkeypatch, factory):
     assert service.is_session_active_for_user("owned-s7", 7) is False
 
 
+@pytest.mark.parametrize("action", ["presence", "logout", "repeated_eviction"])
+def test_owner_lookup_during_concurrent_cache_invalidation(tmp_path, monkeypatch, action):
+    service = _new_app_db_service(tmp_path, monkeypatch)
+    sid = "test-presence-refresh"
+    _create(service, session_id=sid, device_id=None, ip="192.0.2.5")
+    service._cache_invalidate(sid)
+    lookup_done = threading.Event()
+    resume = threading.Event()
+    lookups = 0
+    original = service._is_session_active_uncached
+
+    def lookup(key):
+        nonlocal lookups
+        lookups += 1
+        active = original(key)
+        if lookups == 1:
+            lookup_done.set()
+            assert resume.wait(10)
+        elif action == "repeated_eviction":
+            service._cache_invalidate(key)
+        return active
+
+    monkeypatch.setattr(service, "_is_session_active_uncached", lookup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(service.is_session_active_for_user, sid, 7)
+        try:
+            assert lookup_done.wait(10)
+            if action == "logout":
+                service.close_session(sid)
+            else:
+                # The presence reader runs maintenance, including device-label normalization.
+                with session_service_module.app_session(service._database_url) as db:
+                    db.get(session_service_module.AppSessionRecord, sid).device_label = "old label"
+                service.list_sessions_by_user_ids([7])
+            assert service._cache_get_active_owner(sid) is None
+        finally:
+            resume.set()
+        assert result.result(timeout=10) is (action == "presence")
+    assert lookups <= 2
+    assert not service.is_session_active_for_user(sid, 8)
+
+
 def test_postgres_concurrent_logins_do_not_exceed_limit(monkeypatch):
     raw_database_url = str(os.getenv("TEST_DATABASE_URL") or "").strip()
     if not raw_database_url:

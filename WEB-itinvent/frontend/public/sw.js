@@ -591,6 +591,14 @@ async function cacheShellResponse(response) {
   await cacheBuildAssetsFromShell(response.clone());
 }
 
+function isBuildAssetResponse(response, url) {
+  if (!response?.ok) return false;
+  const type = (response.headers.get('content-type') || '').split(';', 1)[0].trim();
+  return new URL(url, self.location.origin).pathname.toLowerCase().endsWith('.css')
+    ? /^text\/css$/i.test(type)
+    : /^(?:application|text)\/(?:x-)?(?:java|ecma)script$/i.test(type);
+}
+
 async function cacheBuildAssetsFromShell(response) {
   if (!response?.ok) return;
   const contentType = String(response.headers.get('content-type') || '').toLowerCase();
@@ -601,10 +609,10 @@ async function cacheBuildAssetsFromShell(response) {
   const assetCache = await caches.open(APP_ASSET_CACHE);
   await Promise.allSettled(
     assetUrls.map(async (assetUrl) => {
-      const request = new Request(assetUrl, { cache: 'reload' });
-      if (await assetCache.match(request, { ignoreVary: true })) return;
+      const request = new Request(new URL(assetUrl, self.location.origin), { cache: 'reload' });
+      if (isBuildAssetResponse(await assetCache.match(request, { ignoreVary: true }), assetUrl)) return;
       const assetResponse = await fetch(request);
-      if (assetResponse?.ok && !assetResponse.headers.get('content-type')?.includes('text/html')) {
+      if (isBuildAssetResponse(assetResponse, assetUrl)) {
         await assetCache.put(request, assetResponse.clone());
       }
     }),
@@ -612,12 +620,17 @@ async function cacheBuildAssetsFromShell(response) {
 }
 
 async function hasShellAssets(response) {
-  if (!response) return false;
-  const urls = extractBuildAssetUrls(await response.clone().text());
-  if (!urls.length) return false;
-  const assets = await caches.open(APP_ASSET_CACHE);
-  const entries = await Promise.all(urls.map((url) => assets.match(url, { ignoreVary: true })));
-  return entries.every((entry) => entry?.ok && !entry.headers.get('content-type')?.includes('text/html'));
+  if (!response?.ok) return false;
+  try {
+    const urls = extractBuildAssetUrls(await response.clone().text());
+    if (!urls.some((url) => new URL(url, self.location.origin).pathname.toLowerCase().endsWith('.js'))) return false;
+    const assets = await caches.open(APP_ASSET_CACHE);
+    const entries = await Promise.all(urls.map((url) => assets.match(url, { ignoreVary: true })));
+    return entries.every((entry, index) => isBuildAssetResponse(entry, urls[index]));
+  } catch {
+    // An unreadable cached page must still allow the user to retry navigation.
+    return false;
+  }
 }
 
 async function handleNavigationRequest(request, event) {
@@ -649,14 +662,14 @@ async function handleStaticAssetRequest(request, event) {
   const cachedResponse = await cache.match(request, buildFile ? { ignoreVary: true } : { ignoreSearch: true });
   const networkPromise = fetch(request)
     .then(async (response) => {
-      if (response?.ok && !(buildFile && response.headers.get('content-type')?.includes('text/html'))) {
+      if (buildFile ? isBuildAssetResponse(response, url) : response?.ok) {
         await cache.put(request, response.clone());
       }
       return response;
     })
     .catch(() => null);
 
-  if (cachedResponse) {
+  if (cachedResponse && (!buildFile || isBuildAssetResponse(cachedResponse, url))) {
     // Держим воркер живым, пока фоновая ревалидация пишет в runtime-кэш.
     event.waitUntil(networkPromise);
     return cachedResponse;
