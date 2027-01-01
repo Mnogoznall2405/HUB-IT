@@ -93,9 +93,10 @@ export const isWarehouse1cListIncomplete = (meta = {}) => {
 const branchParams = (branchNo) => Number(branchNo) > 0 ? { branch_no: Number(branchNo) } : {};
 
 export const warehouse1cAPI = {
-  searchNomenclature: async (q, limit = 50, branchNo) => {
+  searchNomenclature: async (q, limit = 50, branchNo, signal) => {
     const { data } = await apiClient.get('/warehouse-1c/nomenclature/search', {
       params: { ...branchParams(branchNo), q, limit },
+      ...(signal ? { signal } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -105,9 +106,10 @@ export const warehouse1cAPI = {
   // warehouse per employee/location sharing a city/project substring), so a
   // higher page than nomenclature reduces the chance the wanted item is cut
   // off by the autocomplete cap.
-  searchWarehouses: async (q, limit = 50, branchNo) => {
+  searchWarehouses: async (q, limit = 50, branchNo, signal) => {
     const { data } = await apiClient.get('/warehouse-1c/warehouses/search', {
       params: { ...branchParams(branchNo), q, limit },
+      ...(signal ? { signal } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -115,6 +117,7 @@ export const warehouse1cAPI = {
 
   getBalances: async ({
     branchNo,
+    signal,
     nomenclatureRef = '',
     warehouseRef = '',
     q = '',
@@ -130,6 +133,7 @@ export const warehouse1cAPI = {
         limit,
         include_meta: includeMeta,
       },
+      ...(signal ? { signal } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -193,6 +197,7 @@ export const warehouse1cAPI = {
 
   getMovements: async ({
     branchNo,
+    signal,
     nomenclatureRef,
     warehouseRef = '',
     seriesRef = '',
@@ -214,6 +219,7 @@ export const warehouse1cAPI = {
         ...(cursor ? { cursor } : {}),
         include_meta: includeMeta,
       },
+      ...(signal ? { signal } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -241,8 +247,9 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  getCatalogStatus: async () => {
+  getCatalogStatus: async (branchNo) => {
     const { data } = await apiClient.get('/warehouse-1c/catalog/status', {
+      ...(branchNo ? { params: branchParams(branchNo) } : {}),
       timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS,
     });
     return data;
@@ -255,8 +262,9 @@ export const warehouse1cAPI = {
     return data;
   },
 
-  syncCatalog: async () => {
+  syncCatalog: async (branchNo) => {
     const { data } = await apiClient.post('/warehouse-1c/catalog/sync', undefined, {
+      ...(branchNo ? { params: branchParams(branchNo) } : {}),
       timeout: 610_000,
     });
     return data;

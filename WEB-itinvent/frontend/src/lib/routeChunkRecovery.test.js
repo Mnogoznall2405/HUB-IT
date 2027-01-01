@@ -107,9 +107,7 @@ describe('routeChunkRecovery', () => {
     vi.unstubAllGlobals();
   });
 
-  it('detects analytics lazy chunk load failures for F030 recovery', async () => {
+  it('detects analytics lazy chunk load failures for F030 recovery', () => {
     expect(isRouteChunkLoadError(new Error('Loading chunk recharts failed'))).toBe(true);
-    const { preloadTasksAnalyticsView } = await import('../components/hub/tasks/TasksDataModeRouter');
-    await expect(preloadTasksAnalyticsView()).resolves.toBeTruthy();
   });
 });

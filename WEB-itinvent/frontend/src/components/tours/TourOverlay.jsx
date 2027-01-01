@@ -6,6 +6,7 @@ import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
 import LessonArt from './LessonArt';
 import { findTarget } from './tours';
+import { useTourLessons } from './useTourLessons';
 
 const margin = 12;
 const gap = 18;
@@ -143,7 +144,7 @@ function Practice({ practice }) {
   );
 }
 
-function StepDialog({ steps, index, go, tour, onClose, skip }) {
+function StepDialog({ steps, index, go, tour, practice, onClose, skip }) {
   const card = useRef(null);
   const content = useRef(null);
   const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -201,7 +202,7 @@ function StepDialog({ steps, index, go, tour, onClose, skip }) {
         <Box ref={content} id="tour-content" aria-live="polite" sx={{ overflowY: 'auto', overscrollBehavior: 'contain', minHeight: 0 }}>
           <Box key={step?.id || 'practice'} sx={{ animation: motion }}>
             <LessonArt tour={tour} index={index} practice={!step} />
-            {step ? <Lesson step={step} reduced={reduced} /> : <Practice practice={tour.practice} />}
+            {step ? <Lesson step={step} reduced={reduced} /> : <Practice practice={practice} />}
           </Box>
         </Box>
         <Stack direction="row" alignItems="center" gap={0.5} mt={1.5} sx={{
@@ -221,6 +222,8 @@ function StepDialog({ steps, index, go, tour, onClose, skip }) {
 }
 
 export default function TourOverlay({ tour, resume, onClose }) {
+  const { lessons, failed, retry } = useTourLessons();
+  const content = lessons?.[tour.id];
   const [steps, setSteps] = useState([]);
   const [step, setStep] = useState(resume);
   const index = step === 'practice' ? steps.length : Math.max(0, steps.findIndex(item => item.id === step));
@@ -228,8 +231,9 @@ export default function TourOverlay({ tour, resume, onClose }) {
   const skip = () => onClose(steps.length ? steps[index]?.id || 'practice' : resume, false);
 
   useLayoutEffect(() => {
+    if (!content) return undefined;
     const refresh = () => {
-      const visible = tour.steps.map(item => ({
+      const visible = content.steps.map(item => ({
         ...item, node: item.selector ? findTarget(item.selector, item.standalone) : null,
       })).filter(item => item.standalone || item.node);
       setSteps(previous => previous.length === visible.length && previous.every((item, i) =>
@@ -244,7 +248,7 @@ export default function TourOverlay({ tour, resume, onClose }) {
       observer.disconnect();
       window.removeEventListener('resize', refresh);
     };
-  }, [tour]);
+  }, [content]);
 
   return (
     <Modal open onClose={skip} hideBackdrop>
@@ -263,10 +267,13 @@ export default function TourOverlay({ tour, resume, onClose }) {
         sx={{ position: 'fixed', inset: 0, outline: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       >
         {steps.length ? (
-          <StepDialog steps={steps} index={index} go={go} tour={tour} onClose={onClose} skip={skip} />
+          <StepDialog steps={steps} index={index} go={go} tour={tour} practice={content.practice} onClose={onClose} skip={skip} />
         ) : (
           <Paper sx={{ maxWidth: 340, p: 2 }}>
-            <Typography>Для этого вида страницы пока нет подсказок.</Typography>
+            <Typography role="status">
+              {failed ? 'Не удалось загрузить урок.' : lessons ? 'Для этого вида страницы пока нет подсказок.' : 'Загружаем урок…'}
+            </Typography>
+            {failed && <Button onClick={retry}>Повторить</Button>}
             <Button onClick={skip}>Закрыть</Button>
           </Paper>
         )}

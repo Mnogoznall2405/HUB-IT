@@ -76,12 +76,8 @@ const direction = {
   managed: true,
   object_team: [
     { role_key: 'site_manager', employee_code: 'E-3', full_name: 'Тестов И.И.' },
-    {
-      role_key: 'chief_project_engineer',
-      employee_code: 'E-2',
-      full_name: 'ГИП Г.Г.',
-    },
   ],
+  chief_engineer: { role_key: 'chief_project_engineer', employee_code: 'E-2', full_name: 'ГИП Г.Г.' },
   role_history: [],
 };
 
@@ -161,7 +157,7 @@ describe('ConstructionDirectionDetail', () => {
     expect(screen.getByRole('heading', { name: 'Заявки по этапам' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Распределение активных заявок по этапам: 1' })).toBeInTheDocument();
     expect(screen.queryByText(/Excel-данные пока не подключены/)).not.toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Ход выполненных работ' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Ход выполненных работ' })).toBeInTheDocument();
     expect(screen.getByText('Ход формирования исполнительной документации')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Ход работ' })).toBeInTheDocument();
     expect(screen.queryByText('Закупщики по активным заявкам')).not.toBeInTheDocument();
@@ -382,6 +378,64 @@ describe('ConstructionDirectionDetail', () => {
     } finally {
       matchMedia.mockRestore();
     }
+  });
+
+  it('keeps the selected warehouse visible while its filtered result is empty', async () => {
+    mockGetDirectionRequests.mockImplementation(async (_id, _group, opts) => (
+      opts.limit === 1 ? listResponse : { ...listResponse, items: [], warehouse_facets: [] }
+    ));
+    renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=supply`);
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть заявки склада Склад ЕАСИ' }));
+    await screen.findByRole('heading', { name: 'Заявки не найдены' });
+    expect(screen.getByRole('combobox', { name: /Склад назначения/ })).toHaveTextContent('Склад ЕАСИ');
+  });
+
+  it('selects only from the latest list when reopening requests on a wide screen', async () => {
+    const match = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
+      matches: query.includes('min-width:1200px'), media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    }));
+    try {
+      const next = { ...request, request_ref: 'cccccccc-cccc-cccc-cccc-cccccccccccc', request_number: 'Новая-22' };
+      mockGetDirectionRequest.mockResolvedValueOnce(request).mockResolvedValue(next);
+      renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=requests`);
+      await waitFor(() => expect(mockGetDirectionRequest).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('tab', { name: 'Структура' }));
+      const pending = Promise.withResolvers();
+      mockGetDirectionRequests.mockReturnValueOnce(pending.promise);
+      fireEvent.click(screen.getByRole('tab', { name: 'Заявки' }));
+      await act(async () => { pending.resolve({ ...listResponse, items: [next] }); });
+      await waitFor(() => expect(mockGetDirectionRequest.mock.calls.map(call => call[2])).toEqual([
+        request.request_ref, next.request_ref,
+      ]));
+      expect(screen.getByTestId('construction-location')).toHaveTextContent('/requests/' + next.request_ref);
+    } finally {
+      match.mockRestore();
+    }
+  });
+
+  it('does not reload hidden requests or let their late errors disable the active section', async () => {
+    const slow = Promise.withResolvers();
+    mockGetDirectionRequests.mockImplementation((_id, _group, opts) =>
+      opts.limit === 25 ? slow.promise : Promise.resolve(listResponse));
+    renderPage(`/construction/objects/construction-easi/directions/${GROUP}?tab=requests`);
+    await screen.findByRole('heading', { name: 'ЕАСИ' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Структура' }));
+    const refresh = screen.getByRole('button', { name: 'Обновить проект' });
+    expect(refresh).toBeEnabled();
+    await act(async () => { slow.reject(new Error('Устаревший ответ')); });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.queryByText('Устаревший ответ')).toBeNull();
+    expect(mockGetDirectionRequests).toHaveBeenCalledTimes(1);
+    expect(mockGetDirection).toHaveBeenCalledTimes(2);
+    mockGetDirectionRequests.mockResolvedValue(listResponse);
+    fireEvent.click(screen.getByRole('tab', { name: 'Заявки' }));
+    await screen.findByRole('button', { name: /Открыть заявку/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить проект' }));
+    await waitFor(() => expect(mockGetDirectionRequests.mock.calls.at(-1)[2]).toMatchObject({
+      refresh: true, limit: 25, view: 'active',
+    }));
+    expect(mockGetDirectionRequests).toHaveBeenCalledTimes(3);
   });
 
   it('loads requests with buyer and responsible filters from URL', async () => {

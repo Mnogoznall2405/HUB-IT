@@ -262,6 +262,46 @@ def test_targeted_announcements_visibility_and_author_seen_state(announcement_en
     assert direct_note["id"] not in outsider_ids
 
 
+@pytest.mark.parametrize(("action", "remaining_ack"), [("mark-as-read", 1), ("ack", 0)])
+def test_announcement_actions_refresh_only_the_viewers_warm_counts(announcement_env, monkeypatch, action, remaining_ack):
+    from backend.services.employee_absence_service import employee_absence_service
+
+    client, set_user = announcement_env["client"], announcement_env["set_user"]
+    service = announcement_env["service"]
+    monkeypatch.setattr(employee_absence_service, "dashboard_embed", lambda **_: {"count": 0, "items": []})
+    # Keep both viewers' snapshots warm even on slow test hosts.
+    monkeypatch.setattr(service, "_dashboard_cache_ttl_sec", 300)
+    monkeypatch.setattr(service, "_notifications_poll_cache_ttl_sec", 300)
+    monkeypatch.setattr(service, "_unread_counts_cache_ttl_sec", 300)
+    note = _create_announcement(client, audience_scope="users", audience_user_ids=[2, 3], requires_ack=True)
+    path = f"/hub/announcements/{note['id']}/{action}"
+
+    def snapshots(viewer, unread, pending):
+        set_user(viewer)
+        counters = client.get("/hub/notifications/unread-counts").json()
+        poll = client.get("/hub/notifications/poll").json()
+        dashboard = client.get("/hub/dashboard").json()
+        feed = dashboard["announcements"]
+        summary = dashboard["summary"]
+        actual = [
+            (counts["announcements_unread"], counts["announcements_ack_pending"])
+            for counts in (counters, poll["unread_counts"], dashboard["unread_counts"])
+        ]
+        actual.append((feed["unread_total"], feed["ack_pending_total"]))
+        actual.append((summary["announcements_attention"], summary["announcements_ack_pending"]))
+        assert actual == [(unread, pending)] * 5
+        return poll["generated_at"], dashboard["generated_at"]
+
+    other = snapshots(3, 1, 1)
+    snapshots(2, 1, 1)
+    set_user(4)
+    assert client.post(path).status_code == 403
+    set_user(2)
+    assert client.post(path).status_code == 200
+    snapshots(2, 0, remaining_ack)
+    assert snapshots(3, 1, 1) == other
+
+
 def test_announcement_read_ack_versioning_and_notifications(announcement_env):
     client = announcement_env["client"]
     set_user = announcement_env["set_user"]
@@ -946,6 +986,74 @@ def _insert_feed_announcements(
         )
         conn.commit()
     return ids
+
+
+def test_notification_counts_match_feed_for_mixed_audiences_and_versions(announcement_env, monkeypatch):
+    client, set_user = announcement_env["client"], announcement_env["set_user"]
+    service = announcement_env["service"]
+    ids = _insert_feed_announcements(service, count=10)
+    with service._connect() as conn:
+        conn.executemany(
+            f"UPDATE {service._ANN_TABLE} SET requires_ack = ? WHERE id = ?",
+            [(int(i != 6), note_id) for i, note_id in enumerate(ids)],
+        )
+        conn.execute(f"UPDATE {service._ANN_TABLE} SET is_active = ? WHERE id = ?", (0, ids[0]))
+        conn.execute(f"UPDATE {service._ANN_TABLE} SET status = ? WHERE id = ?", ("draft", ids[1]))
+        conn.execute(
+            f"UPDATE {service._ANN_TABLE} SET published_from = ? WHERE id = ?",
+            ("2099-01-01T00:00:00+00:00", ids[2]),
+        )
+        conn.execute(
+            f"UPDATE {service._ANN_TABLE} SET expires_at = ? WHERE id = ?",
+            ("2025-02-01T00:00:00+00:00", ids[3]),
+        )
+        conn.execute(
+            f"UPDATE {service._ANN_TABLE} SET audience_scope = ?, audience_user_ids = ? WHERE id = ?",
+            ("users", "[2]", ids[4]),
+        )
+        conn.execute(
+            f"UPDATE {service._ANN_TABLE} SET audience_scope = ?, audience_roles = ? WHERE id = ?",
+            ("roles", '["viewer"]', ids[5]),
+        )
+        conn.commit()
+
+    set_user(2)
+    assert client.post(f"/hub/announcements/{ids[7]}/mark-as-read").status_code == 200
+    for note_id in ids[8:]:
+        assert client.post(f"/hub/announcements/{note_id}/ack").status_code == 200
+    with service._connect() as conn:
+        conn.execute(f"UPDATE {service._ANN_TABLE} SET version = ? WHERE id = ?", (2, ids[9]))
+        conn.commit()
+
+    # Each cold count should read the announcements and the viewer's versions
+    # in one snapshot, independent of how many rows the feed actually returns.
+    connect = service._connect
+    reads = []
+
+    def trace(statement):
+        if statement.lstrip().upper().startswith("SELECT") and (
+            service._ANN_TABLE in statement or service._ANN_READS_TABLE in statement
+        ):
+            reads.append(1)
+
+    def traced_connect():
+        conn = connect()
+        conn.set_trace_callback(trace)
+        return conn
+
+    monkeypatch.setattr(service, "_connect", traced_connect)
+    query_counts = []
+    for user_id, expected in [(2, (3, 3)), (3, (5, 4)), (4, (4, 3)), (1, (0, 0))]:
+        set_user(user_id)
+        feed = client.get("/hub/announcements", params={"limit": 1}).json()
+        assert (feed["unread_total"], feed["ack_pending_total"]) == expected
+        reads.clear()
+        counts = client.get("/hub/notifications/unread-counts").json()
+        query_counts.append(len(reads))
+        poll = client.get("/hub/notifications/poll").json()["unread_counts"]
+        for snapshot in (counts, poll):
+            assert (snapshot["announcements_unread"], snapshot["announcements_ack_pending"]) == expected
+    assert query_counts == [1, 1, 1, 1]
 
 
 def _insert_feed_auxiliary_batch(service, announcement_ids: list[str]) -> None:

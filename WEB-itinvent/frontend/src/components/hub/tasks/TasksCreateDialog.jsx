@@ -72,6 +72,7 @@ export default function TasksCreateDialog({
   selectedCreateObservers: selectedCreateObserversProp = [],
   selectedCreateDepartment: selectedCreateDepartmentProp = null,
   getAssigneePickerOptions,
+  getObserverPickerOptions = getAssigneePickerOptions,
   onChangeAssigneeIds,
   onChangeObserverIds,
   renderTaskUserOption,
@@ -84,6 +85,7 @@ export default function TasksCreateDialog({
   controllers = [],
   departments = [],
   activeTaskProjects = [],
+  loadingConstruction = false,
   effectiveCreateProjectId: effectiveCreateProjectIdProp = '',
   effectiveCreateProject: effectiveCreateProjectProp = null,
   createOptionalSections: createOptionalSectionsProp = {},
@@ -189,7 +191,7 @@ export default function TasksCreateDialog({
   let createBlockReason = '';
   if (String(createData.title || '').trim().length < 3) createBlockReason = 'Укажите название (минимум 3 символа)';
   else if (createData.assignee_user_ids.length === 0) createBlockReason = 'Выберите исполнителя';
-  else if (!isEditing && !effectiveCreateProjectId) createBlockReason = 'Выберите проект';
+  else if (!isEditing && (!effectiveCreateProjectId || (String(effectiveCreateProjectId).startsWith('bsbf:') && !effectiveCreateProject))) createBlockReason = 'Выберите проект';
   else if (!isEditing && !String(createData.protocol_date || '').trim()) createBlockReason = 'Укажите дату протокола';
   const createOptionalSections = isEditing ? editOptionalSections : createOptionalSectionsProp;
   const createDescriptionSummary = isEditing
@@ -458,6 +460,8 @@ export default function TasksCreateDialog({
                       label = selectedCreateObservers.length === 1
                         ? `Наблюдатель: ${getTaskUserLabel(selectedCreateObservers[0])}`
                         : `Наблюдатели: ${selectedCreateObservers.length}`;
+                    } else if (option.key === 'project' && loadingConstruction && !effectiveCreateProject) {
+                      label = 'Загрузка проектов 1С…';
                     } else if (option.key === 'project' && effectiveCreateProject) {
                       label = `Проект: ${effectiveCreateProject.name}`;
                     }
@@ -556,7 +560,7 @@ export default function TasksCreateDialog({
                     fullWidth
                     multiple
                     size="small"
-                    options={getAssigneePickerOptions(selectedCreateObservers)}
+                    options={getObserverPickerOptions(selectedCreateObservers)}
                     value={selectedCreateObservers}
                     onChange={(_, value) => onChangeObserverIdsEffective(
                       Array.isArray(value) ? value.map((item) => String(item?.id || '')).filter(Boolean) : [],
@@ -739,6 +743,7 @@ export default function TasksCreateDialog({
                 <TaskProjectFields
                   projectId={effectiveCreateProjectId}
                   projects={activeTaskProjects}
+                  loadingConstruction={loadingConstruction}
                   onProjectChange={(nextProjectId) => setCreateData((prev) => ({
                     ...prev,
                     project_id: nextProjectId,

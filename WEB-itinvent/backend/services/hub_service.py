@@ -12,7 +12,7 @@ import re
 import shutil
 import sqlite3
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +44,7 @@ from backend.services.access_policy_service import (
     user_is_department_manager,
     user_is_department_member,
 )
+from backend.services import construction_task_projects
 from backend.services.authorization_service import (
     PERM_ANNOUNCEMENTS_MODERATE,
     PERM_TASKS_READ,
@@ -553,7 +554,6 @@ _TASK_ANALYTICS_SELECT_COLUMNS = (
 )
 _DEPARTMENT_SCOPE_SQL_SCAN_CAP = 2000
 _DEPARTMENT_SCOPE_FETCH_BATCH = 500
-_DEPARTMENT_SCOPE_IDS_CACHE_TTL_SEC = 3.0
 # Stay below the conservative SQLite variable limit (999) even when one or two
 # regular parameters accompany the id list; PostgreSQL accepts much larger batches.
 _ANNOUNCEMENT_ID_SQL_BATCH_SIZE = 900
@@ -740,13 +740,16 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         self.task_attachments_root.mkdir(parents=True, exist_ok=True)
         self.task_attachment_previews_root.mkdir(parents=True, exist_ok=True)
         self._lock = RLock()
-        self._unread_counts_cache: dict[int, tuple[float, dict[str, int]]] = {}
-        self._unread_counts_cache_lock = Lock()
+        # A writer detaches the user's in-flight reads as well as cached results.
+        # This lock protects only cache metadata, never SQL or a Future wait.
+        self._notification_cache_lock = RLock()
+        self._notification_generations: dict[int, object] = {}
+        self._notification_reads: dict[tuple[Any, ...], Future] = {}
+        self._unread_counts_cache: dict[tuple[int, ...], tuple[float, dict[str, int]]] = {}
         # Soft-cache with invalidation on writes; shorter TTL keeps badges fresher under load.
         self._unread_counts_cache_ttl_sec = 15.0
         # Short soft-cache for poll-heavy dashboard; invalidated with unread counts.
-        self._dashboard_cache: dict[tuple[int, int, int], tuple[float, dict[str, Any]]] = {}
-        self._dashboard_cache_lock = Lock()
+        self._dashboard_cache: dict[tuple[int, ...], tuple[float, dict[str, Any]]] = {}
         self._dashboard_cache_ttl_sec = 8.0
         # The absence widget has one shared 30-second cache key. Serialize its
         # cold refresh so a dashboard burst does not repeat the same APP DB +
@@ -756,12 +759,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         self._tasks_list_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
         self._tasks_list_cache_lock = Lock()
         self._tasks_list_cache_ttl_sec = 3.0
-        self._department_scope_ids_cache: dict[tuple[Any, ...], tuple[float, tuple[list[str], bool]]] = {}
-        self._department_scope_ids_cache_lock = Lock()
-        self._department_scope_ids_cache_ttl_sec = _DEPARTMENT_SCOPE_IDS_CACHE_TTL_SEC
         # Short soft-cache for notifications/poll (items + unread_counts); invalidated with unread.
         self._notifications_poll_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
-        self._notifications_poll_cache_lock = Lock()
         self._notifications_poll_cache_ttl_sec = 2.5
         self._task_due_ensure_last: dict[int, float] = {}
         self._task_due_ensure_lock = Lock()
@@ -920,56 +919,59 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             participant_user_ids=self._task_viewer_user_ids(row_dict, include_delegates=True),
         )
 
-    def _get_cached_department_scope_ids(
-        self,
-        cache_key: tuple[Any, ...],
-    ) -> tuple[list[str], bool] | None:
-        now_mono = time.monotonic()
-        with self._department_scope_ids_cache_lock:
-            cached = self._department_scope_ids_cache.get(cache_key)
-            if cached is not None and (now_mono - cached[0]) < self._department_scope_ids_cache_ttl_sec:
-                return cached[1]
-        return None
+    def _department_scope_visibility_check(self, viewer: dict[str, Any]) -> Callable[[sqlite3.Row], bool]:
+        viewer_id = self._as_int(viewer.get("id"))
+        department_access: dict[tuple[str, str], bool] = {}
+        delegates: dict[int, list[int]] = {}
 
-    def _store_department_scope_ids(
-        self,
-        cache_key: tuple[Any, ...],
-        visible_ids: list[str],
-        truncated: bool,
-    ) -> None:
-        with self._department_scope_ids_cache_lock:
-            self._department_scope_ids_cache[cache_key] = (
-                time.monotonic(),
-                (list(visible_ids), truncated),
-            )
+        def is_visible(row: sqlite3.Row) -> bool:
+            # Only the non-personal policy is shared, for this viewer and this scan.
+            key = (_normalize_text(row["department_id"]), normalize_visibility_scope(row["visibility_scope"]))
+            if key not in department_access:
+                department_access[key] = can_view_task(viewer, dict(row), participant_user_ids=())
+            if department_access[key]:
+                return True
+            task = dict(row)
+            participants = self._task_viewer_user_ids(task, include_delegates=False)
+            if viewer_id not in participants:
+                for assignee_id in self._task_assignee_user_ids(task):
+                    if assignee_id not in delegates:
+                        delegates[assignee_id] = self._task_delegate_user_ids(assignee_id)
+                    participants.update(delegates[assignee_id])
+            return viewer_id in participants and can_view_task(viewer, task, participant_user_ids=participants)
 
-    def _collect_department_scope_visible_task_ids(
+        return is_visible
+
+    def _collect_department_scope_page(
         self,
         conn: sqlite3.Connection,
         *,
-        viewer: dict[str, Any],
-        where_sql: str,
+        user_id: int,
+        delegate_owner_ids: list[int],
+        where_clauses: list[str],
         params: list[Any],
         sort_expr: str,
         normalized_sort_dir: str,
         tie_breaker: str,
-        user_id: Optional[int] = None,
-    ) -> tuple[list[str], bool]:
-        cache_key: tuple[Any, ...] | None = None
-        if user_id is not None and user_id > 0:
-            cache_key = (
-                int(user_id),
-                sort_expr,
-                normalized_sort_dir,
-                tie_breaker,
-                where_sql,
-                tuple(params),
+        offset: int,
+        limit: int,
+    ) -> tuple[list[sqlite3.Row], int, bool]:
+        def scoped_query(owner_ids: list[int]) -> tuple[str, list[Any], Callable[[sqlite3.Row], bool]]:
+            viewer = user_service.get_by_id(user_id) or {"id": user_id, "role": "viewer"}
+            clauses, values = list(where_clauses), list(params)
+            self._append_department_scope_visibility_clause(
+                user=viewer,
+                where_clauses=clauses,
+                params=values,
+                user_id=user_id,
+                delegate_owner_ids=owner_ids,
             )
-            cached = self._get_cached_department_scope_ids(cache_key)
-            if cached is not None:
-                return cached
-        visible_ids: list[str] = []
-        sql_offset = 0
+            where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            return where, values, self._department_scope_visibility_check(viewer)
+
+        where_sql, values, is_visible = scoped_query(delegate_owner_ids)
+        page_ids: list[str] = []
+        total = 0
         sql_rows_scanned = 0
         truncated = False
         while sql_rows_scanned < _DEPARTMENT_SCOPE_SQL_SCAN_CAP:
@@ -982,40 +984,38 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                   {tie_breaker}
                 LIMIT ? OFFSET ?
                 """,
-                tuple([*params, _DEPARTMENT_SCOPE_FETCH_BATCH, sql_offset]),
+                tuple([*values, _DEPARTMENT_SCOPE_FETCH_BATCH, sql_rows_scanned]),
             ).fetchall()
             if not rows:
                 break
             for row in rows:
-                row_dict = dict(row)
-                if self._task_row_is_viewable_in_department_scope(viewer, row_dict):
-                    visible_ids.append(_normalize_text(row_dict["id"]))
+                if is_visible(row):
+                    if offset <= total < offset + limit:
+                        page_ids.append(_normalize_text(row["id"]))
+                    total += 1
             fetched = len(rows)
             sql_rows_scanned += fetched
-            sql_offset += fetched
             if fetched < _DEPARTMENT_SCOPE_FETCH_BATCH:
                 break
         else:
             truncated = True
-        if cache_key is not None:
-            self._store_department_scope_ids(cache_key, visible_ids, truncated)
-        return visible_ids, truncated
+        if not page_ids:
+            return [], total, truncated
 
-    def _fetch_task_list_rows_by_ids(self, conn: sqlite3.Connection, task_ids: list[str]) -> list[sqlite3.Row]:
-        normalized_ids = [_normalize_text(item) for item in task_ids if _normalize_text(item)]
-        if not normalized_ids:
-            return []
-        placeholders = ", ".join(["?"] * len(normalized_ids))
-        order_parts = " ".join(f"WHEN ? THEN {index}" for index in range(len(normalized_ids)))
+        # Refresh both SQL scope and policy: roles, delegates and task fields can change between SELECTs.
+        where_sql, values, is_visible = scoped_query(user_service.get_delegate_owner_ids(user_id))
+        placeholders = ", ".join(["?"] * len(page_ids))
+        order_parts = " ".join(f"WHEN ? THEN {index}" for index in range(len(page_ids)))
         rows = conn.execute(
             f"""
             {self._task_list_select_sql()}
-            WHERE id IN ({placeholders})
+            {where_sql} {"AND" if where_sql else "WHERE"} id IN ({placeholders})
             ORDER BY CASE id {order_parts} END
             """,
-            tuple([*normalized_ids, *normalized_ids]),
+            tuple([*values, *page_ids, *page_ids]),
         ).fetchall()
-        return list(rows)
+        page = [row for row in rows if is_visible(row)]
+        return page, total - (len(page_ids) - len(page)), truncated
 
     def _connect(self):
         if self._use_app_db and self._database_url:
@@ -1829,6 +1829,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         task_id: str,
         user: dict[str, Any],
         is_admin: bool = False,
+        last_comment_id: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         normalized_id = _normalize_text(task_id)
         if not normalized_id:
@@ -1846,20 +1847,20 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 """,
                 (normalized_id,),
             ).fetchone()
-            seen_at = _normalize_text(latest_comment["created_at"] if latest_comment else _utc_now_iso())
-            self._mark_task_comment_seen(
-                conn,
-                task_id=normalized_id,
-                user_id=user_id,
-                last_seen_comment_id=_normalize_text(latest_comment["id"]) if latest_comment else None,
-                last_seen_at=seen_at,
-            )
-            conn.commit()
-            self._invalidate_unread_counts_cache(user_id)
-            task_row = conn.execute(f"SELECT * FROM {self._TASKS_TABLE} WHERE id = ?", (normalized_id,)).fetchone()
-            if task_row is None:
-                return None
-            return self._task_with_latest_report(conn, task_row, viewer_user_id=user_id)
+            # Older clients acknowledge the latest comment. A delayed panel
+            # must not consume a newer comment that the viewer never saw.
+            latest_id = _normalize_text(latest_comment["id"]) if latest_comment else None
+            if last_comment_id is None or latest_id == last_comment_id:
+                self._mark_task_comment_seen(
+                    conn,
+                    task_id=normalized_id,
+                    user_id=user_id,
+                    last_seen_comment_id=latest_id,
+                    last_seen_at=_normalize_text(latest_comment["created_at"]) if latest_comment else _utc_now_iso(),
+                )
+                conn.commit()
+                self._invalidate_unread_counts_cache(user_id)
+            return self._get_task_comment_summary(conn, task_id=normalized_id, viewer_user_id=user_id)
 
     def list_task_status_log(
         self,
@@ -2555,6 +2556,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             if not task_object or not bool(self._as_int(task_object.get("is_active"), 1)):
                 raise ValueError("Task object is not available")
             object_project_id = _normalize_text(task_object.get("project_id")) or None
+            if (object_project_id or "").startswith("bsbf:"):
+                raise ValueError("Для проекта строительства объект задачи не требуется")
             if normalized_project_id and object_project_id != normalized_project_id:
                 raise ValueError("Task object does not belong to the selected project")
             if not normalized_project_id:
@@ -2622,6 +2625,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             ON CONFLICT(task_id, user_id) DO UPDATE SET
               last_seen_comment_id = excluded.last_seen_comment_id,
               last_seen_at = excluded.last_seen_at
+            WHERE excluded.last_seen_at > {self._TASK_COMMENT_READS_TABLE}.last_seen_at
             """,
             (_normalize_text(task_id), self._as_int(user_id), _normalize_text(last_seen_comment_id) or None, _normalize_text(last_seen_at)),
         )
@@ -3815,6 +3819,31 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             }
         return result
 
+    def _announcement_read_state(
+        self,
+        announcement: dict[str, Any],
+        read_row: sqlite3.Row | dict[str, Any] | None,
+        *,
+        viewer_user_id: int,
+    ) -> dict[str, Any]:
+        """Use the same version rules for detail, feed and notification counters."""
+        version = max(1, self._as_int(announcement.get("version"), 1))
+        if viewer_user_id == self._as_int(announcement.get("author_user_id")):
+            seen = acknowledged = version
+        else:
+            seen = self._as_int(read_row["seen_version"] or 0) if read_row else 0
+            acknowledged = self._as_int(read_row["acknowledged_version"] or 0) if read_row else 0
+        requires_ack = bool(self._as_int(announcement.get("requires_ack")))
+        return {
+            "version": version,
+            "requires_ack": requires_ack,
+            "seen_version": seen,
+            "acknowledged_version": acknowledged,
+            "is_unread": seen < version,
+            "is_updated": 0 < seen < version,
+            "is_ack_pending": requires_ack and acknowledged < version,
+        }
+
     def _build_announcement_item(
         self,
         conn: sqlite3.Connection,
@@ -3846,7 +3875,6 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if not visibility_prechecked and not self._announcement_is_visible_to_user(item, user_id=normalized_viewer_id, is_admin=bool(is_admin)):
             if not (include_hidden_for_manager and can_manage):
                 return None
-        current_version = max(1, self._as_int(item.get("version"), 1))
         announcement_id = _normalize_text(item.get("id"))
         resolved_read_row = read_row
         if resolved_read_row is None:
@@ -3858,12 +3886,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 """,
                 (announcement_id, normalized_viewer_id),
             ).fetchone()
-        seen_version = current_version if normalized_viewer_id == self._as_int(item.get("author_user_id")) else self._as_int(resolved_read_row["seen_version"] if resolved_read_row else 0)
-        acknowledged_version = current_version if normalized_viewer_id == self._as_int(item.get("author_user_id")) else self._as_int(resolved_read_row["acknowledged_version"] if resolved_read_row else 0)
-        requires_ack = bool(self._as_int(item.get("requires_ack")))
-        is_unread = seen_version < current_version
-        is_updated = seen_version > 0 and seen_version < current_version
-        is_ack_pending = requires_ack and acknowledged_version < current_version and normalized_viewer_id != self._as_int(item.get("author_user_id"))
+        item.update(self._announcement_read_state(item, resolved_read_row, viewer_user_id=normalized_viewer_id))
         if include_attachments:
             resolved_attachments = (
                 attachments
@@ -3884,22 +3907,15 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         item["audience_user_ids"] = self._unique_ints(self._json_load_list(item.get("audience_user_ids")))
         item["audience_department_codes"] = self._unique_texts(self._json_load_list(item.get("audience_department_codes")))
         item["audience_cities"] = self._unique_texts(self._json_load_list(item.get("audience_cities")))
-        item["requires_ack"] = requires_ack
         item["is_pinned"] = bool(self._as_int(item.get("is_pinned")))
         item["is_active"] = bool(self._as_int(item.get("is_active"), 1))
         item["status"] = _normalize_text(item.get("status"), "published").lower()
         item["comments_enabled"] = bool(self._as_int(item.get("comments_enabled"), 1))
         item["reactions_enabled"] = bool(self._as_int(item.get("reactions_enabled"), 1))
         item["is_pinned_active"] = bool(item["is_pinned"] and (pinned_until is None or pinned_until > now_utc))
-        item["version"] = current_version
-        item["seen_version"] = seen_version
-        item["acknowledged_version"] = acknowledged_version
         item["acknowledged_at"] = _normalize_text(
             resolved_read_row["acknowledged_at"] if resolved_read_row else ""
         )
-        item["is_unread"] = is_unread
-        item["is_updated"] = is_updated
-        item["is_ack_pending"] = is_ack_pending
         item["attachments_count"] = resolved_attachments_count
         normalized_reactions = {
             key: max(0, self._as_int((reaction_counts or {}).get(key)))
@@ -4340,6 +4356,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     """,
                     row,
                 )
+                self._register_notification_invalidation(local_conn, {recipient_user_id})
                 self._register_notification_realtime_after_commit(local_conn, notification)
                 local_conn.commit()
         else:
@@ -4351,8 +4368,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 """,
                 row,
             )
+            self._register_notification_invalidation(conn, {recipient_user_id})
             self._register_notification_realtime_after_commit(conn, notification)
-        self._invalidate_unread_counts_cache(int(recipient_user_id))
         push_job = self._build_notification_push_job(
             recipient_user_id=int(recipient_user_id or 0),
             title=title,
@@ -4497,6 +4514,22 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         event.listen(session, "after_commit", _after_commit, once=True)
         return notification_id
 
+    def _register_notification_invalidation(self, conn: Any, recipients: set[int | None]) -> None:
+        # Register ahead of realtime delivery so a listener cannot refill from
+        # the previous snapshot while the writer still owns its transaction.
+        def invalidate() -> None:
+            if None in recipients or len(recipients) > 100:
+                self._invalidate_unread_counts_cache()
+            else:
+                for recipient in recipients:
+                    self._invalidate_unread_counts_cache(recipient)
+
+        after_commit = getattr(conn, "add_after_commit", None)
+        if callable(after_commit):
+            after_commit(invalidate)
+        else:
+            invalidate()
+
     @staticmethod
     def _register_notification_realtime_after_commit(conn: Any, notification: dict[str, Any]) -> bool:
         add_after_commit = getattr(conn, "add_after_commit", None)
@@ -4569,24 +4602,24 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if conn is None:
             with self._db_conn(write=True) as local_conn:
                 local_conn.execute(sql, flat_params)
+                self._register_notification_invalidation(local_conn, set(recipient_ids))
                 for notification in notifications:
                     self._register_notification_realtime_after_commit(local_conn, notification)
                 local_conn.commit()
         else:
             conn.execute(sql, flat_params)
+            has_callbacks = callable(getattr(conn, "add_after_commit", None))
+            if has_callbacks:
+                self._register_notification_invalidation(conn, set(recipient_ids))
             for notification in notifications:
                 self._register_notification_realtime_after_commit(conn, notification)
             if commit_external:
                 commit = getattr(conn, "commit", None)
                 if callable(commit):
                     commit()
+            if not has_callbacks:
+                self._register_notification_invalidation(conn, set(recipient_ids))
 
-        unique_recipient_ids = set(recipient_ids)
-        if len(unique_recipient_ids) > 100:
-            self._invalidate_unread_counts_cache(None)
-        else:
-            for recipient_id in unique_recipient_ids:
-                self._invalidate_unread_counts_cache(recipient_id)
         return len(rows)
 
     def _notification_exists(
@@ -4909,7 +4942,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 f"""
                 SELECT *
                 FROM {self._TASK_PROJECTS_TABLE}
-                {'' if include_inactive else 'WHERE is_active = 1'}
+                WHERE id NOT LIKE 'bsbf:%'
+                {'' if include_inactive else 'AND is_active = 1'}
                 ORDER BY is_active DESC, name ASC, created_at DESC
                 """
             ).fetchall()
@@ -4949,6 +4983,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
 
     def update_task_project(self, project_id: str, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
         normalized_id = _normalize_text(project_id)
+        if normalized_id.startswith("bsbf:"):
+            raise ValueError("Проекты строительства ведутся в 1С")
         if not normalized_id:
             return None
         updates: list[str] = []
@@ -5018,6 +5054,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     ) -> dict[str, Any]:
         name_text = _normalize_text(name)
         project_text = _normalize_text(project_id)
+        if project_text.startswith("bsbf:"):
+            raise ValueError("Для проектов строительства не создаются объекты задач")
         if not project_text:
             raise ValueError("project_id is required")
         if len(name_text) < 2:
@@ -5062,6 +5100,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         params: list[Any] = []
         if "project_id" in payload:
             project_text = _normalize_text(payload.get("project_id"))
+            if project_text.startswith("bsbf:"):
+                raise ValueError("Для проектов строительства не создаются объекты задач")
             if not project_text:
                 raise ValueError("project_id is required")
             updates.append("project_id = ?")
@@ -6040,25 +6080,9 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 announcement = candidate["row"]
                 announcement_id = _normalize_text(candidate.get("id"))
                 read_row = reads_by_announcement_id.get(announcement_id, {})
-                current_version = max(1, self._as_int(announcement.get("version"), 1))
-                is_author = normalized_viewer_id == self._as_int(announcement.get("author_user_id"))
-                seen_version = (
-                    current_version
-                    if is_author
-                    else self._as_int(read_row["seen_version"] if read_row else 0)
-                )
-                acknowledged_version = (
-                    current_version
-                    if is_author
-                    else self._as_int(read_row["acknowledged_version"] if read_row else 0)
-                )
-                requires_ack = bool(self._as_int(announcement.get("requires_ack")))
-                is_unread = seen_version < current_version
-                is_ack_pending = bool(
-                    requires_ack
-                    and acknowledged_version < current_version
-                    and not is_author
-                )
+                state = self._announcement_read_state(announcement, read_row, viewer_user_id=normalized_viewer_id)
+                is_unread = state["is_unread"]
+                is_ack_pending = state["is_ack_pending"]
                 if bool(unread_only) and not is_unread:
                     continue
                 pinned_until = self._parse_iso_datetime(announcement.get("pinned_until"))
@@ -6221,6 +6245,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 seen_version=current_version,
             )
             conn.commit()
+        self._invalidate_unread_counts_cache(self._as_int(user.get("id")))
         return True
 
     def acknowledge_announcement(self, *, announcement_id: str, user: dict[str, Any]) -> dict[str, Any]:
@@ -6249,6 +6274,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 acknowledged_at=now_iso,
             )
             conn.commit()
+        self._invalidate_unread_counts_cache(self._as_int(user.get("id")))
         return {
             "ok": True,
             "announcement_id": ann_id,
@@ -7560,6 +7586,10 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     assignee=target_assignee,
                 ):
                     raise PermissionError("Task cannot be assigned in the selected department")
+        if construction_task_projects.resolve_project(project_id, actor):
+            if object_id:
+                raise ValueError("Для проекта строительства объект задачи не требуется")
+            return
         with self._db_conn(write=False) as conn:
             validated_project_id, _ = self._validate_task_project_object(
                 conn,
@@ -7692,9 +7722,11 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             assignee_user_ids=normalized_assignee_ids,
             controller_user_id=controller_id,
         )
+        project = construction_task_projects.resolve_project(project_id, actor)
         db_started = time.perf_counter()
         with self._initial_task_documents(task_id, initial_attachments) as staged, self._db_conn(write=True) as conn:
             self._ensure_task_status_log_table(conn)
+            construction_task_projects.save_project(conn, project, now_iso)
             validated_project_id, validated_object_id = self._validate_task_project_object(
                 conn,
                 project_id=project_id,
@@ -7957,8 +7989,15 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if not normalized_id:
             return None
         actor_id = self._as_int(actor_user_id)
+        project = None
+        target = _normalize_text(payload.get("project_id"))
+        if target.startswith("bsbf:"):
+            with self._db_conn(write=False) as reader:
+                original = self._task_access_or_raise(reader, task_id=normalized_id, user_id=actor_id, is_admin=is_admin)
+            if original.get("project_id") != target:
+                project = construction_task_projects.resolve_project(target, user_service.get_by_id(actor_id) or {})
         with self._lock, self._connect() as conn:
-            if "due_at" in payload and self._uses_postgresql():
+            if ("due_at" in payload or target.startswith("bsbf:")) and self._uses_postgresql():
                 conn.execute("SELECT id FROM hub_tasks WHERE id = ? FOR UPDATE", (normalized_id,))
             task = self._task_access_or_raise(conn, task_id=normalized_id, user_id=actor_id, is_admin=is_admin)
             actor = user_service.get_by_id(actor_id) or {"id": actor_id, "role": "viewer"}
@@ -8004,6 +8043,9 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             effective_project_id = _normalize_text(payload.get("project_id")) if "project_id" in payload else _normalize_text(task.get("project_id"))
             effective_object_id = _normalize_text(payload.get("object_id")) if "object_id" in payload else _normalize_text(task.get("object_id"))
             if "project_id" in payload or "object_id" in payload:
+                if target.startswith("bsbf:") and target != task.get("project_id") and not project:
+                    raise ValueError("Проект задачи изменился. Обновите карточку")
+                construction_task_projects.save_project(conn, project, _utc_now_iso())
                 validated_project_id, validated_object_id = self._validate_task_project_object(
                     conn,
                     project_id=effective_project_id,
@@ -9376,6 +9418,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         allow_all_scope: bool = False,
         parent_task_id: Optional[str] = None,
         top_level_only: bool = False,
+        project_filters: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         safe_limit = self._coerce_limit(limit, default=100, minimum=1, maximum=500)
         safe_offset = max(0, self._as_int(offset, 0))
@@ -9408,6 +9451,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             normalized_scope == "my"
             and normalized_role_scope == "both"
             and not normalized_parent_task_id
+            and not project_filters
             and not bool(top_level_only)
             and not normalized_status
             and len(normalized_statuses) <= 1
@@ -9423,6 +9467,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         )
         tasks_cache_key: tuple[Any, ...] | None = None
         if cacheable_default:
+            tasks_generation = self._notification_generation(int(user_id))
             tasks_cache_key = (
                 int(user_id),
                 safe_limit,
@@ -9473,6 +9518,10 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         elif normalized_status:
             where_clauses.append("status = ?")
             params.append(normalized_status)
+        if project_filters:
+            placeholders = ", ".join("?" for _ in project_filters)
+            where_clauses.append(f"project_id IN ({placeholders})")
+            params.extend(project_filters)
         if normalized_parent_task_id:
             where_clauses.append("parent_task_id = ?")
             params.append(normalized_parent_task_id)
@@ -9508,15 +9557,6 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         elif normalized_focus_mode == "overdue":
             where_clauses.append("due_at IS NOT NULL AND due_at <> '' AND due_at < ? AND status <> 'done'")
             params.append(now_iso)
-        if normalized_scope == "department":
-            viewer = user_service.get_by_id(int(user_id)) or {"id": int(user_id), "role": "viewer"}
-            self._append_department_scope_visibility_clause(
-                user=viewer,
-                where_clauses=where_clauses,
-                params=params,
-                user_id=int(user_id),
-                delegate_owner_ids=delegate_owner_ids,
-            )
         where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
         sort_map = {
@@ -9535,24 +9575,24 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         tie_breaker = "updated_at DESC"
         if normalized_sort_by == "updated_at":
             tie_breaker = "id DESC"
+        elif normalized_scope == "department":
+            tie_breaker = "updated_at DESC, id DESC"
 
         with self._db_conn(write=False) as conn:
             scan_truncated = False
             if normalized_scope == "department":
-                viewer = user_service.get_by_id(int(user_id)) or {"id": int(user_id), "role": "viewer"}
-                visible_ids, scan_truncated = self._collect_department_scope_visible_task_ids(
+                visible_rows, total_count, scan_truncated = self._collect_department_scope_page(
                     conn,
-                    viewer=viewer,
-                    where_sql=where_sql,
+                    user_id=int(user_id),
+                    delegate_owner_ids=delegate_owner_ids,
+                    where_clauses=where_clauses,
                     params=params,
                     sort_expr=sort_expr,
                     normalized_sort_dir=normalized_sort_dir,
                     tie_breaker=tie_breaker,
-                    user_id=int(user_id),
+                    offset=safe_offset,
+                    limit=safe_limit,
                 )
-                total_count = len(visible_ids)
-                page_ids = visible_ids[safe_offset:safe_offset + safe_limit]
-                visible_rows = self._fetch_task_list_rows_by_ids(conn, page_ids)
             else:
                 rows = conn.execute(
                     f"""
@@ -9594,7 +9634,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 }
             else:
                 departments_by_id = {}
-            users_by_id = self._users_by_id()
+            users_by_id = self._users_by_id() if visible_rows else {}
             # Lean list: observer details stay detail-only; assignee names are needed by list cards.
             items = [
                 self._task_to_list_item(
@@ -9634,7 +9674,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             },
         }
         if tasks_cache_key is not None:
-            self._store_tasks_list_cache(tasks_cache_key, payload)
+            self._store_tasks_list_cache(tasks_cache_key, payload, tasks_generation)
         return payload
 
     def _can_act_as_assignee(self, task: dict[str, Any], user_id: int) -> bool:
@@ -10440,6 +10480,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         task_id: str,
         user_id: int,
         event_types: Optional[list[str]] = None,
+        last_comment_id: Optional[str] = None,
     ) -> int:
         normalized_task_id = _normalize_text(task_id)
         if not normalized_task_id:
@@ -10467,6 +10508,15 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         placeholders = ", ".join(["?"] * len(normalized_events))
         params: list[Any] = [int(user_id), _utc_now_iso(), int(user_id), normalized_task_id]
         params.extend(normalized_events)
+        # Recheck in the INSERT snapshot: a new comment and its notification
+        # can commit after the separate read marker was written.
+        comment_guard = ""
+        if last_comment_id is not None:
+            comment_guard = f"""
+                AND (SELECT id FROM {self._TASK_COMMENTS_TABLE}
+                     WHERE task_id = ? ORDER BY created_at DESC LIMIT 1) = ?
+            """
+            params.extend([normalized_task_id, last_comment_id])
         with self._lock, self._connect() as conn:
             conn.execute(
                 f"""
@@ -10477,6 +10527,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                   AND n.entity_type = 'task'
                   AND n.entity_id = ?
                   AND LOWER(n.event_type) IN ({placeholders})
+                  {comment_guard}
                 """,
                 tuple(params),
             )
@@ -10665,109 +10716,84 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             processed += 1
         return processed
 
-    def _invalidate_unread_counts_cache(self, user_id: int | None = None) -> None:
-        with self._unread_counts_cache_lock:
-            if user_id is None:
-                self._unread_counts_cache.clear()
-            else:
-                normalized = int(user_id)
-                stale_keys = [
-                    key for key in self._unread_counts_cache
-                    if (
-                        (isinstance(key, tuple) and key and int(key[0]) == normalized)
-                        or key == normalized
-                    )
-                ]
-                for key in stale_keys:
-                    self._unread_counts_cache.pop(key, None)
-        self._invalidate_notifications_poll_cache(user_id)
-        self._invalidate_dashboard_cache(user_id)
+    def _notification_generation(self, user_id: int) -> object:
+        with self._notification_cache_lock:
+            return self._notification_generations.setdefault(user_id, object())
 
-    def _invalidate_notifications_poll_cache(self, user_id: int | None = None) -> None:
-        with self._notifications_poll_cache_lock:
-            if user_id is None:
-                self._notifications_poll_cache.clear()
-                return
+    @staticmethod
+    def _evict_user(cache: dict, user_id: int | None) -> None:
+        if user_id is None:
+            cache.clear()
+        else:
             normalized = int(user_id)
-            stale_keys = [key for key in self._notifications_poll_cache if key[0] == normalized]
-            for key in stale_keys:
-                self._notifications_poll_cache.pop(key, None)
+            for key in [key for key in cache if key[0] == normalized]:
+                del cache[key]
 
-    def _get_cached_notifications_poll(self, cache_key: tuple[Any, ...]) -> dict[str, Any] | None:
-        now_mono = time.monotonic()
-        with self._notifications_poll_cache_lock:
-            cached = self._notifications_poll_cache.get(cache_key)
-            if cached is not None and (now_mono - cached[0]) < self._notifications_poll_cache_ttl_sec:
-                return copy.deepcopy(cached[1])
-        return None
-
-    def _store_notifications_poll_cache(self, cache_key: tuple[Any, ...], payload: dict[str, Any]) -> None:
-        with self._notifications_poll_cache_lock:
-            self._notifications_poll_cache[cache_key] = (time.monotonic(), copy.deepcopy(payload))
+    def _invalidate_unread_counts_cache(self, user_id: int | None = None) -> None:
+        with self._notification_cache_lock:
+            self._evict_user(self._unread_counts_cache, user_id)
+            self._evict_user(self._notifications_poll_cache, user_id)
+            self._invalidate_dashboard_cache(user_id)
 
     def _invalidate_dashboard_cache(self, user_id: int | None = None) -> None:
-        with self._dashboard_cache_lock:
-            if user_id is None:
-                self._dashboard_cache.clear()
-            else:
-                normalized = int(user_id)
-                stale_keys = [key for key in self._dashboard_cache if key[0] == normalized]
-                for key in stale_keys:
-                    self._dashboard_cache.pop(key, None)
-        self._invalidate_tasks_list_cache(user_id)
+        with self._notification_cache_lock:
+            self._evict_user(self._dashboard_cache, user_id)
+            self._invalidate_tasks_list_cache(user_id)
 
     def _invalidate_tasks_list_cache(self, user_id: int | None = None) -> None:
-        with self._tasks_list_cache_lock:
+        with self._notification_cache_lock, self._tasks_list_cache_lock:
             if user_id is None:
-                self._tasks_list_cache.clear()
+                self._notification_generations.clear()
             else:
-                normalized = int(user_id)
-                stale_keys = [key for key in self._tasks_list_cache if key[0] == normalized]
-                for key in stale_keys:
-                    self._tasks_list_cache.pop(key, None)
-        with self._department_scope_ids_cache_lock:
-            if user_id is None:
-                self._department_scope_ids_cache.clear()
-            else:
-                normalized = int(user_id)
-                stale_keys = [key for key in self._department_scope_ids_cache if key[0] == normalized]
-                for key in stale_keys:
-                    self._department_scope_ids_cache.pop(key, None)
+                self._notification_generations.pop(int(user_id), None)
+            self._evict_user(self._tasks_list_cache, user_id)
 
     def _get_cached_tasks_list(self, cache_key: tuple[Any, ...]) -> dict[str, Any] | None:
         now_mono = time.monotonic()
         with self._tasks_list_cache_lock:
             cached = self._tasks_list_cache.get(cache_key)
-            if cached is not None and (now_mono - cached[0]) < self._tasks_list_cache_ttl_sec:
-                return copy.deepcopy(cached[1])
+        # Writers replace the entire snapshot; copying it never requires the lock.
+        if cached is not None and (now_mono - cached[0]) < self._tasks_list_cache_ttl_sec:
+            return copy.deepcopy(cached[1])
         return None
 
-    def _store_tasks_list_cache(self, cache_key: tuple[Any, ...], payload: dict[str, Any]) -> None:
-        with self._tasks_list_cache_lock:
-            self._tasks_list_cache[cache_key] = (time.monotonic(), copy.deepcopy(payload))
+    def _store_tasks_list_cache(self, cache_key: tuple[Any, ...], payload: dict[str, Any], generation: object) -> None:
+        snapshot = copy.deepcopy(payload)
+        with self._notification_cache_lock, self._tasks_list_cache_lock:
+            if self._notification_generations.get(cache_key[0]) is generation:
+                self._tasks_list_cache[cache_key] = (time.monotonic(), snapshot)
 
-    def _get_cached_dashboard(
-        self, *, user_id: int, announcements_limit: int, tasks_limit: int
-    ) -> dict[str, Any] | None:
-        cache_key = (int(user_id), int(announcements_limit), int(tasks_limit))
-        now_mono = time.monotonic()
-        with self._dashboard_cache_lock:
-            cached = self._dashboard_cache.get(cache_key)
-            if cached is not None and (now_mono - cached[0]) < self._dashboard_cache_ttl_sec:
-                return copy.deepcopy(cached[1])
-        return None
-
-    def _store_dashboard_cache(
-        self,
-        *,
-        user_id: int,
-        announcements_limit: int,
-        tasks_limit: int,
-        payload: dict[str, Any],
-    ) -> None:
-        cache_key = (int(user_id), int(announcements_limit), int(tasks_limit))
-        with self._dashboard_cache_lock:
-            self._dashboard_cache[cache_key] = (time.monotonic(), copy.deepcopy(payload))
+    def _cached_notification_read(
+        self, cache: dict, ttl: float, key: tuple[Any, ...], generation: object, load: Callable[[], dict],
+    ) -> dict:
+        # The key includes the viewer and bell visibility flags. Reuse an
+        # unfinished read only within its generation, before taking a DB slot.
+        flight = (id(cache), key, generation)
+        with self._notification_cache_lock:
+            cached = cache.get(key)
+            if cached is None or time.monotonic() - cached[0] >= ttl:
+                cached = None
+                pending = self._notification_reads.get(flight)
+                leader = pending is None
+                if leader:
+                    pending = self._notification_reads[flight] = Future()
+        if cached is not None:
+            return copy.deepcopy(cached[1])
+        if not leader:
+            return copy.deepcopy(pending.result())
+        try:
+            snapshot = load()
+        except BaseException as exc:
+            with self._notification_cache_lock:
+                self._notification_reads.pop(flight)
+            pending.set_exception(exc)
+            raise
+        with self._notification_cache_lock:
+            self._notification_reads.pop(flight)
+            if self._notification_generations.get(key[0]) is generation:
+                cache[key] = (time.monotonic(), snapshot)
+        pending.set_result(snapshot)
+        return copy.deepcopy(snapshot)
 
     def _unread_counts_cache_bucket(self) -> tuple[int, int]:
         try:
@@ -10780,20 +10806,18 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         except Exception:
             return (1, 1)
 
-    def _get_cached_unread_counts(self, user_id: int) -> dict[str, int] | None:
-        normalized_user_id = int(user_id)
-        cache_key = (normalized_user_id, *self._unread_counts_cache_bucket())
-        now_mono = time.monotonic()
-        with self._unread_counts_cache_lock:
-            cached = self._unread_counts_cache.get(cache_key)
-            if cached is not None and (now_mono - cached[0]) < self._unread_counts_cache_ttl_sec:
-                return dict(cached[1])
-        return None
+    def _shared_unread_counts(
+        self, scope: tuple[int, ...], generation: object, announcements: dict | None = None,
+    ) -> dict[str, int]:
+        def load() -> dict[str, int]:
+            with self._db_conn(write=False) as conn:
+                return self._compute_unread_counts(
+                    conn, user_id=scope[0], announcements=announcements, read_visible=bool(scope[1]),
+                )
 
-    def _store_unread_counts_cache(self, user_id: int, counts: dict[str, int]) -> None:
-        cache_key = (int(user_id), *self._unread_counts_cache_bucket())
-        with self._unread_counts_cache_lock:
-            self._unread_counts_cache[cache_key] = (time.monotonic(), dict(counts))
+        return self._cached_notification_read(
+            self._unread_counts_cache, self._unread_counts_cache_ttl_sec, scope, generation, load,
+        )
 
     def _maybe_ensure_task_due_notifications_for_user(
         self,
@@ -10918,7 +10942,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         ).fetchone()
         return self._as_int(row["c"] if row else 0)
 
-    def _legacy_ordinary_chat_hub_exclusion_sql(self) -> tuple[str, list[Any]]:
+    def _legacy_ordinary_chat_hub_exclusion_sql(self, read_visible: bool | None = None) -> tuple[str, list[Any]]:
         """Exclude ordinary chat hub rows from bell unread/poll.
 
         Controlled only by CHAT_HUB_ORDINARY_READ_VISIBLE (not WRITE_ENABLED),
@@ -10931,7 +10955,9 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 ordinary_chat_hub_event_types_sql_list,
             )
 
-            if hub_ordinary_read_visible():
+            if read_visible is None:
+                read_visible = hub_ordinary_read_visible()
+            if read_visible:
                 return "", []
             ordinary_types = ordinary_chat_hub_event_types_sql_list()
         except Exception:
@@ -10947,25 +10973,27 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         )
         return clause, [str(item).lower() for item in ordinary_types]
 
-    def _hub_chat_ordinary_flags_payload(self) -> dict[str, Any]:
+    def _hub_chat_ordinary_flags_payload(self, scope: tuple[int, ...] | None = None) -> dict[str, Any]:
+        # A profile reload between key selection and SQL must not mix two
+        # visibility modes in a cached page or in its advertised flags.
+        _, read_visible, write_enabled = scope or (0, *self._unread_counts_cache_bucket())
         try:
-            from backend.chat.hub_bell_events import hub_ordinary_flags_snapshot
+            from backend.chat.latency_profile import hub_ordinary_flags_source
 
-            snapshot = hub_ordinary_flags_snapshot()
-            return {
-                "ordinary_write_enabled": bool(snapshot.get("ordinary_write_enabled")),
-                "ordinary_read_visible": bool(snapshot.get("ordinary_read_visible")),
-                "source": str(snapshot.get("source") or "env"),
-            }
+            source = str(hub_ordinary_flags_source() or "env")
         except Exception:
-            return {
-                "ordinary_write_enabled": True,
-                "ordinary_read_visible": True,
-                "source": "fallback",
-            }
+            source = "env"
+        return {
+            "ordinary_write_enabled": bool(write_enabled),
+            "ordinary_read_visible": bool(read_visible),
+            "source": source,
+        }
 
-    def _compute_unread_counts(self, conn: sqlite3.Connection, *, user_id: int) -> dict[str, int]:
-        exclude_sql, exclude_params = self._legacy_ordinary_chat_hub_exclusion_sql()
+    def _compute_unread_counts(
+        self, conn: sqlite3.Connection, *, user_id: int, announcements: dict | None = None,
+        read_visible: bool | None = None,
+    ) -> dict[str, int]:
+        exclude_sql, exclude_params = self._legacy_ordinary_chat_hub_exclusion_sql(read_visible)
         unread_notifications = conn.execute(
             f"""
             SELECT COUNT(*) AS c
@@ -10977,56 +11005,51 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             """,
             (int(user_id), int(user_id), *exclude_params),
         ).fetchone()
-        announcement_rows = conn.execute(f"SELECT {self._ANN_SELECT_COLUMNS} FROM {self._ANN_TABLE}").fetchall()
-        reads_by_announcement_id = self._load_announcement_reads_for_user(conn, user_id=int(user_id))
-        announcements_unread = 0
-        announcements_ack_pending = 0
-        now_utc = datetime.now(timezone.utc)
-        for row in announcement_rows:
-            announcement_id = _normalize_text(
-                row["id"] if not isinstance(row, dict) else row.get("id")
-            )
-            # Counts path: skip attachment payload; only unread/ack flags are needed.
-            item = self._build_announcement_item(
-                conn,
-                row,
-                viewer_user_id=int(user_id),
-                include_body=False,
-                read_row=reads_by_announcement_id.get(announcement_id, {}),
-                attachments_count=0,
-                include_attachments=False,
-                poll={},
-            )
-            if item is None or not item.get("is_active"):
-                continue
-            published_from = self._parse_iso_datetime(item.get("published_from"))
-            expires_at = self._parse_iso_datetime(item.get("expires_at"))
-            if published_from and published_from > now_utc:
-                continue
-            if expires_at and expires_at <= now_utc:
-                continue
-            announcements_unread += 1 if bool(item.get("is_unread")) else 0
-            announcements_ack_pending += 1 if bool(item.get("is_ack_pending")) else 0
-
-        task_metrics = self._compute_task_hub_unread_metrics(conn, user_id=int(user_id))
+        if announcements is None:
+            unread, pending = self._announcement_unread_counts(conn, user_id)
+        else:
+            # Dashboard already applied the viewer's audience and version rules.
+            unread = self._as_int(announcements.get("unread_total"))
+            pending = self._as_int(announcements.get("ack_pending_total"))
         return {
             "notifications_unread_total": self._as_int(unread_notifications["c"] if unread_notifications else 0),
-            "announcements_unread": announcements_unread,
-            "announcements_ack_pending": announcements_ack_pending,
-            **task_metrics,
+            "announcements_unread": unread,
+            "announcements_ack_pending": pending,
+            **self._compute_task_hub_unread_metrics(conn, user_id=int(user_id)),
         }
 
+    def _announcement_unread_counts(self, conn: sqlite3.Connection, user_id: int) -> tuple[int, int]:
+        # Read the viewer's versions with the same published rows as the feed.
+        # Keep audience and date checks in the shared ACL, without hydrating cards.
+        announcement_rows = conn.execute(
+            f"""
+            SELECT a.author_user_id, a.status, a.is_active, a.published_from, a.expires_at,
+                   a.audience_scope, a.audience_roles, a.audience_user_ids,
+                   a.audience_department_codes, a.audience_cities, a.requires_ack, a.version,
+                   r.seen_version, r.acknowledged_version
+            FROM {self._ANN_TABLE} a
+            LEFT JOIN {self._ANN_READS_TABLE} r ON r.announcement_id = a.id AND r.user_id = ?
+            WHERE a.status = 'published' AND a.is_active = 1
+            """,
+            (user_id,),
+        ).fetchall()
+        announcements_unread = 0
+        announcements_ack_pending = 0
+        for row in announcement_rows:
+            announcement = dict(row)
+            state = self._announcement_read_state(announcement, row, viewer_user_id=user_id)
+            if not (state["is_unread"] or state["is_ack_pending"]):
+                continue
+            if not self._announcement_is_visible_to_user(announcement, user_id=user_id):
+                continue
+            announcements_unread += int(state["is_unread"])
+            announcements_ack_pending += int(state["is_ack_pending"])
+        return announcements_unread, announcements_ack_pending
+
     def get_unread_counts(self, *, user_id: int) -> dict[str, Any]:
-        normalized_user_id = int(user_id)
-        cached_counts = self._get_cached_unread_counts(normalized_user_id)
-        if cached_counts is not None:
-            payload = dict(cached_counts)
-        else:
-            with self._db_conn(write=False) as conn:
-                counts = self._compute_unread_counts(conn, user_id=normalized_user_id)
-            self._store_unread_counts_cache(normalized_user_id, counts)
-            payload = dict(counts)
-        payload["hub_chat_ordinary"] = self._hub_chat_ordinary_flags_payload()
+        scope = (int(user_id), *self._unread_counts_cache_bucket())
+        payload = self._shared_unread_counts(scope, self._notification_generation(scope[0]))
+        payload["hub_chat_ordinary"] = self._hub_chat_ordinary_flags_payload(scope)
         return payload
 
     def poll_notifications(
@@ -11039,26 +11062,18 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     ) -> dict[str, Any]:
         safe_limit = self._coerce_limit(limit, default=50, minimum=1, maximum=200)
         since_text = _normalize_text(since)
-        normalized_user_id = int(user_id)
-        try:
-            from backend.chat.hub_bell_events import hub_ordinary_read_visible, hub_ordinary_write_enabled
-
-            ordinary_read_flag = int(bool(hub_ordinary_read_visible()))
-            ordinary_write_flag = int(bool(hub_ordinary_write_enabled()))
-        except Exception:
-            ordinary_read_flag = 1
-            ordinary_write_flag = 1
-        poll_cache_key = (
-            normalized_user_id,
-            since_text,
-            safe_limit,
-            int(bool(unread_only)),
-            ordinary_read_flag,
-            ordinary_write_flag,
+        scope = (int(user_id), *self._unread_counts_cache_bucket())
+        generation = self._notification_generation(scope[0])
+        return self._cached_notification_read(
+            self._notifications_poll_cache, self._notifications_poll_cache_ttl_sec,
+            (*scope, since_text, safe_limit, bool(unread_only)), generation,
+            lambda: self._load_notifications_poll(scope, generation, since_text, safe_limit, unread_only),
         )
-        cached_poll = self._get_cached_notifications_poll(poll_cache_key)
-        if cached_poll is not None:
-            return cached_poll
+
+    def _load_notifications_poll(
+        self, scope: tuple[int, ...], generation: object, since_text: str, safe_limit: int, unread_only: bool,
+    ) -> dict[str, Any]:
+        normalized_user_id = scope[0]
         params: list[Any] = [normalized_user_id, normalized_user_id]
         extra_where = ""
         if since_text:
@@ -11066,8 +11081,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             params.append(since_text)
         if unread_only:
             extra_where += " AND r.user_id IS NULL"
-        cached_counts = self._get_cached_unread_counts(normalized_user_id)
-        exclude_sql, exclude_params = self._legacy_ordinary_chat_hub_exclusion_sql()
+        exclude_sql, exclude_params = self._legacy_ordinary_chat_hub_exclusion_sql(bool(scope[1]))
         with self._db_conn(write=False) as conn:
             rows = conn.execute(
                 f"""
@@ -11082,38 +11096,32 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 """,
                 tuple([*params, *exclude_params, safe_limit]),
             ).fetchall()
-            counts = (
-                cached_counts
-                if cached_counts is not None
-                else self._compute_unread_counts(conn, user_id=normalized_user_id)
-            )
-
-        if cached_counts is None:
-            self._store_unread_counts_cache(normalized_user_id, counts)
-
-        payload = {
+        counts = self._shared_unread_counts(scope, generation)
+        return {
             "items": [dict(row) for row in rows],
             "since": since_text or None,
             "limit": safe_limit,
             "unread_only": bool(unread_only),
             "unread_counts": counts,
-            "hub_chat_ordinary": self._hub_chat_ordinary_flags_payload(),
+            "hub_chat_ordinary": self._hub_chat_ordinary_flags_payload(scope),
             "generated_at": _utc_now_iso(),
         }
-        self._store_notifications_poll_cache(poll_cache_key, payload)
-        return payload
 
     def get_dashboard(self, *, user_id: int, announcements_limit: int = 20, tasks_limit: int = 10) -> dict[str, Any]:
         safe_announcements_limit = max(1, min(100, int(announcements_limit or 20)))
         safe_tasks_limit = max(1, min(100, int(tasks_limit or 10)))
-        cached_dashboard = self._get_cached_dashboard(
-            user_id=int(user_id),
-            announcements_limit=safe_announcements_limit,
-            tasks_limit=safe_tasks_limit,
+        scope = (int(user_id), *self._unread_counts_cache_bucket())
+        generation = self._notification_generation(scope[0])
+        return self._cached_notification_read(
+            self._dashboard_cache, self._dashboard_cache_ttl_sec,
+            (*scope, safe_announcements_limit, safe_tasks_limit), generation,
+            lambda: self._load_dashboard(scope, generation, safe_announcements_limit, safe_tasks_limit),
         )
-        if cached_dashboard is not None:
-            return cached_dashboard
 
+    def _load_dashboard(
+        self, scope: tuple[int, ...], generation: object, safe_announcements_limit: int, safe_tasks_limit: int,
+    ) -> dict[str, Any]:
+        user_id = scope[0]
         # Sequential loads keep APP DB pool pressure linear under multi-VU polls.
         # Parallel ThreadPoolExecutor here previously amplified pool wait under 50+ sessions.
         announcements = self.list_announcements(
@@ -11137,36 +11145,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             logger.exception("Failed to embed absences_today into hub dashboard")
             absences_today = {"on": date.today().isoformat(), "count": 0, "items": []}
 
-        # Reuse announcement totals already computed by list_announcements to avoid a second
-        # full announcement scan inside get_unread_counts on cache miss.
-        cached_counts = self._get_cached_unread_counts(int(user_id))
-        if cached_counts is not None:
-            unread_counts = dict(cached_counts)
-        else:
-            with self._db_conn(write=False) as conn:
-                exclude_sql, exclude_params = self._legacy_ordinary_chat_hub_exclusion_sql()
-                unread_notifications = conn.execute(
-                    f"""
-                    SELECT COUNT(*) AS c
-                    FROM {self._NOTIF_TABLE} n
-                    LEFT JOIN {self._NOTIF_READS_TABLE} r
-                      ON r.notification_id = n.id AND r.user_id = ?
-                    WHERE (n.recipient_user_id IS NULL OR n.recipient_user_id = ?) AND r.user_id IS NULL
-                    {exclude_sql}
-                    """,
-                    (int(user_id), int(user_id), *exclude_params),
-                ).fetchone()
-                task_metrics = self._compute_task_hub_unread_metrics(conn, user_id=int(user_id))
-            unread_counts = {
-                "notifications_unread_total": self._as_int(
-                    unread_notifications["c"] if unread_notifications else 0
-                ),
-                "announcements_unread": self._as_int(announcements.get("unread_total")),
-                "announcements_ack_pending": self._as_int(announcements.get("ack_pending_total")),
-                **task_metrics,
-            }
-            self._store_unread_counts_cache(int(user_id), unread_counts)
-        payload = {
+        unread_counts = self._shared_unread_counts(scope, generation, announcements)
+        return {
             "generated_at": _utc_now_iso(),
             "announcements": announcements,
             "my_tasks": tasks,
@@ -11185,13 +11165,6 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 "absences_today": int(absences_today.get("count") or 0),
             },
         }
-        self._store_dashboard_cache(
-            user_id=int(user_id),
-            announcements_limit=safe_announcements_limit,
-            tasks_limit=safe_tasks_limit,
-            payload=payload,
-        )
-        return payload
 
 
 hub_service = HubService()

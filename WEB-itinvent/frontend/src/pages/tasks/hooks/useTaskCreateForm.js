@@ -33,24 +33,23 @@ function formatCreatedTasksNotice(count) {
 }
 
 export default function useTaskCreateForm({
+  projectFilter = '',
   isMobile,
   setError,
   setNotice,
   loadTasks,
   loadTaskMeta,
   loadTaskUserDirectories,
-  loadTaskUsers,
+  saveDirectoryEntry,
   controllers,
   departments,
   activeTaskProjects,
   taskEmailDeadlineDefaultHours,
   getAssigneeById,
-    resolveAssigneesByIds,
-    setObserverSearchInput,
-    clearAssigneeSearchResults,
-    createOpen: controlledCreateOpen,
+  resolveAssigneesByIds,
+  resetObservers,
+  createOpen: controlledCreateOpen,
   setCreateOpen: controlledSetCreateOpen,
-  editData,
 }) {
   const [internalCreateOpen, setInternalCreateOpen] = useState(false);
   const createOpen = controlledCreateOpen ?? internalCreateOpen;
@@ -76,10 +75,11 @@ export default function useTaskCreateForm({
       || String(item?.code || '').trim().toUpperCase() === 'GENERAL'
       || String(item?.name || '').trim().toLowerCase() === 'общие задачи'
     ));
-    return generalProject || activeTaskProjects[0] || null;
+    return generalProject || activeTaskProjects.find(p => !p.site_name) || null;
   }, [activeTaskProjects]);
 
-  const defaultCreateProjectId = String(defaultCreateProject?.id || '');
+  const constructionFilter = projectFilter.startsWith('bsbf:') ? projectFilter : '';
+  const defaultCreateProjectId = constructionFilter || String(defaultCreateProject?.id || '');
   const effectiveCreateProjectId = String(createData.project_id || defaultCreateProjectId || '').trim();
 
   const effectiveCreateProject = useMemo(
@@ -129,14 +129,20 @@ export default function useTaskCreateForm({
     return `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
   }, [selectedCreateAssignees]);
 
+  // A blank form follows the list filter. Pin the project once a draft has content.
+  const hasDraft = Boolean(createData.title || createDescriptionPreview || createData.description
+    || createData.assignee_user_ids?.length || createFiles.length || createChecklistItems.length
+    || createData.controller_user_id || createData.observer_user_ids?.length || createData.due_at);
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!createOpen || createData.project_id || !defaultCreateProjectId) return;
-    setCreateData((prev) => (
-      prev.project_id
-        ? prev
-        : { ...prev, project_id: defaultCreateProjectId }
-    ));
-  }, [createData.project_id, createOpen, defaultCreateProjectId]);
+    const closing = wasOpen.current && !createOpen;
+    wasOpen.current = createOpen;
+    if (closing && !hasDraft && !createDescriptionRef.current && createData.project_id.startsWith('bsbf:')) {
+      setCreateData(prev => ({ ...prev, project_id: '', object_id: '' }));
+    } else if ((createOpen || closing) && (hasDraft || createDescriptionRef.current) && !createData.project_id && defaultCreateProjectId) {
+      setCreateData(prev => prev.project_id ? prev : { ...prev, project_id: defaultCreateProjectId });
+    }
+  }, [createData.project_id, createOpen, defaultCreateProjectId, hasDraft]);
 
   useEffect(() => {
     if (!createOpen) return;
@@ -147,14 +153,11 @@ export default function useTaskCreateForm({
   }, [controllers.length, createOpen, loadTaskMeta, loadTaskUserDirectories]);
 
   useEffect(() => {
-    const ids = [
-      ...(Array.isArray(editData?.assignee_user_ids) ? editData.assignee_user_ids : []),
-      ...(Array.isArray(createData.assignee_user_ids) ? createData.assignee_user_ids : []),
-    ].filter(Boolean);
-    if (ids.length) {
+    const ids = createData.assignee_user_ids;
+    if (ids?.length) {
       void resolveAssigneesByIds(ids);
     }
-  }, [createData.assignee_user_ids, editData?.assignee_user_ids, resolveAssigneesByIds]);
+  }, [createData.assignee_user_ids, resolveAssigneesByIds]);
 
   const handleCreateDescriptionDraftChange = useCallback((value) => {
     createDescriptionRef.current = String(value || '');
@@ -235,10 +238,7 @@ export default function useTaskCreateForm({
       // Режим имеет смысл только при 2+ исполнителях; при меньшем числе сбрасываем на «одна задача».
       assignment_mode: normalizedIds.length >= 2 ? prev.assignment_mode : 'shared',
     }));
-    if (normalizedIds.length) {
-      void resolveAssigneesByIds(normalizedIds);
-    }
-  }, [resolveAssigneesByIds]);
+  }, []);
 
   const handleClearCreateAssignees = useCallback(() => {
     setCreateData((prev) => ({ ...prev, assignee_user_ids: [], assignment_mode: 'shared' }));
@@ -263,12 +263,11 @@ export default function useTaskCreateForm({
       ...prev,
       observer_user_ids: normalizedIds,
     }));
-    setObserverSearchInput('');
-    clearAssigneeSearchResults();
+    resetObservers();
     if (normalizedIds.length) {
       void resolveAssigneesByIds(normalizedIds);
     }
-  }, [clearAssigneeSearchResults, resolveAssigneesByIds, setObserverSearchInput]);
+  }, [resolveAssigneesByIds, resetObservers]);
 
   const handleClearCreateObservers = useCallback(() => {
     setCreateData((prev) => ({ ...prev, observer_user_ids: [] }));
@@ -303,8 +302,8 @@ export default function useTaskCreateForm({
         description: '',
         is_active: true,
       });
+      saveDirectoryEntry('projects', created);
       setCreateProjectName('');
-      await loadTaskUsers({ force: true });
       setCreateData((prev) => ({
         ...prev,
         project_id: String(created?.id || prev.project_id || ''),
@@ -316,7 +315,7 @@ export default function useTaskCreateForm({
     } finally {
       setCreateProjectSaving(false);
     }
-  }, [createProjectName, createProjectSaving, loadTaskUsers, setError]);
+  }, [createProjectName, createProjectSaving, saveDirectoryEntry, setError]);
 
   const handleAddCreateFiles = useCallback((fileList) => {
     const nextFiles = Array.from(fileList || []).filter(Boolean);
@@ -380,6 +379,7 @@ export default function useTaskCreateForm({
       String(createData.title || '').trim().length < 3
       || assigneeIds.length === 0
       || !projectId
+      || (projectId.startsWith('bsbf:') && !effectiveCreateProject)
       || !String(createData.protocol_date || '').trim()
     ) return;
     setCreateSaving(true);
@@ -466,7 +466,7 @@ export default function useTaskCreateForm({
       setCreateMobileSheet('');
       setCreateDescriptionPreview('');
       setCreateOptionalSections(createEmptyOptionalSections());
-      setCreateData(createInitialTaskDraft(defaultCreateProjectId));
+      setCreateData(createInitialTaskDraft());
       createDescriptionRef.current = '';
       setCreateFiles([]);
       setCreateChecklistItems([]);

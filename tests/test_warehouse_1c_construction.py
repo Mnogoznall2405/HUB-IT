@@ -224,6 +224,61 @@ def test_snapshot_store_serves_previous_data_after_refresh_error():
     assert "temporarily unavailable" in stale_cache["last_error"]
 
 
+@pytest.mark.parametrize("with_snapshot", [False, True])
+def test_concurrent_refresh_failure_is_shared_and_retry_recovers(with_snapshot):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    participants = 8
+    ready = threading.Barrier(participants)
+    entered = threading.Event()
+    callers = set()
+    now = 0.0
+    attempts = 0
+    offline = False
+
+    def clock():
+        if offline:
+            callers.add(threading.get_ident())
+            if len(callers) == participants:
+                entered.set()
+        return now
+
+    def load(_):
+        nonlocal attempts
+        if offline:
+            attempts += 1
+            assert entered.wait(5)
+            raise RuntimeError("offline")
+        return {"items": [now]}
+
+    store = ConstructionSnapshotStore(clock=clock, ttl_seconds=1, loader=load)
+    if with_snapshot:
+        store.get(None)
+    now = 2.0
+    offline = True
+
+    def read(_):
+        ready.wait(timeout=5)
+        if not with_snapshot:
+            with pytest.raises(RuntimeError, match="offline"):
+                store.get(None)
+            return
+        data, cache = store.get(None)
+        assert data["items"] == [0.0]
+        assert cache["state"] == "stale"
+        assert cache["last_error"] == "offline"
+        return cache["coalesced"]
+
+    with ThreadPoolExecutor(max_workers=participants) as pool:
+        results = list(pool.map(read, range(participants)))
+    assert attempts == 1
+    if with_snapshot:
+        assert sum(results) == participants - 1
+    offline = False
+    assert store.get(None)[0]["items"] == [2.0]
+
+
 def test_force_refresh_bypasses_fresh_ttl_once():
     calls = [0]
 
@@ -508,25 +563,48 @@ def test_bsbf_keeps_history_and_enables_work_only_for_saved_projects(monkeypatch
         return {"employee_code": code, "full_name": "Сотрудник " + code}
 
     monkeypatch.setattr(construction_api, "_resolve_person", employee)
-    roles = ["project_lead", "pto_manager", "umto_coordinator", "chief_project_engineer", "site_manager"]
+    roles = ["project_lead", "pto_manager", "umto_coordinator", "site_manager"]
     payload.update(groups=updated["groups"], expected_updated_at=updated["updated_at"],
                    roles=[{"role_key": key, "employee_code": f"E{i}"} for i, key in enumerate(roles)])
     endpoint = "/construction/management/objects/bsbf-10"
+    for item in payload["groups"]:
+        item["chief_engineer_code"] = "E-GIP" if item["group_ref"] == GROUP_ONE else None
+        item["handed_over"] = item["group_ref"] == GROUP_TWO
     saved = client.put(endpoint, json=payload)
     assert saved.status_code == 200
+    assert client.put(endpoint, json=payload).status_code == 409
+    assert client.put(endpoint, json={**payload, "roles": [{"role_key": "chief_project_engineer", "employee_code": "X"}]}).status_code == 422
     for group in (GROUP_ONE, GROUP_TWO):
         direction = client.get(root + "/directions/" + group).json()
         assert direction["managed"]
-        assert [m["employee_code"] for m in direction["object_team"] if m["role_key"] == "site_manager"] == ["E4"]
+        assert [m["employee_code"] for m in direction["object_team"] if m["role_key"] == "site_manager"] == ["E3"]
+        assert direction["handed_over"] == (group == GROUP_TWO)
+        if group == GROUP_ONE:
+            assert direction["chief_engineer"]["employee_code"] == "E-GIP"
+            assert direction["chief_engineer"]["group_ref"] == GROUP_ONE
+        else:
+            assert direction["chief_engineer"] is None
+            assert not any(h["group_ref"] for h in direction["role_history"])
+    payload["groups"] = [{"group_ref": ref} for ref in (GROUP_ONE, GROUP_TWO)]
+    # A previous site-wide engineer remains in the site archive, never in project history.
+    detail = construction_api._resolve_object_detail("bsbf-10")
+    from backend.models.construction import ConstructionTeamMember
+    detail.role_history.append(ConstructionTeamMember(
+        role_key="chief_project_engineer", employee_code="OLD", full_name="Предыдущий ГИП",
+    ))
+    assert all(t.employee_code != "OLD" for t in construction_api._direction_detail(detail, GROUP_ONE).role_history)
     # Partial edits from older clients must not clear the new site-wide role.
     payload.update(expected_updated_at=saved.json()["updated_at"], roles=payload["roles"][:-1])
     saved = client.put(endpoint, json=payload)
-    assert len(saved.json()["team"]) == 5
+    assert len(saved.json()["team"]) == 4
+    actual = {t["group_ref"]: t for t in client.get(root).json()["groups"]}
+    assert actual[GROUP_ONE]["chief_engineer"]["employee_code"] == "E-GIP"
+    assert actual[GROUP_TWO]["handed_over"]
     payload.update(expected_updated_at=saved.json()["updated_at"],
                    roles=[{"role_key": "site_manager", "employee_code": "E5"}])
     saved = client.put(endpoint, json=payload)
     assert [m["employee_code"] for m in saved.json()["team"] if m["role_key"] == "site_manager"] == ["E5"]
-    assert any(m["employee_code"] == "E4" and m["valid_to"] for m in client.get(root).json()["role_history"])
+    assert any(m["employee_code"] == "E3" and m["valid_to"] for m in client.get(root).json()["role_history"])
 
 
 @pytest.fixture

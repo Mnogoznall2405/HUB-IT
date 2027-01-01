@@ -6,17 +6,46 @@ export const OBJECT_TEAM_ROLES = [
   { key: 'site_manager', label: 'Начальник участка', hint: 'Руководит работами на площадке' },
 ];
 
+// The separate IT objects module still uses the original object-level role set.
+export const SITE_TEAM_ROLES = OBJECT_TEAM_ROLES.filter(({ key }) => key !== 'chief_project_engineer');
+
+export const projectTitle = group => group.group_name?.replace(/^Проект "(.+)"$/u, '$1') || group.group_ref;
+
 export const EMPTY_FILTER_VALUE = '__empty__';
+
+export const REQUEST_STAGES = [
+  ['draft', 'Черновик'],
+  ['created', 'Заявка создана'],
+  ['assigned', 'Назначен закупщик'],
+  ['ordered', 'Заказано поставщику'],
+  ['reserved', 'Зарезервировано'],
+  ['movement_planned', 'Перемещение запланировано'],
+  ['fulfilled', 'Доставлено на склад'],
+  ['cancelled', 'Отменено'],
+  ['needs_review', 'Требует проверки'],
+];
+
+const dateFormat = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const dateTimeFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+
+export const formatConstructionDate = (value, withTime = false) => {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return String(value);
+  return (withTime ? dateTimeFormat : dateFormat).format(parsed);
+};
 
 export const OBJECT_PAGE_TABS = [
   ['overview', 'Обзор'],
   ['directions', 'Проекты'],
+  ['tasks', 'Задачи'],
   ['structure', 'Структура'],
 ];
 
 export const DIRECTION_PAGE_TABS = [
   ['overview', 'Обзор'],
   ['work', 'Ход работ'],
+  ['tasks', 'Задачи'],
   ['requests', 'Заявки'],
   ['supply', 'Снабжение'],
   ['structure', 'Структура'],

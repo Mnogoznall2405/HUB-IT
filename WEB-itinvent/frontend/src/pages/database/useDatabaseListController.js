@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 
+import { usePreferences } from '../../contexts/PreferencesContext';
 import { settingsAPI } from '../../api/client';
 import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
 import {
   DATA_MODE_CONSUMABLES,
   DATA_MODE_EQUIPMENT,
-  toInvNo,
 } from './equipmentModel';
 import { normalizeDbId } from './databaseRecordModel';
 import {
@@ -46,9 +46,7 @@ import {
 } from './useDatabaseEquipmentData';
 import { useDatabaseEquipmentInfiniteScroll } from './useDatabaseEquipmentInfiniteScroll';
 import {
-  flushPersistBranchFilters,
   getBranchForDatabase,
-  mergeServerBranchFilters,
   resolveValidatedBranch,
   schedulePersistBranchFilters,
   setBranchForDatabase,
@@ -84,7 +82,6 @@ const cloneUiSnapshot = (snapshot) => ({
 // equipment data with infinite scroll, selection/expansion state, recents and
 // per-mode UI snapshots. Consumed by the page composer.
 export function useDatabaseListController({
-  canViewWarehouse1C,
   dbName,
   currentDb,
   databaseReady,
@@ -131,7 +128,6 @@ export function useDatabaseListController({
     notifyDatabaseError,
   });
   const {
-    initialLoading,
     modeLoading,
     equipmentTypes,
     branches,
@@ -142,31 +138,10 @@ export function useDatabaseListController({
     loadingMoreEquipment,
     loadedCount,
     serverTotal,
-    setAllEquipment,
-    fetchAllEquipment,
     refreshCurrentDbData,
     resetAllModeData,
     switchDataMode,
-    notifyDataVersion,
   } = equipmentData;
-
-  // Prefetch the heaviest lazy chunks once first data renders — Vite dedupes
-  // the import, so opening the dialogs later doesn't wait for the chunk.
-  const didPrefetchDialogsRef = useRef(false);
-  useEffect(() => {
-    if (didPrefetchDialogsRef.current || !allEquipment || !Object.keys(allEquipment).length) return;
-    didPrefetchDialogsRef.current = true;
-    const prefetch = () => {
-      void import('./EquipmentDetailDialog');
-      void import('./EmployeeEquipmentDialog');
-    };
-    if (typeof window.requestIdleCallback === 'function') {
-      const id = window.requestIdleCallback(prefetch, { timeout: 4000 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const timer = setTimeout(prefetch, 2000);
-    return () => clearTimeout(timer);
-  }, [allEquipment]);
 
   const search = useDatabaseSearch({
     allEquipment,
@@ -253,16 +228,6 @@ export function useDatabaseListController({
     uiSnapshot: serializeDatabaseUiSnapshot(captureUiSnapshot()),
   }), [captureUiSnapshot]);
 
-  const applyPersistedBranchForDatabase = useCallback((databaseId, availableBranches = branches) => {
-    const dbId = normalizeDbId(databaseId);
-    if (!dbId) {
-      setSelectedBranch('');
-      return;
-    }
-    const persistedBranch = getBranchForDatabase(dbId);
-    setSelectedBranch(resolveValidatedBranch(persistedBranch, availableBranches));
-  }, [branches]);
-
   const handleDataModeChange = useCallback((_, nextMode) => {
     if (nextMode === dataMode) return;
 
@@ -293,35 +258,13 @@ export function useDatabaseListController({
     };
   }, [applyUiSnapshot, dataMode, refreshCurrentDbData, resetAllModeData]);
 
+  // PreferencesProvider synchronizes the per-account branch cache on startup
+  // and auth changes. Revalidate it against this catalogue's directory only.
+  const { preferences } = usePreferences();
   useEffect(() => {
-    if (!dbName) return;
-    applyPersistedBranchForDatabase(dbName, branches);
-  }, [applyPersistedBranchForDatabase, branches, dbName]);
-
-  useEffect(() => {
-    const syncBranchFiltersFromServer = async () => {
-      if (!localStorage.getItem('user')) return;
-      try {
-        const data = await settingsAPI.getMySettings({ suppressAuthRequired: true });
-        mergeServerBranchFilters(data?.database_branch_filters);
-        if (dbName) {
-          applyPersistedBranchForDatabase(dbName, branches);
-        }
-      } catch (error) {
-        console.error('Failed to sync database branch filters:', error);
-      }
-    };
-
-    void syncBranchFiltersFromServer();
-    const handleAuthChanged = () => {
-      void syncBranchFiltersFromServer();
-    };
-    window.addEventListener('auth-changed', handleAuthChanged);
-    return () => {
-      window.removeEventListener('auth-changed', handleAuthChanged);
-      flushPersistBranchFilters();
-    };
-  }, [applyPersistedBranchForDatabase, branches, dbName]);
+    const dbId = normalizeDbId(dbName);
+    setSelectedBranch(dbId ? resolveValidatedBranch(getBranchForDatabase(dbId), branches) : '');
+  }, [dbName, branches, preferences.database_branch_filters]);
 
   // «Без фото» / «С фото»: клиентский фильтр поверх уже загруженных строк.
   // Только режим оборудования — у расходников photo_count нет вовсе.
@@ -406,7 +349,7 @@ export function useDatabaseListController({
     enabled: databaseReady && !isConsumablesMode,
     dbName: actCatalog,
   });
-  const { refreshRecentCards, touchRecentCard } = recentCards;
+  const { refreshRecentCards } = recentCards;
   const { refreshRecentActs, touchRecentAct } = recentActs;
   const [seededAct, setSeededAct] = useState(null);
   useEffect(() => { setSeededAct(null); }, [actCatalog]);

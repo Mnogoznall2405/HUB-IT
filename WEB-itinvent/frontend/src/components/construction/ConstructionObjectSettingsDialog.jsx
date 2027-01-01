@@ -6,6 +6,8 @@ import {
   Box,
   Button,
   CircularProgress,
+  Checkbox,
+  FormControlLabel,
   Dialog,
   DialogActions,
   DialogContent,
@@ -18,7 +20,7 @@ import {
 } from '@mui/material';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
 import { constructionAPI } from '../../api/construction';
-import { OBJECT_TEAM_ROLES, roleLabel } from './constructionShared';
+import { SITE_TEAM_ROLES, roleLabel, projectTitle } from './constructionShared';
 import { useConstructionWorkLeaveGuard } from './useConstructionWorkLeaveGuard';
 
 
@@ -37,11 +39,18 @@ const formatDate = (value) => {
 
 const settingsPayload = (name, groups, roles) => ({
   name: name.trim(),
-  groups: groups.map(({ group_ref, group_name }) => ({ group_ref, group_name: group_name || '' })),
-  roles: OBJECT_TEAM_ROLES.map(({ key }) => ({ role_key: key, employee_code: roles[key]?.employee_code || null })),
+  groups: groups.map(({ group_ref, group_name, chief_engineer, handed_over, originalCode, originalStatus }) => {
+    const code = chief_engineer?.employee_code || null;
+    return {
+      group_ref, group_name: group_name || '',
+      ...(code !== originalCode && { chief_engineer_code: code }),
+      ...(Boolean(handed_over) !== originalStatus && { handed_over: Boolean(handed_over) }),
+    };
+  }),
+  roles: SITE_TEAM_ROLES.map(({ key }) => ({ role_key: key, employee_code: roles[key]?.employee_code || null })),
 });
 
-export function EmployeeSelect({ label, value, onChange, disabled, search = constructionAPI.searchEmployees }) {
+export function EmployeeSelect({ label, value, onChange, disabled, project = false, search = constructionAPI.searchEmployees }) {
   const [inputValue, setInputValue] = useState(value?.full_name || '');
   const [options, setOptions] = useState(value ? [value] : []);
   const [loading, setLoading] = useState(false);
@@ -121,10 +130,11 @@ export function EmployeeSelect({ label, value, onChange, disabled, search = cons
       renderInput={(params) => (
         <TextField
           {...params}
-          label={label}
+          label={project ? 'ГИП' : label}
+          inputProps={project ? { ...params.inputProps, 'aria-label': label } : params.inputProps}
           placeholder="Начните вводить ФИО"
           error={Boolean(searchError)}
-          helperText={searchError || (value ? [value.position, value.department].filter(Boolean).join(' · ') || 'Сотрудник выбран' : 'Выберите сотрудника из справочника')}
+          helperText={searchError || (!project && value ? [value.position, value.department].filter(Boolean).join(' · ') || 'Сотрудник выбран' : project ? '' : 'Выберите сотрудника из справочника')}
           InputProps={{
             ...params.InputProps,
             endAdornment: (
@@ -190,7 +200,9 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
             ? sourceItem.source_groups
             : sourceItem.object_ref ? [{ group_ref: sourceItem.object_ref, group_name: sourceItem.name }] : [])
           : [];
-        const selectedGroups = managed?.groups?.length ? managed.groups : fallbackGroups;
+        const selectedGroups = (managed?.groups?.length ? managed.groups : fallbackGroups).map(group => ({
+          ...group, originalCode: group.chief_engineer?.employee_code || null, originalStatus: Boolean(group.handed_over),
+        }));
         const selectedRoles = {};
         (managed?.team || sourceItem?.team || []).forEach((member) => {
           selectedRoles[member.role_key] = member;
@@ -234,6 +246,8 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
     () => (context?.objects || []).find((entry) => entry.id === item?.managed_object_id),
     [context?.objects, item?.managed_object_id],
   );
+  const updateProject = (ref, changes) => setGroups(current =>
+    current.map(group => group.group_ref === ref ? { ...group, ...changes } : group));
   const handleSave = async () => {
     if (!context || loading || saving) return;
     const normalizedName = name.trim();
@@ -282,13 +296,38 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
         <Stack spacing={2}>
           {error ? <Alert severity="error" action={!context && !loading ? <Button onClick={requestReload}>Повторить</Button> : conflict ? <Button onClick={requestReload}>Обновить настройки</Button> : undefined}>{error}</Alert> : null}
           <TextField fullWidth label="Площадка" value={name} InputProps={{ readOnly: true }} />
-          <Box>
-            <Typography variant="subtitle2">Проекты из 1С 3.0</Typography>
-            {groups.map((group) => (
-              <Typography variant="body2" key={group.group_ref}>{group.group_name}</Typography>
+          <Stack spacing={1.5}>
+            <Typography component="h2" variant="subtitle1" fontWeight={700}>Главные инженеры проектов</Typography>
+            {groups.map(group => (
+              <Box key={group.group_ref} sx={{
+                display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr) auto', md: 'minmax(0, 1fr) minmax(0, 1.5fr) auto' },
+                alignItems: 'start', gap: 1, borderTop: '1px solid', borderColor: 'divider', pt: 1.5,
+              }}>
+                <Typography variant="body2" fontWeight={600} sx={{ pt: 1.25, overflowWrap: 'anywhere' }}>
+                  {projectTitle(group)}
+                </Typography>
+                <Box sx={{ gridColumn: { xs: '1 / -1', md: '2' }, gridRow: { xs: 2, md: 1 }, minWidth: 0 }}>
+                  <EmployeeSelect
+                    label={'ГИП · ' + projectTitle(group)}
+                    value={group.chief_engineer || null}
+                    onChange={chief_engineer => updateProject(group.group_ref, { chief_engineer })}
+                    disabled={loading || saving || !context}
+                    project
+                  />
+                </Box>
+                <FormControlLabel
+                  sx={{ m: 0, gridColumn: { xs: 2, md: 3 }, gridRow: 1 }}
+                  label="Сдан"
+                  control={<Checkbox
+                    inputProps={{ 'aria-label': 'Сдан · ' + projectTitle(group) }}
+                    checked={Boolean(group.handed_over)}
+                    onChange={e => updateProject(group.group_ref, { handed_over: e.target.checked })}
+                    disabled={loading || saving || !context}
+                  />}
+                />
+              </Box>
             ))}
-          </Box>
-
+          </Stack>
           <Divider />
           <Box>
             <Typography variant="subtitle1" fontWeight={850}>Постоянная команда площадки</Typography>
@@ -303,7 +342,7 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
               gap: 1.5,
             }}
           >
-            {OBJECT_TEAM_ROLES.map((role) => (
+            {SITE_TEAM_ROLES.map((role) => (
               <EmployeeSelect
                 key={role.key}
                 label={role.label}
@@ -321,8 +360,9 @@ export default function ConstructionObjectSettingsDialog({ open, item, onClose, 
               </Typography>
               <Stack spacing={0.75} sx={{ pt: 0.75 }}>
                 {currentObject.role_history.map((entry, index) => (
-                  <Box key={`${entry.role_key}-${entry.employee_code}-${entry.valid_from || index}`}>
+                  <Box key={`${entry.group_ref}-${entry.role_key}-${entry.employee_code}-${entry.valid_from || index}`}>
                     <Typography variant="body2" fontWeight={750}>
+                      {entry.group_ref && (groups.find(g => g.group_ref === entry.group_ref)?.group_name || 'Проект') + ' · '}
                       {roleLabel(entry.role_key)} · {entry.full_name}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">

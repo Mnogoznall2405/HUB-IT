@@ -784,21 +784,31 @@ class ChatThreadReadStore:
         own_ids = [message.id for message in messages if message.sender_user_id == current_user_id]
         if not own_ids and not include_viewer:
             return [], {}, {}
-        member_ids = list(session.scalars(
-            select(ChatMember.user_id).where(
+        # Keep active members without a cursor. Only the viewer cursor is
+        # needed for an incoming-only page, even in a very large group.
+        state = ChatConversationUserState
+        conditions = [
+            state.conversation_id == ChatMember.conversation_id,
+            state.user_id == ChatMember.user_id,
+        ]
+        if not own_ids:
+            conditions.append(state.user_id == current_user_id)
+        rows = session.execute(
+            select(ChatMember.user_id, state)
+            .select_from(ChatMember)
+            .outerjoin(state, and_(*conditions))
+            .where(
                 ChatMember.conversation_id == conversation_id,
                 ChatMember.left_at.is_(None),
                 ChatMember.user_id > 0,
             )
-        ))
-        state_ids = member_ids if own_ids else [current_user_id]
-        states = session.scalars(
-            select(ChatConversationUserState).where(
-                ChatConversationUserState.conversation_id == conversation_id,
-                ChatConversationUserState.user_id.in_(state_ids),
-            )
         )
-        states_by_user_id = {item.user_id: item for item in states}
+        member_ids = []
+        states_by_user_id = {}
+        for uid, cursor in rows:
+            member_ids.append(uid)
+            if cursor is not None:
+                states_by_user_id[uid] = cursor
         reads_by_message_id = {}
         if own_ids and member_ids:
             # A page can have thousands of exact receipts. No identity-map entries

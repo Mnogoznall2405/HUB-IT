@@ -78,6 +78,7 @@ export function TaskActivityTabs({
   commentInputRef,
   onTabChange,
   comments,
+  onCommentsVisible,
   commentsCount,
   attachments,
   discussionFiles = null,
@@ -120,6 +121,10 @@ export function TaskActivityTabs({
     if (effectiveActiveTab !== 'comments' || !commentsRef.current) return;
     commentsRef.current.scrollTop = commentsRef.current.scrollHeight;
   }, [effectiveActiveTab, comments]);
+
+  useEffect(() => {
+    if (effectiveActiveTab === 'comments' && comments.length) void onCommentsVisible?.();
+  }, [effectiveActiveTab, comments, onCommentsVisible]);
 
   return (
     <Box

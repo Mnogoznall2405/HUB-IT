@@ -1,4 +1,5 @@
-import { useCallback, useEffect } from 'react';
+import { useEffect } from 'react';
+import { useEventCallback } from '@mui/material/utils';
 
 import { getMailRecentHydration } from '../../lib/mailRecentCache';
 import { peekSWRCache, setSWRCache } from '../../lib/swrCache';
@@ -22,7 +23,7 @@ export default function useMailRecentListHydration({
   peekListCache = peekSWRCache,
   writeListCache = setSWRCache,
 } = {}) {
-  const hydrateFromRecentCache = useCallback(() => {
+  const hydrateFromRecentCache = useEventCallback(() => {
     const hydration = getRecentHydration({
       scope: mailCacheScope,
       contextKey: currentListContextKey,
@@ -78,18 +79,13 @@ export default function useMailRecentListHydration({
     }
     setRecentHydratedScope(mailCacheScope);
     return true;
-    // Keep the original Mail.jsx identity: extra setter/ref churn must not rehydrate.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    currentListCacheKey,
-    currentListContextKey,
-    mailCacheScope,
-    recentHydratedScope,
-  ]);
+  });
 
+  // The context serializes the cache key. Rebuilt filters and hydration state
+  // must not replay a local snapshot over a newer server response.
   useEffect(() => {
     hydrateFromRecentCache();
-  }, [hydrateFromRecentCache]);
+  }, [currentListContextKey, mailCacheScope, hydrateFromRecentCache]);
 
   return hydrateFromRecentCache;
 }

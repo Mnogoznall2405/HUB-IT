@@ -47,6 +47,7 @@ import { TourButton } from '../components/tours/TourProvider';
 import AboutHubPromoCard from '../components/about/AboutHubPromoCard';
 import DayBrief from '../components/dashboard/DayBrief';
 import { hubDashboardAPI } from '../api/hubDashboard';
+import { hubNotificationsAPI } from '../api/hubNotifications';
 import { chatNotificationsAPI } from '../api/chatNotifications';
 import { mailNotificationsAPI } from '../api/mailNotifications';
 import { docflowAPI } from '../api/docflow';
@@ -380,6 +381,7 @@ function TaskQueueRow({ task, perspective, onClick, returnFocusId = '' }) {
 function CommunicationRow({ icon, title, secondary, count, unavailable = false, onClick }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
+  const pending = !unavailable && count == null;
   const hasUnread = !unavailable && Number(count || 0) > 0;
   return (
     <ButtonBase
@@ -405,11 +407,11 @@ function CommunicationRow({ icon, title, secondary, count, unavailable = false, 
         <Box sx={{ minWidth: 0, flex: 1 }}>
           <Typography variant="body2" sx={{ fontWeight: 800 }}>{title}</Typography>
           <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
-            {secondary}
+            {pending ? 'Загрузка…' : secondary}
           </Typography>
         </Box>
         <Typography
-          aria-label={unavailable ? `${title}: нет данных` : `${title}: ${Number(count || 0)}`}
+          aria-label={`${title}: ${unavailable ? 'нет данных' : pending ? 'загрузка' : count}`}
           sx={{
             minWidth: 34,
             textAlign: 'right',
@@ -644,16 +646,20 @@ function DashboardCustomizeDialog({ open, sections, saving, error, onClose, onSa
 }
 
 export default function Dashboard() {
+  const { user, hasPermission } = useAuth();
+  return user?.id ? <PersonalDashboard key={user.id} user={user} hasPermission={hasPermission} /> : null;
+}
+
+function PersonalDashboard({ user, hasPermission }) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, hasPermission } = useAuth();
   const { preferences, savePreferences } = usePreferences();
   const [payload, setPayload] = useState(EMPTY_DASHBOARD);
-  const [communicationCounts, setCommunicationCounts] = useState({ chat: 0, mail: 0 });
-  const [communicationErrors, setCommunicationErrors] = useState({ chat: false, mail: false });
+  const [notificationCount, setNotificationCount] = useState(0);
+  const [channels, setChannels] = useState({});
   const [docflowSummary, setDocflowSummary] = useState({ status: 'loading', count: null, truncated: false });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -702,63 +708,134 @@ export default function Dashboard() {
   ]);
 
   const dashboardRequestRef = useRef(0);
+  const hasDashboardRef = useRef(false);
   const docflowSummaryRequestRef = useRef(0);
   const dashboardInFlightRef = useRef(false);
   const docflowInFlightRef = useRef(false);
   const lastDashboardFinishedAtRef = useRef(0);
   const lastDocflowFinishedAtRef = useRef(0);
 
-  const loadDashboard = useCallback(async (silent = false) => {
-    dashboardInFlightRef.current = true;
-    try {
-      const requestId = dashboardRequestRef.current + 1;
-      dashboardRequestRef.current = requestId;
-      if (!silent) setLoading(true);
-      if (!silent) setError('');
-      const [dashboardResult, chatResult, mailResult] = await Promise.allSettled([
-        hubDashboardAPI.getDashboard({
-          announcements_limit: DASHBOARD_ANNOUNCEMENTS_LIMIT,
-          tasks_limit: DASHBOARD_TASKS_LIMIT,
-        }),
-        canReadChat ? chatNotificationsAPI.getUnreadSummary() : Promise.resolve(null),
-        canReadMail ? mailNotificationsAPI.getUnreadCount({ force: true }) : Promise.resolve(null),
-      ]);
-
-      // A newer load superseded this one: its result must not overwrite fresher data.
-      if (requestId !== dashboardRequestRef.current) return;
-
-      if (dashboardResult.status === 'fulfilled') {
-        setPayload(dashboardResult.value || EMPTY_DASHBOARD);
-        setError('');
-      } else {
-        if (!silent) {
-          // Ошибка ручного обновления не должна стирать уже показанные карточки.
-          setPayload((current) => current || EMPTY_DASHBOARD);
-          setError(
-            dashboardResult.reason?.response || dashboardResult.reason?.isAxiosError ? 'Не удалось обновить сводку.'
-              : dashboardResult.reason?.message || 'Не удалось загрузить главную страницу.',
-          );
-        }
-      }
-      setCommunicationCounts((current) => ({
-        chat: chatResult.status === 'fulfilled'
-          ? Number(chatResult.value?.messages_unread_total || chatResult.value?.unread_total || 0)
-          : (silent ? current.chat : 0),
-        mail: mailResult.status === 'fulfilled'
-          ? Number(mailResult.value?.unread_count || mailResult.value?.total_unread || 0)
-          : (silent ? current.mail : 0),
-      }));
-      setCommunicationErrors((current) => ({
-        chat: chatResult.status === 'fulfilled' ? false : (silent ? current.chat : true),
-        mail: mailResult.status === 'fulfilled' ? false : (silent ? current.mail : true),
-      }));
-      // The latest load always clears the spinner, even if it was a silent one that superseded a visible load.
-      setLoading(false);
-    } finally {
-      dashboardInFlightRef.current = false;
-      lastDashboardFinishedAtRef.current = Date.now();
+  const hasChannels = sections.includes('communication');
+  const channelRequestsRef = useRef({});
+  // Both the day and the smaller unread-counts response can update the bell.
+  const bellRef = useRef({ sequence: 0, applied: 0, count: null, pending: 0 });
+  const applyBell = useCallback((sequence, count) => {
+    if (sequence < bellRef.current.applied || !Number.isSafeInteger(count) || count < 0) return;
+    bellRef.current.applied = sequence;
+    bellRef.current.count = count;
+    if (!count || sequence > bellRef.current.pending) bellRef.current.pending = 0;
+    setNotificationCount(count);
+  }, []);
+  const loadChannels = useCallback((silent = false, {
+    chat = true, mail = true, onlyConnected = false, chatCount, mentions = false,
+  } = {}) => {
+    const bell = bellRef.current;
+    if (mentions && bell.count !== 0) bell.pending = ++bell.sequence;
+    if (!hasChannels) return;
+    const owner = channelRequestsRef.current;
+    if (bell.pending && bell.pending !== owner.mentions && bell.count > 0 && canReadChat && canReadNotifications) {
+      // Only a successful snapshot clears the pending event. Hiding the inbox
+      // replaces the owner, so reopening can retry an interrupted request.
+      const eventId = bell.pending;
+      owner.mentions = eventId;
+      const sequence = ++bell.sequence;
+      void hubNotificationsAPI.getUnreadCounts().then(counts => {
+        if (owner === channelRequestsRef.current) applyBell(sequence, counts?.notifications_unread_total);
+      }).catch(() => {
+        if (owner.mentions === eventId) owner.mentions = 0;
+      });
     }
-  }, [canReadChat, canReadMail]);
+    // A mail update must not discard a pending chat response, or vice versa.
+    const loadCounter = async (key, readCount) => {
+      const previous = channelRequestsRef.current[key];
+      if (onlyConnected && previous && (previous.finishedAt == null
+        || Date.now() - previous.finishedAt < CONNECTED_REFRESH_RECENT_MS)) return;
+      if (key === 'mail' && previous?.finishedAt === null) {
+        previous.repeat = true;
+        return;
+      }
+      const request = { finishedAt: null, count: previous?.count };
+      channelRequestsRef.current[key] = request;
+      let next;
+      do {
+        request.repeat = false;
+        try {
+          next = await readCount();
+        } catch {
+          next = { unavailable: true };
+        }
+        if (request !== channelRequestsRef.current[key]) return;
+      } while (request.repeat);
+      request.finishedAt = Date.now();
+      if (!next.unavailable) request.count = next.count;
+      setChannels(current => {
+        if (next.unavailable && current[key]?.count != null) {
+          if (key === 'mail') return { ...current, mail: { ...current.mail, stale: true } };
+          if (silent) return { ...current, [key]: { ...current[key], stale: true } };
+        }
+        return { ...current, [key]: next };
+      });
+    };
+    if (canReadChat && chatCount != null) {
+      // The socket delivers the full viewer total. Retire a slower initial GET.
+      channelRequestsRef.current.chat = { finishedAt: Date.now(), count: chatCount };
+      setChannels(current => current.chat?.count === chatCount && !current.chat.stale
+        ? current : { ...current, chat: { count: chatCount } });
+    } else if (chat && canReadChat) void loadCounter('chat', async () => {
+      const result = await chatNotificationsAPI.getUnreadSummary();
+      return { count: Number(result?.messages_unread_total ?? result?.unread_total ?? 0) };
+    });
+    if (mail && canReadMail) void loadCounter('mail', async () => {
+      const result = await mailNotificationsAPI.getUnreadCount({ force: true });
+      const missing = ['unknown', 'error'].includes(result?.state);
+      const count = result?.unread_count ?? result?.total_unread;
+      if ((missing && !result?.as_of) || count == null) return { unavailable: true };
+      return { count: Number(count), stale: missing || result?.state === 'stale' };
+    });
+  }, [applyBell, canReadChat, canReadMail, canReadNotifications, hasChannels]);
+
+  const loadDay = useCallback(async (silent = false) => {
+    const requestId = ++dashboardRequestRef.current;
+    const sequence = ++bellRef.current.sequence;
+    dashboardInFlightRef.current = true;
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
+
+    try {
+      const result = await hubDashboardAPI.getDashboard({
+        announcements_limit: DASHBOARD_ANNOUNCEMENTS_LIMIT,
+        tasks_limit: DASHBOARD_TASKS_LIMIT,
+      });
+      if (requestId !== dashboardRequestRef.current) return;
+      hasDashboardRef.current = true;
+      setPayload(result || EMPTY_DASHBOARD);
+      applyBell(sequence, result?.unread_counts?.notifications_unread_total ?? 0);
+      setError('');
+    } catch (reason) {
+      // A realtime refresh can supersede the first load before any cards are available.
+      if (requestId === dashboardRequestRef.current && (!silent || !hasDashboardRef.current)) {
+        setError(
+          reason?.response || reason?.isAxiosError ? 'Не удалось обновить сводку.'
+            : reason?.message || 'Не удалось загрузить главную страницу.',
+        );
+      }
+    } finally {
+      if (requestId === dashboardRequestRef.current) {
+        dashboardInFlightRef.current = false;
+        lastDashboardFinishedAtRef.current = Date.now();
+        setLoading(false);
+      }
+    }
+  }, [applyBell]);
+
+  // Changing inbox visibility must not cancel an already queued realtime refresh.
+  const loadChannelsRef = useRef(loadChannels);
+  const loadDashboard = useCallback((silent = false) => {
+    loadChannelsRef.current(silent);
+    return loadDay(silent);
+  }, [loadDay]);
 
   const loadDocflowSummary = useCallback(async (showLoading = false) => {
     if (!canReadDocflow) return;
@@ -780,32 +857,60 @@ export default function Dashboard() {
   }, [canReadDocflow]);
 
   useEffect(() => {
-    void loadDashboard();
-  }, [loadDashboard]);
+    void loadDay();
+    return () => { dashboardRequestRef.current += 1; };
+  }, [loadDay]);
+
+  useEffect(() => {
+    loadChannelsRef.current = loadChannels;
+    setChannels({});
+    loadChannels();
+    return () => { channelRequestsRef.current = {}; };
+  }, [loadChannels]);
+
+  useEffect(() => {
+    // A socket event may arrive before the first day response. Only a
+    // positive bell count then needs a follow-up read.
+    if (notificationCount > 0 && bellRef.current.pending) {
+      loadChannelsRef.current(true, { mail: false, chat: false });
+    }
+  }, [notificationCount]);
 
   useEffect(() => {
     let timer = null;
     // Events coalesced into one window must all be honoured, not just the first one.
-    let refreshDocflowSummary = false;
-    let sawConnected = false;
-    let sawDataEvent = false;
+    const pending = new Set();
     const refresh = (event) => {
-      if (event?.type === HUB_REALTIME_DOCFLOW_EVENT || event?.type === HUB_REALTIME_CONNECTED_EVENT) {
-        refreshDocflowSummary = true;
+      // SWR joins even forced mail requests. Invalidate the snapshot before
+      // the debounce can let it paint and replay once the request settles.
+      if (event.type === HUB_REALTIME_MAIL_EVENT && channelRequestsRef.current.mail?.finishedAt === null) {
+        channelRequestsRef.current.mail.repeat = true;
+        return;
       }
-      if (event?.type === HUB_REALTIME_CONNECTED_EVENT) {
-        sawConnected = true;
-      } else {
-        sawDataEvent = true;
+      pending.add(event.type);
+      if (event.type === CHAT_SOCKET_UNREAD_SUMMARY_EVENT) {
+        const chatCount = event.detail?.messages_unread_total;
+        if (Number.isSafeInteger(chatCount) && chatCount >= 0) {
+          // Reading a conversation on another device can also clear HUB mentions.
+          const previous = channelRequestsRef.current.chat?.count;
+          if (previous == null || chatCount < previous) pending.add('mentions');
+          pending.delete(event.type);
+          loadChannelsRef.current(true, { chatCount, mail: false });
+          if (!pending.has('mentions')) return;
+        }
       }
       if (timer) return;
       timer = window.setTimeout(() => {
         timer = null;
-        const withDocflow = refreshDocflowSummary;
-        const onlyConnected = sawConnected && !sawDataEvent;
-        refreshDocflowSummary = false;
-        sawConnected = false;
-        sawDataEvent = false;
+        const checkMentions = pending.delete('mentions');
+        const connected = pending.has(HUB_REALTIME_CONNECTED_EVENT);
+        const onlyConnected = pending.size === 1 && connected;
+        const full = connected || pending.has(HUB_REALTIME_DASHBOARD_EVENT) || pending.has(HUB_REALTIME_NOTIFICATION_EVENT);
+        const withDocflow = connected || pending.has(HUB_REALTIME_DOCFLOW_EVENT);
+        const withDay = full || withDocflow || pending.has(HUB_REALTIME_TASK_EVENT);
+        const mail = full || pending.has(HUB_REALTIME_MAIL_EVENT);
+        const chat = full || pending.has(CHAT_SOCKET_UNREAD_SUMMARY_EVENT);
+        pending.clear();
         const now = Date.now();
         // A socket connect landing while the mount load is still running or just
         // finished adds no new data — skipping it keeps a cold open at one request
@@ -814,7 +919,10 @@ export default function Dashboard() {
           || (now - lastDashboardFinishedAtRef.current) < CONNECTED_REFRESH_RECENT_MS;
         const docflowFresh = docflowInFlightRef.current
           || (now - lastDocflowFinishedAtRef.current) < CONNECTED_REFRESH_RECENT_MS;
-        if (!(onlyConnected && dashboardFresh)) void loadDashboard(true);
+        const refreshDay = withDay && !(onlyConnected && dashboardFresh);
+        const mentions = checkMentions && !refreshDay;
+        if (mail || chat || mentions) loadChannelsRef.current(true, { mail, chat, onlyConnected, mentions });
+        if (refreshDay) void loadDay(true);
         if (withDocflow && !(onlyConnected && docflowFresh)) void loadDocflowSummary(false);
       }, 180);
     };
@@ -834,7 +942,7 @@ export default function Dashboard() {
       eventNames.forEach((eventName) => window.removeEventListener(eventName, refresh));
       release();
     };
-  }, [loadDashboard, loadDocflowSummary]);
+  }, [loadDay, loadDocflowSummary]);
 
   useEffect(() => {
     const focusId = String(location.state?.taskRestoreFocusId || '').trim();
@@ -921,11 +1029,12 @@ export default function Dashboard() {
       rows.push({
         key: 'mail',
         title: 'Почта',
-        secondary: communicationErrors.mail
+        secondary: channels.mail?.unavailable
           ? 'Нет данных'
-          : (communicationCounts.mail > 0 ? 'Есть непрочитанные письма' : 'Новых писем нет'),
-        count: communicationCounts.mail,
-        unavailable: communicationErrors.mail,
+          : channels.mail?.stale ? 'Данные устарели'
+            : (channels.mail?.count > 0 ? 'Есть непрочитанные письма' : 'Новых писем нет'),
+        count: channels.mail?.count,
+        unavailable: channels.mail?.unavailable,
         icon: <MailOutlineRoundedIcon />,
         path: '/mail',
       });
@@ -934,11 +1043,12 @@ export default function Dashboard() {
       rows.push({
         key: 'chat',
         title: 'Чат',
-        secondary: communicationErrors.chat
+        secondary: channels.chat?.unavailable
           ? 'Нет данных'
-          : (communicationCounts.chat > 0 ? 'Есть новые сообщения' : 'Новых сообщений нет'),
-        count: communicationCounts.chat,
-        unavailable: communicationErrors.chat,
+          : channels.chat?.stale ? 'Данные устарели'
+            : (channels.chat?.count > 0 ? 'Есть новые сообщения' : 'Новых сообщений нет'),
+        count: channels.chat?.count,
+        unavailable: channels.chat?.unavailable,
         icon: <ForumOutlinedIcon />,
         path: '/chat',
       });
@@ -946,15 +1056,15 @@ export default function Dashboard() {
     if (canReadNotifications) rows.push({
       key: 'notifications',
       title: 'Уведомления',
-      secondary: Number(unreadCounts?.notifications_unread_total || 0) > 0
+      secondary: notificationCount > 0
         ? 'Есть события, которые вы ещё не открыли'
         : 'Новых уведомлений нет',
-      count: Number(unreadCounts?.notifications_unread_total || 0),
+      count: notificationCount,
       icon: <NotificationsNoneRoundedIcon />,
       onClick: () => window.dispatchEvent(new CustomEvent('hub-open-notifications')),
     });
     return rows;
-  }, [canReadNotifications, canReadChat, canReadMail, communicationCounts.chat, communicationCounts.mail, communicationErrors.chat, communicationErrors.mail, unreadCounts?.notifications_unread_total]);
+  }, [canReadNotifications, canReadChat, canReadMail, channels, notificationCount]);
 
   const quickActions = useMemo(() => [
     canCreateTasks ? {
@@ -1007,7 +1117,6 @@ export default function Dashboard() {
   });
 
   const tasksVisible = sections.includes('tasks');
-  const hasChannels = sections.includes('communication');
   // The dashboard response is paged. Totals can include work outside the loaded rows.
   const summary = payload?.summary || {};
   const taskTotal = key => canReadTasks ? Number(summary[key] ?? unreadCounts[key]) || 0 : 0;

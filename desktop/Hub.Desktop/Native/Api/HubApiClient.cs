@@ -7846,6 +7846,27 @@ public sealed class HubApiClient : IHubApiClient, IDisposable
         return await ReadJsonAsync<HubTaskUserList>(response, cancellationToken);
     }
 
+    public async Task<ConstructionTaskPage> GetConstructionTasksAsync(
+        string[] projectIds, bool manageAll, CancellationToken cancellationToken)
+    {
+        if (projectIds.Length is 0 or > 100) throw new ArgumentOutOfRangeException(nameof(projectIds));
+        var deviceId = await GetDeviceIdAsync(cancellationToken);
+        var relative = "hub/tasks?limit=500&scope=" + (manageAll ? "all" : "department")
+            + string.Concat(projectIds.Select(id => "&project_id=" + Uri.EscapeDataString(id)));
+        using var response = await SendAuthenticatedAsync(
+            token => CreateRequest(HttpMethod.Get, relative, token, deviceId), cancellationToken);
+        return await ReadJsonAsync<ConstructionTaskPage>(response, cancellationToken);
+    }
+
+    public async Task<HubTaskProjectList> GetConstructionTaskProjectsAsync(CancellationToken cancellationToken)
+    {
+        var deviceId = await GetDeviceIdAsync(cancellationToken);
+        using var response = await SendAuthenticatedAsync(
+            token => CreateRequest(HttpMethod.Get, "hub/task-projects?construction_only=true", token, deviceId),
+            cancellationToken);
+        return await ReadJsonAsync<HubTaskProjectList>(response, cancellationToken);
+    }
+
     public async Task<HubTaskProjectList> GetTaskProjectsAsync(CancellationToken cancellationToken)
     {
         var deviceId = await GetDeviceIdAsync(cancellationToken);

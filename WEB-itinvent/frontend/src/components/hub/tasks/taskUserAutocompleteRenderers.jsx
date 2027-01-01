@@ -1,6 +1,5 @@
 import { Box, Checkbox, Chip, Avatar } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
-import VisibilityOutlinedIcon from '@mui/icons-material/VisibilityOutlined';
 import { alpha } from '@mui/material/styles';
 import { getInitials } from '../../../pages/tasks/taskFormatters';
 import { getTaskUserLabel } from '../../../pages/tasks/taskUserUtils';
@@ -68,7 +67,6 @@ export const createTaskObserverAutocompleteTagsRenderer = ({ theme }) => (value,
       <Chip
         key={key}
         {...tagProps}
-        icon={<VisibilityOutlinedIcon sx={{ fontSize: '0.95rem !important' }} />}
         avatar={(
           <Avatar
             sx={{

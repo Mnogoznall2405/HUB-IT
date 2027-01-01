@@ -39,6 +39,7 @@ const renderDialog = (props = {}) => render(
       onClose={noop}
       ui={ui}
       editData={baseEditData}
+      activeTaskProjects={[{ id: 'project-1', name: 'Проект Север' }]}
       setEditData={noop}
       onSave={noop}
       onEditDescriptionDraftChange={noop}
@@ -67,9 +68,8 @@ const renderDialog = (props = {}) => render(
 
 describe('TasksEditDialog', () => {
   it('renders edit form fields when open', () => {
-    renderDialog({
-      activeTaskProjects: [{ id: 'project-1', name: 'Проект Север' }],
-    });
+    renderDialog();
+    expect(screen.getByText('Проект Север')).toBeInTheDocument();
     expect(screen.getByText('Редактирование задачи')).toBeInTheDocument();
     expect(screen.getByDisplayValue('Тестовая задача')).toBeInTheDocument();
     expect(screen.getByLabelText('Описание')).toBeInTheDocument();

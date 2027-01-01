@@ -96,52 +96,48 @@ def message_matches_filters(
     if date_to and (received_date is None or received_date > date_to):
         return False
 
-    sender_haystack = item_sender(item).lower()
-    if item_sender_display is not None:
-        display = _normalize_text(item_sender_display(item)).lower()
-        if display:
-            sender_haystack = f"{sender_haystack} {display}".strip()
-    recipients_haystack = " ".join(item_recipients(item)).lower()
-    if item_recipient_displays is not None:
-        displays = " ".join(
-            value for value in (_normalize_text(raw).lower() for raw in item_recipient_displays(item)) if value
-        )
-        if displays:
-            recipients_haystack = f"{recipients_haystack} {displays}".strip()
-
-    if from_filter and from_filter not in sender_haystack:
-        return False
-
-    if to_filter and to_filter not in recipients_haystack:
-        return False
-
-    if subject_filter:
-        subject = _normalize_text(getattr(item, "subject", "")).lower()
-        if subject_filter not in subject:
-            return False
-
-    if body_filter:
-        body_preview = _normalize_text(getattr(item, "text_body", None))
-        if not body_preview:
-            body_preview = _normalize_text(getattr(item, "body", None))
-        if body_filter not in body_preview.lower():
-            return False
-
     if importance_filter and item_importance(item) != importance_filter:
         return False
 
-    if query_text:
+    # A quick search can match any field. Explicit filters still have to match
+    # even when the subject or body already satisfied the quick search.
+    query_matched = not query_text
+    if subject_filter or query_text:
         subject = _normalize_text(getattr(item, "subject", "")).lower()
-        body_preview = _normalize_text(getattr(item, "text_body", "")).lower()
-        if (
-            query_text not in subject
-            and query_text not in sender_haystack
-            and query_text not in recipients_haystack
-            and query_text not in body_preview
-        ):
+        if subject_filter and subject_filter not in subject:
             return False
+        query_matched = query_matched or query_text in subject
 
-    return True
+    if body_filter or not query_matched:
+        text_body = _normalize_text(getattr(item, "text_body", None)).lower()
+        # Only the explicit body filter falls back to the raw message body.
+        if body_filter and body_filter not in (text_body or _normalize_text(getattr(item, "body", None)).lower()):
+            return False
+        query_matched = query_matched or query_text in text_body
+
+    if from_filter or not query_matched:
+        sender_haystack = item_sender(item).lower()
+        if item_sender_display is not None:
+            display = _normalize_text(item_sender_display(item)).lower()
+            if display:
+                sender_haystack = f"{sender_haystack} {display}".strip()
+        if from_filter and from_filter not in sender_haystack:
+            return False
+        query_matched = query_matched or query_text in sender_haystack
+
+    if to_filter or not query_matched:
+        recipients_haystack = " ".join(item_recipients(item)).lower()
+        if item_recipient_displays is not None:
+            displays = " ".join(
+                value for value in (_normalize_text(raw).lower() for raw in item_recipient_displays(item)) if value
+            )
+            if displays:
+                recipients_haystack = f"{recipients_haystack} {displays}".strip()
+        if to_filter and to_filter not in recipients_haystack:
+            return False
+        query_matched = query_matched or query_text in recipients_haystack
+
+    return query_matched
 
 
 def _combine_or(filters: list[Any]) -> Any:

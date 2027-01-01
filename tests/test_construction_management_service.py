@@ -108,34 +108,23 @@ def test_clearing_role_closes_assignment_without_erasing_history(service):
     assert cleared["role_history"][0]["valid_to"] is not None
 
 
-def test_gip_survives_partial_role_payload_and_is_inherited_by_direction_view(service):
-    created = service.save_object(
-        object_id=None,
-        name="Объект с ГИП",
-        groups=[
-            {"group_ref": GROUP_ONE, "group_name": "А"},
-            {"group_ref": GROUP_TWO, "group_name": "Б"},
-        ],
-        role_candidates={
-            "project_lead": candidate("E-1", "Иванов"),
-            "chief_project_engineer": candidate("E-GIP", "Главный Инженер"),
-        },
-        actor_user_id=1,
-    )
-    # Old-style partial payload updates only project_lead and must not erase GIP.
-    updated = service.save_object(
-        object_id=created["id"],
-        name=created["name"],
-        groups=created["groups"],
-        role_candidates={"project_lead": candidate("E-2", "Петров")},
-        actor_user_id=2,
-    )
-    team_codes = {item["role_key"]: item["employee_code"] for item in updated["team"]}
-    assert team_codes["project_lead"] == "E-2"
-    assert team_codes["chief_project_engineer"] == "E-GIP"
-
-    direction_a = service.ensure_group_belongs(created["id"], GROUP_ONE)
-    assert any(item["role_key"] == "chief_project_engineer" for item in direction_a["team"])
+def test_project_gip_history_is_scoped_and_site_edits_do_not_clear_it(service):
+    groups = [{"group_ref": GROUP_ONE}, {"group_ref": GROUP_TWO}]
+    settings = dict(name="Объект", groups=groups, actor_user_id=1, role_candidates={})
+    created = service.save_object(object_id=None, **settings, project_updates={
+        GROUP_ONE: {"chief_engineer": candidate("E1", "Иванов")},
+        GROUP_TWO: {"chief_engineer": candidate("E2", "Петров")},
+    })
+    updated = service.save_object(object_id=created["id"], **settings, project_updates={
+        GROUP_ONE: {"chief_engineer": None, "handed_over": True},
+    })
+    assert not updated["team"]
+    by_ref = {g["group_ref"]: g for g in updated["groups"]}
+    assert by_ref[GROUP_ONE]["handed_over"] and by_ref[GROUP_ONE]["chief_engineer"] is None
+    assert by_ref[GROUP_TWO]["chief_engineer"]["employee_code"] == "E2"
+    assert next(t for t in updated["role_history"] if t["group_ref"] == GROUP_ONE)["valid_to"]
+    with pytest.raises(ValueError):
+        service.save_object(object_id=created["id"], **settings, project_updates={"other": {"handed_over": True}})
 
 
 def test_rename_preserves_groups_without_recreate(service):
@@ -187,6 +176,70 @@ def test_stale_settings_cannot_overwrite_new_name_groups_or_team(service):
                                  expected_updated_at=version.astimezone(timezone(timedelta(hours=5))))
     assert result['team'][0]['employee_code'] == 'E-2'
     assert len(result['role_history']) == 2
+
+
+def test_object_detail_loads_only_requested_site_including_inactive_history(service, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+    from backend.api import deps
+    from backend.api.v1 import construction as api
+    from backend.appdb.db import app_session, get_app_session_factory
+    from backend.appdb.models import AppConstructionObject
+    from backend.models.auth import User
+
+    for key, group in (("bsbf-10", GROUP_ONE), ("bsbf-100", GROUP_TWO)):
+        service.save_object(
+            object_id=None, create_id=key, name=key, groups=[{"group_ref": group}], actor_user_id=1,
+            role_candidates={"site_manager": candidate(key, "Начальник")},
+            project_updates={group: {"chief_engineer": candidate("gip-" + key, "ГИП")}},
+        )
+    saved = service.save_object(
+        object_id="bsbf-10", name="Площадка", groups=[{"group_ref": GROUP_ONE}], actor_user_id=1,
+        role_candidates={"site_manager": candidate("new", "Новый начальник")},
+    )
+    with app_session(service._database_url) as session:
+        session.get(AppConstructionObject, "bsbf-10").is_active = False
+    assert [row["id"] for row in service.list_objects()] == ["bsbf-100"]
+    assert len(service.list_objects(include_inactive=True)) == 2
+
+    monkeypatch.setattr(api, "get_construction_management_service", lambda: service)
+    monkeypatch.setattr(api, "current_sites", lambda: {
+        "bsbf-10": {"name": saved["name"], "source_groups": [{"group_ref": GROUP_ONE}]},
+    })
+    app = FastAPI()
+    app.include_router(api.router, prefix="/construction")
+    app.dependency_overrides[deps.get_current_active_user] = lambda: User(
+        id=1, username="operator", role="operator", is_active=True, use_custom_permissions=True,
+        permissions=["construction.read"], custom_permissions=["construction.read"],
+    )
+    # The HTTP payload alone cannot reveal unrelated sites loaded then discarded.
+    loaded = set()
+    factory = get_app_session_factory(service._database_url)
+
+    def observe(_session, row):
+        loaded.add(row.id if isinstance(row, AppConstructionObject) else row.object_id)
+
+    event.listen(factory, "loaded_as_persistent", observe)
+    try:
+        with TestClient(app) as client:
+            response = client.get("/construction/objects/bsbf-10")
+        assert response.status_code == 200
+        detail = response.json()
+        assert detail["managed"] and not detail["is_active"]
+        assert detail["team"][0]["employee_code"] == "new"
+        assert detail["groups"][0]["chief_engineer"]["employee_code"] == "gip-bsbf-10"
+        assert {role["employee_code"] for role in detail["role_history"]} == {"new", "bsbf-10", "gip-bsbf-10"}
+        assert loaded == {"bsbf-10"}
+        loaded.clear()
+        assert service.get_object("  bsbf-10  ", include_history=False)["role_history"] == []
+        assert loaded == {"bsbf-10"}
+        loaded.clear()
+        with pytest.raises(ValueError, match="Объект не найден"):
+            service.get_object("bsbf-1")
+        assert not loaded
+    finally:
+        event.remove(factory, "loaded_as_persistent", observe)
 
 
 def test_settings_api_reports_stale_version_without_losing_current_values(service, monkeypatch):

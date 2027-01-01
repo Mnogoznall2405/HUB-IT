@@ -46,6 +46,7 @@ export default function TasksEditDialog({
   selectedEditObservers = [],
   selectedEditDepartment = null,
   getAssigneePickerOptions,
+  getObserverPickerOptions = getAssigneePickerOptions,
   controllers = [],
   departments = [],
   activeTaskProjects = [],
@@ -178,7 +179,7 @@ export default function TasksEditDialog({
                 fullWidth
                 multiple
                 size="small"
-                options={getAssigneePickerOptions(selectedEditObservers)}
+                options={getObserverPickerOptions(selectedEditObservers)}
                 value={selectedEditObservers}
                 onChange={onEditObserversChange}
                 getOptionLabel={getTaskUserLabel}

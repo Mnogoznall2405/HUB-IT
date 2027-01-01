@@ -23,7 +23,7 @@ import {
 import { buildSystemNotificationId } from '../../../lib/systemNotificationEnvelope';
 import { routeSystemNotification } from '../../../lib/systemNotificationRouter';
 import ActiveCallPanel from './ActiveCallPanel';
-import { ChatCallsContext } from './ChatCallsContext';
+import { CHAT_CALLS_VISIBLE, ChatCallsContext } from './ChatCallsContext';
 import CallNoticeSnackbar from './CallNoticeSnackbar';
 import IncomingCallDialog from './IncomingCallDialog';
 import MicProblemDialog from './MicProblemDialog';
@@ -54,9 +54,6 @@ function NavigateRegistrar({ navigateRef }) {
   navigateRef.current = navigate;
   return null;
 }
-
-// Calls are temporarily paused in web/desktop.
-const CHAT_CALLS_VISIBLE = false;
 
 export default function ChatCallsProvider({ children, bare = false, onContextValue = null }) {
   const { user, hasPermission } = useAuth();

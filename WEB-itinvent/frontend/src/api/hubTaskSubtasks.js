@@ -1,4 +1,5 @@
 import apiClient from './http';
+import { constructionOptions } from './hubTasks';
 
 export const hubTaskSubtasksAPI = {
   /**
@@ -8,9 +9,10 @@ export const hubTaskSubtasksAPI = {
    * @param {object} payload
    * @param {string} payload.title
    * @param {number[]} payload.assignee_user_ids
+   * @param {string} [parentProjectId] Used only for the timeout. The server inherits the project.
    */
-  createSubtask: async (parentTaskId, payload) => {
-    const response = await apiClient.post(`/hub/tasks/${encodeURIComponent(parentTaskId)}/subtasks`, payload);
+  createSubtask: async (parentTaskId, payload, parentProjectId) => {
+    const response = await apiClient.post(`/hub/tasks/${encodeURIComponent(parentTaskId)}/subtasks`, payload, ...constructionOptions(parentProjectId));
     return response.data;
   },
 

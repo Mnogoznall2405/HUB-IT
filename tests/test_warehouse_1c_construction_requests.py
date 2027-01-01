@@ -281,71 +281,66 @@ def _api_client(*, permissions):
     return TestClient(app)
 
 
-def test_object_request_api_uses_only_the_objects_groups(monkeypatch):
+def _request_portfolio(monkeypatch):
+    from threading import Lock
+    from backend.services import construction_bsbf as source
+    from backend.services.warehouse_1c_construction import ConstructionSnapshotStore
+
+    groups = [
+        {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
+        {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
+    ]
+    first = request_view()
+    first.update(is_active=False, manager_names=["Сидоров С.С."], responsible_name="")
+    second = request_view(request_ref=REQUEST_TWO, group_ref=GROUP_TWO)
+    snapshot = {
+        "items": [{"object_ref": "bsbf-easi", "name": "ЕАСИ", "kind": "project", "source_groups": groups}],
+        "rows": [first, second],
+        "summaries": {view["request_ref"]: view for view in (first, second)},
+        "lock": Lock(), "snapshot_id": "test", "as_of": "2026-09-01T10:00:00+00:00",
+        "window_from": "2025-09-01", "scan_truncated": False,
+    }
     calls = []
 
-    class FakeManagementService:
+    def load(_):
+        calls.append("snapshot")
+        return snapshot
+
+    def read(payload):
+        calls.append("detail")
+        assert payload["detail"]
+        return payload["headers"]
+
+    class Management:
         def get_object(self, object_id, *, include_history):
-            assert object_id == "bsbf-easi"
-            assert include_history is True
-            return {
-                "id": object_id,
-                "name": "ЕАСИ",
-                "groups": [
-                    {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
-                    {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
-                ],
-                "team": [],
-                "role_history": [],
-            }
+            calls.append("team")
+            assert object_id == "bsbf-easi" and include_history
+            return {"id": object_id, "name": "ЕАСИ", "groups": groups, "team": [], "role_history": []}
 
-    async def fake_list(**kwargs):
-        calls.append(kwargs)
-        return {
-            "items": [],
-            "next_cursor": None,
-            "has_more": False,
-            "total": 0,
-            "snapshot_id": "snapshot-1",
-            "snapshot_changed": False,
-            "as_of": "2026-09-01T10:00:00+00:00",
-            "window_from": "2025-09-01",
-            "truncated": False,
-            "source_groups": [
-                {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
-                {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
-            ],
-            "warehouse_facets": [],
-            "buyer_facets": [],
-            "responsible_facets": [],
-            "direction_stats": [],
-            "overview": {"departments": [], "warehouses": [], "stages": []},
-            "summary": {"total": 0, "active": 0, "history": 0, "overdue": 0},
-            "cache": {},
-            "query_metrics": {"query_count": 9},
-        }
+    monkeypatch.setattr(source, "portfolio", ConstructionSnapshotStore(loader=load))
+    monkeypatch.setattr(source, "_read", read)
+    monkeypatch.setattr(construction_api, "get_construction_management_service", Management)
+    return calls, snapshot
 
-    monkeypatch.setattr(construction_api, "get_construction_management_service", FakeManagementService)
-    monkeypatch.setattr(construction_api, "current_sites", lambda: {
-        "bsbf-easi": {"name": "ЕАСИ", "source_groups": [
-            {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
-            {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
-        ]}
-    })
-    monkeypatch.setattr(
-        construction_api.construction_bsbf,
-        "get_construction_object_requests",
-        fake_list,
-    )
+
+def test_object_request_api_uses_only_the_objects_groups(monkeypatch):
+    calls, data = _request_portfolio(monkeypatch)
     client = _api_client(permissions=["construction.read"])
-
-    passport = client.get("/construction/objects/bsbf-easi")
-    requests = client.get("/construction/objects/bsbf-easi/requests")
-
-    assert passport.status_code == 200
-    assert passport.json()["managed"] is True
-    assert requests.status_code == 200
-    assert calls[0]["group_refs"] == [GROUP_ONE, GROUP_TWO]
+    site = "/construction/objects/bsbf-easi"
+    foreign = request_view(request_ref="cccccccc-cccc-cccc-cccc-cccccccccccc",
+                           group_ref="33333333-3333-3333-3333-333333333333")
+    data["rows"].append(foreign)
+    data["summaries"][foreign["request_ref"]] = foreign
+    response = client.get(site + "/requests", params={"view": "all", "refresh": True})
+    assert response.status_code == 200
+    assert {item["request_ref"] for item in response.json()["items"]} == {REQUEST_ONE, REQUEST_TWO}
+    assert [group["group_ref"] for group in response.json()["source_groups"]] == [GROUP_ONE, GROUP_TWO]
+    assert client.get(f"{site}/requests/{foreign['request_ref']}").status_code == 404
+    assert client.get(f"{site}/requests/{REQUEST_TWO}").json()["request_ref"] == REQUEST_TWO
+    assert calls == ["snapshot", "detail"]
+    passport = client.get(site)
+    assert passport.status_code == 200 and passport.json()["managed"] is True
+    assert calls[-1] == "team"
 
 
 def test_object_request_api_requires_construction_read(monkeypatch):
@@ -363,72 +358,64 @@ def test_object_request_api_requires_construction_read(monkeypatch):
 
 
 def test_direction_request_filters_and_rejects_foreign_group(monkeypatch):
-    calls = []
-
-    class FakeManagementService:
-        def get_object(self, object_id, *, include_history):
-            return {
-                "id": object_id,
-                "name": "ЕАСИ",
-                "groups": [
-                    {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
-                    {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
-                ],
-                "team": [],
-                "role_history": [],
-            }
-
-    async def fake_list(**kwargs):
-        calls.append(kwargs)
-        return {
-            "items": [],
-            "next_cursor": None,
-            "has_more": False,
-            "total": 0,
-            "snapshot_id": "snapshot-1",
-            "snapshot_changed": False,
-            "as_of": "2026-09-01T10:00:00+00:00",
-            "window_from": "2025-09-01",
-            "truncated": False,
-            "source_groups": [{"group_ref": GROUP_ONE, "group_name": "ЕАСИ"}],
-            "warehouse_facets": [],
-            "buyer_facets": [{"name": "Сидоров С.С.", "count": 1}],
-            "responsible_facets": [{"name": "__empty__", "count": 1}],
-            "direction_stats": [],
-            "overview": {"departments": [], "warehouses": [], "stages": []},
-            "summary": {"total": 0, "active": 0, "history": 0, "overdue": 0},
-            "cache": {},
-            "query_metrics": {"query_count": 1},
-        }
-
-    monkeypatch.setattr(construction_api, "get_construction_management_service", FakeManagementService)
-    monkeypatch.setattr(construction_api, "current_sites", lambda: {
-        "bsbf-easi": {"name": "ЕАСИ", "source_groups": [
-            {"group_ref": GROUP_ONE, "group_name": "ЕАСИ"},
-            {"group_ref": GROUP_TWO, "group_name": "ЕАСИ доп."},
-        ]}
-    })
-    monkeypatch.setattr(
-        construction_api.construction_bsbf,
-        "get_construction_object_requests",
-        fake_list,
-    )
+    calls, _ = _request_portfolio(monkeypatch)
     client = _api_client(permissions=["construction.read"])
+    site = "/construction/objects/bsbf-easi"
+    url = f"{site}/directions/{GROUP_ONE}/requests"
+    query = {"buyer": "Сидоров С.С.", "responsible": "__empty__", "view": "history"}
+    response = client.get(url, params={**query, "refresh": True})
+    assert response.status_code == 200
+    assert [item["request_ref"] for item in response.json()["items"]] == [REQUEST_ONE]
+    assert [group["group_ref"] for group in response.json()["source_groups"]] == [GROUP_ONE]
+    for key, value in (("buyer", "Иной"), ("responsible", "Иной"), ("view", "active")):
+        assert client.get(url, params={**query, key: value}).json()["items"] == []
+    assert client.get(f"{url}/{REQUEST_TWO}").status_code == 404
+    assert client.get(f"{url}/{REQUEST_ONE}").json()["request_ref"] == REQUEST_ONE
+    for suffix in ("", "/" + REQUEST_ONE):
+        assert client.get(f"{site}/directions/33333333-3333-3333-3333-333333333333/requests{suffix}").status_code == 404
+        assert client.get(f"{site}/directions/invalid/requests{suffix}").status_code == 400
+        assert client.get(f"/construction/objects/bsbf-other/requests{suffix}").status_code == 404
+        assert client.get(f"/construction/objects/legacy/requests{suffix}").status_code == 404
+    assert calls == ["snapshot", "detail"]
 
-    ok = client.get(
-        f"/construction/objects/bsbf-easi/directions/{GROUP_ONE}/requests",
-        params={"buyer": "Сидоров С.С.", "responsible": "__empty__", "view": "history"},
-    )
-    foreign = client.get(
-        "/construction/objects/bsbf-easi/directions/33333333-3333-3333-3333-333333333333/requests"
-    )
 
-    assert ok.status_code == 200
-    assert calls[0]["group_refs"] == [GROUP_ONE]
-    assert calls[0]["buyer"] == "Сидоров С.С."
-    assert calls[0]["responsible"] == "__empty__"
-    assert calls[0]["view"] == "history"
-    assert foreign.status_code == 404
+def test_request_list_uses_stale_snapshot_once_when_the_source_is_offline(monkeypatch):
+    from backend.services import construction_bsbf as source
+
+    calls, _ = _request_portfolio(monkeypatch)
+    client = _api_client(permissions=["construction.read"])
+    url = f"/construction/objects/bsbf-easi/directions/{GROUP_TWO}/requests"
+    assert client.get(url).status_code == 200
+
+    def offline(_):
+        calls.append("offline")
+        raise source.Warehouse1CQueryError("offline")
+
+    monkeypatch.setattr(source.portfolio, "_loader", offline)
+    monkeypatch.setattr(source.portfolio, "_clock", lambda: float(10**12))
+    response = client.get(url, params={"view": "all"})
+    assert response.status_code == 200
+    assert response.json()["cache"]["state"] == "stale"
+    assert [item["request_ref"] for item in response.json()["items"]] == [REQUEST_TWO]
+    assert calls == ["snapshot", "offline"]
+
+
+def test_request_refresh_uses_the_same_site_for_validation_and_data(monkeypatch):
+    from backend.services import construction_bsbf as source
+
+    calls, data = _request_portfolio(monkeypatch)
+    client = _api_client(permissions=["construction.read"])
+    url = f"/construction/objects/bsbf-easi/directions/{GROUP_ONE}/requests"
+    assert client.get(url).status_code == 200
+    site = data["items"][0]
+    changed = {**data, "items": [{**site, "source_groups": [site["source_groups"][1]]}]}
+    monkeypatch.setattr(source.portfolio, "_loader", lambda _: changed)
+    # The first response reports a changed site. Later requests see an absent project.
+    changed_response = client.get(url, params={"refresh": True})
+    assert changed_response.status_code == 400
+    assert "Состав площадки изменился" in changed_response.json()["detail"]
+    assert client.get(f"{url}/{REQUEST_ONE}").status_code == 404
+    assert calls == ["snapshot"]
 
 
 def test_buyer_and_responsible_filters_apply_before_pagination(monkeypatch):

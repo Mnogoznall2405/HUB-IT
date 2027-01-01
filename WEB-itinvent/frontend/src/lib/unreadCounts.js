@@ -45,10 +45,15 @@ export function resolveMailUnreadResult({ data, previousCounts, mutationRaced, c
   };
 }
 
-/** Сборка итогового объекта счётчиков из частичных результатов. */
-export function buildNextUnreadCounts({ hub = {}, mail = {}, chat = {}, previousCounts = {}, chatWsEnabled = false } = {}) {
+// A channel that failed or is still loading keeps its last successful values.
+// The bell already includes mail, so remove that contribution before merging.
+export function buildNextUnreadCounts({ hub, mail, chat, previousCounts = {}, chatWsEnabled = false } = {}) {
   const prev = previousCounts || {};
-  const mailUnread = Number(mail.unread || 0);
+  const mailUnread = Number((mail ? mail.unread : prev.mail_unread) || 0);
+  if (!hub) {
+    hub = parseHubUnreadCounts(prev);
+    hub.notificationsUnreadTotal = Math.max(0, hub.notificationsUnreadTotal - Number(prev.mail_unread || 0));
+  }
   return {
     notifications_unread_total: Number(hub.notificationsUnreadTotal || 0) + mailUnread,
     announcements_unread: Number(hub.announcementsUnread || 0),
@@ -62,16 +67,48 @@ export function buildNextUnreadCounts({ hub = {}, mail = {}, chat = {}, previous
     tasks_review_required: Number(hub.tasksReviewRequired || 0),
     tasks_overdue: Number(hub.tasksOverdue || 0),
     tasks_with_unread_comments: Number(hub.tasksWithUnreadComments || 0),
-    chat_messages_unread_total: chatWsEnabled
+    chat_messages_unread_total: chatWsEnabled || !chat
       ? Number(prev.chat_messages_unread_total || 0)
       : Number(chat.messagesUnreadTotal || 0),
-    chat_conversations_unread: chatWsEnabled
+    chat_conversations_unread: chatWsEnabled || !chat
       ? Number(prev.chat_conversations_unread || 0)
       : Number(chat.conversationsUnread || 0),
     mail_unread: mailUnread,
-    mail_state: mail.state || 'unknown',
-    mail_as_of: mail.asOf || null,
+    mail_state: (mail ? mail.state : prev.mail_state) || 'unknown',
+    mail_as_of: (mail ? mail.asOf : prev.mail_as_of) || null,
   };
+}
+
+// Join timer ticks. A change during a read needs one more fetch, even if
+// multiple events arrived. Clearing the ref cancels delivery on logout.
+export function refreshUnreadSource(ref, load, apply, changed = false) {
+  if (ref.current) {
+    if (changed) ref.current.next = { load, apply };
+    return ref.current.promise;
+  }
+  const active = { next: { load, apply } };
+  ref.current = active;
+  active.promise = (async () => {
+    try {
+      while (active.next && ref.current === active) {
+        const request = active.next;
+        active.next = null;
+        let value;
+        try {
+          value = await request.load();
+        } catch {
+          // A temporary outage must not zero the badge or prevent a queued refresh.
+          continue;
+        }
+        // An intervening event invalidated this snapshot. Even a transient
+        // increase would emit a false arrival notification before the replay.
+        if (ref.current === active && !active.next) request.apply(value);
+      }
+    } finally {
+      if (ref.current === active) ref.current = null;
+    }
+  })();
+  return active.promise;
 }
 
 /** Должен ли рост mail-unread триггерить уведомления (baseline уже был). */

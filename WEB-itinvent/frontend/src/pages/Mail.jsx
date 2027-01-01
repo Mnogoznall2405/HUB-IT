@@ -39,7 +39,6 @@ import {
   getMailRecentHydration,
 } from '../lib/mailRecentCache';
 import MailBulkActionBar from '../components/mail/MailBulkActionBar';
-import MailConversationReader from '../components/mail/MailConversationReader';
 import MailFolderRail from '../components/mail/MailFolderRail';
 import MailDedicatedComposeLoadingState from '../components/mail/MailDedicatedComposeLoadingState';
 import MailInitialLoadingState from '../components/mail/MailInitialLoadingState';
@@ -50,15 +49,10 @@ import MailMobilePreviewChrome from '../components/mail/MailMobilePreviewChrome'
 import MailPreviewHeader from '../components/mail/MailPreviewHeader';
 import MailPreviewMobileFooter from '../components/mail/MailPreviewMobileFooter';
 import MailPreviewMobileReplySection from '../components/mail/MailPreviewMobileReplySection';
-import MailShortcutHelpDialog from '../components/mail/MailShortcutHelpDialog';
 import MailToolbar from '../components/mail/MailToolbar';
-import MailQuotaReport from '../components/mail/MailQuotaReport';
 import MailToolsMenu from '../components/mail/MailToolsMenu';
-import MailViewSettingsDialog from '../components/mail/MailViewSettingsDialog';
-import MailComposeHost from '../components/mail/MailComposeHost';
 import MailCredentialsDialog from '../components/mail/MailCredentialsDialog';
 import MailCredentialsGate from '../components/mail/MailCredentialsGate';
-import MailItRequestDialog from '../components/mail/MailItRequestDialog';
 import useMailMobileShell from '../components/mail/useMailMobileShell';
 import useMailAdvancedSearch, { DEFAULT_ADVANCED_FILTERS } from '../components/mail/useMailAdvancedSearch';
 import {
@@ -210,6 +204,12 @@ import useMailComposeCloseThen from '../components/mail/useMailComposeCloseThen'
 import useMailListItemSelection from '../components/mail/useMailListItemSelection';
 import useMailComposeGatedSelection from '../components/mail/useMailComposeGatedSelection';
 
+const MailQuotaReport = lazy(() => import('../components/mail/MailQuotaReport'));
+const MailComposeHost = lazy(() => import('../components/mail/MailComposeHost'));
+const MailViewSettingsDialog = lazy(() => import('../components/mail/MailViewSettingsDialog'));
+const MailItRequestDialog = lazy(() => import('../components/mail/MailItRequestDialog'));
+const MailShortcutHelpDialog = lazy(() => import('../components/mail/MailShortcutHelpDialog'));
+const MailConversationReader = lazy(() => import('../components/mail/MailConversationReader'));
 const MailAttachmentPreviewDialog = lazy(() => import('../components/mail/MailAttachmentPreviewDialog'));
 const MailAdvancedSearchDialog = lazy(() => import('../components/mail/MailAdvancedSearchDialog'));
 const MailHeadersDialog = lazy(() => import('../components/mail/MailHeadersDialog'));
@@ -1068,7 +1068,7 @@ function MailWorkspace() {
 
   useEffect(() => {
     const checkMailAccess = () => void refreshBootstrapRef.current?.({ force: true });
-    checkMailAccess();
+    void refreshBootstrapRef.current?.({ force: true, scopeChanged: true });
     window.addEventListener('online', checkMailAccess);
     return () => window.removeEventListener('online', checkMailAccess);
   }, [mailCacheScope]);
@@ -1084,6 +1084,7 @@ function MailWorkspace() {
 
   useMailListAccessRefresh({
     mailAccessReady,
+    currentContextUsesBootstrapList,
     currentListContextKey,
     lastListRefreshContextKeyRef,
     skipNextListRefreshRef,
@@ -1377,6 +1378,22 @@ function MailWorkspace() {
     getFolderLabel,
   });
 
+  // A move/delete can finish after the user opened another message or folder.
+  const clearActedOnMessage = useCallback((options) => {
+    if (currentListKeyRef.current === currentListContextKey
+      && selectedId && selectedIdRef.current === selectedId
+      && selectedMessage?.id && selectedMessageRef.current?.id === selectedMessage.id) {
+      clearSelection(options);
+    }
+  }, [clearSelection, currentListContextKey, selectedId, selectedIdRef, selectedMessage?.id, selectedMessageRef]);
+  const refreshAfterMessageAction = useCallback(() => {
+    if (currentListKeyRef.current !== currentListContextKey) {
+      invalidateMailClientCache();
+      return;
+    }
+    return afterListMutation();
+  }, [afterListMutation, currentListContextKey, invalidateMailClientCache]);
+
   const {
     messageActionLoading,
     handleArchiveSelectedMessage,
@@ -1386,8 +1403,8 @@ function MailWorkspace() {
     handleToggleImportance,
     handleToggleReadState,
   } = useMailSelectedPreviewActions({
-    afterListMutation,
-    clearSelection,
+    afterListMutation: refreshAfterMessageAction,
+    clearSelection: clearActedOnMessage,
     folder,
     getMailErrorDetail,
     handleMailCredentialsRequired,
@@ -1501,8 +1518,8 @@ function MailWorkspace() {
     folder,
     selectedMessage,
     performMailReadMutation,
-    afterListMutation,
-    clearSelection,
+    afterListMutation: refreshAfterMessageAction,
+    clearSelection: clearActedOnMessage,
     handleMailCredentialsRequired,
     getMailErrorDetail,
     getRecentMessageDetailSnapshot,
@@ -2241,38 +2258,40 @@ function MailWorkspace() {
         />
       )}
       {viewMode === 'conversations' ? (
-        <MailConversationReader
-          conversation={selectedConversation}
-          selectedMessage={selectedMessage}
-          scrollRef={conversationScrollRef}
-          ui={ui}
-          isMobile={isMobile}
-          quickReplyDraftKey={selectedMessage?.id}
-          quickReplyDraftEpoch={quickReplyDraftEpoch}
-          quickReplySending={quickReplySending}
-          quickReplyDisabled={folder === 'drafts'}
-          onSendQuickReply={handleQuickReplySend}
-          onQuickReplyFocus={mailAiSmartRepliesActive ? loadMailAiSmartReplies : undefined}
-          smartReplySuggestions={mailAiSmartRepliesActive ? mailAiSmartReplies : []}
-          smartReplyLoading={mailAiSmartRepliesActive ? mailAiSmartRepliesLoading : false}
-          smartReplyChipsEnabled={mailAiSmartRepliesActive}
-          placeholder={quickReplyPlaceholder}
-          onOpenComposeFromMessage={openComposeFromMessage}
-          onSelectMessage={setSelectedMessage}
-          isOwnMessage={isOwnConversationMessage}
-          getSenderDisplay={getSenderDisplay}
-          getAvatarColor={getAvatarColor}
-          getInitials={getInitials}
-          formatTime={formatTime}
-          formatFileSize={formatFileSize}
-          revealedRemoteImagesByMessageId={revealedRemoteImagesByMessageId}
-          mailRenderColorScheme={mailRenderColorScheme}
-          getRenderedContentSx={(options = {}) => getMailRenderedContentSx({ ...options, theme })}
-          onRevealRemoteImages={revealRemoteImagesForMessage}
-          onOpenAttachment={openAttachmentPreview}
-          onOpenAssistant={openAssistant}
-          onDownloadAttachment={downloadAttachmentFile}
-        />
+        <Suspense fallback={<Skeleton variant="rounded" height={160} />}>
+          <MailConversationReader
+            conversation={selectedConversation}
+            selectedMessage={selectedMessage}
+            scrollRef={conversationScrollRef}
+            ui={ui}
+            isMobile={isMobile}
+            quickReplyDraftKey={selectedMessage?.id}
+            quickReplyDraftEpoch={quickReplyDraftEpoch}
+            quickReplySending={quickReplySending}
+            quickReplyDisabled={folder === 'drafts'}
+            onSendQuickReply={handleQuickReplySend}
+            onQuickReplyFocus={mailAiSmartRepliesActive ? loadMailAiSmartReplies : undefined}
+            smartReplySuggestions={mailAiSmartRepliesActive ? mailAiSmartReplies : []}
+            smartReplyLoading={mailAiSmartRepliesActive ? mailAiSmartRepliesLoading : false}
+            smartReplyChipsEnabled={mailAiSmartRepliesActive}
+            placeholder={quickReplyPlaceholder}
+            onOpenComposeFromMessage={openComposeFromMessage}
+            onSelectMessage={setSelectedMessage}
+            isOwnMessage={isOwnConversationMessage}
+            getSenderDisplay={getSenderDisplay}
+            getAvatarColor={getAvatarColor}
+            getInitials={getInitials}
+            formatTime={formatTime}
+            formatFileSize={formatFileSize}
+            revealedRemoteImagesByMessageId={revealedRemoteImagesByMessageId}
+            mailRenderColorScheme={mailRenderColorScheme}
+            getRenderedContentSx={(options = {}) => getMailRenderedContentSx({ ...options, theme })}
+            onRevealRemoteImages={revealRemoteImagesForMessage}
+            onOpenAttachment={openAttachmentPreview}
+            onOpenAssistant={openAssistant}
+            onDownloadAttachment={downloadAttachmentFile}
+          />
+        </Suspense>
       ) : (
         <Box
           sx={{
@@ -2919,7 +2938,9 @@ function MailWorkspace() {
               </Button>
             </Box>
             <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', p: { xs: 0.5, md: 1 } }}>
-              <MailQuotaReport isMobile={isMobile} />
+              <Suspense fallback={<Skeleton variant="rounded" height={180} />}>
+                <MailQuotaReport isMobile={isMobile} />
+              </Suspense>
             </Box>
           </Box>
         ) : showMailCredentialsGate ? (
@@ -2956,22 +2977,30 @@ function MailWorkspace() {
           </Suspense>
         ) : null}
 
-        <MailShortcutHelpDialog
-          open={shortcutsOpen}
-          onClose={() => setShortcutsOpen(false)}
-        />
+        {shortcutsOpen ? (
+          <Suspense fallback={null}>
+            <MailShortcutHelpDialog
+              open={shortcutsOpen}
+              onClose={() => setShortcutsOpen(false)}
+            />
+          </Suspense>
+        ) : null}
 
-        <MailViewSettingsDialog
-          open={mailPreferencesOpen}
-          value={mailPreferencesDraft}
-          saving={mailPreferencesSaving}
-          mobileHint={isMobile}
-          aiEnabled={mailAiEnabled}
-          onAiEnabledChange={handleMailAiEnabledChange}
-          onClose={closeMailPreferencesDialog}
-          onChange={updateMailPreferencesDraft}
-          onSave={handleSaveMailPreferences}
-        />
+        {mailPreferencesOpen ? (
+          <Suspense fallback={null}>
+            <MailViewSettingsDialog
+              open={mailPreferencesOpen}
+              value={mailPreferencesDraft}
+              saving={mailPreferencesSaving}
+              mobileHint={isMobile}
+              aiEnabled={mailAiEnabled}
+              onAiEnabledChange={handleMailAiEnabledChange}
+              onClose={closeMailPreferencesDialog}
+              onChange={updateMailPreferencesDraft}
+              onSave={handleSaveMailPreferences}
+            />
+          </Suspense>
+        ) : null}
 
         <MailAiConsentDialog
           open={mailAiConsentOpen}
@@ -3091,20 +3120,24 @@ function MailWorkspace() {
           </Suspense>
         ) : null}
 
-        <MailItRequestDialog
-          open={itOpen}
-          ui={ui}
-          templates={templates}
-          templateId={itTemplateId}
-          fieldValues={itFieldValues}
-          activeTemplate={activeTemplate}
-          sending={itSending}
-          onClose={closeItRequest}
-          onClear={clearItRequest}
-          onTemplateChange={selectItTemplate}
-          onFieldValueChange={updateItFieldValue}
-          onSubmit={submitItRequest}
-        />
+        {itOpen ? (
+          <Suspense fallback={null}>
+            <MailItRequestDialog
+              open={itOpen}
+              ui={ui}
+              templates={templates}
+              templateId={itTemplateId}
+              fieldValues={itFieldValues}
+              activeTemplate={activeTemplate}
+              sending={itSending}
+              onClose={closeItRequest}
+              onClear={clearItRequest}
+              onTemplateChange={selectItTemplate}
+              onFieldValueChange={updateItFieldValue}
+              onSubmit={submitItRequest}
+            />
+          </Suspense>
+        ) : null}
 
         {templatesOpen ? (
           <Suspense fallback={null}>

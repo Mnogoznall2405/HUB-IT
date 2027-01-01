@@ -3094,28 +3094,21 @@ class MailService:
         body_filter: str = "",
         importance_filter: str = "",
     ) -> bool:
-        # Sender/recipient serialization includes avatar resolution. Compute it
-        # once per scanned item and derive every filter haystack from the same
-        # person objects; the filtered values remain identical.
-        sender_person = self._item_sender_person(item)
-        recipient_people = self._item_recipient_people(item)
-        sender_email = _normalize_text(sender_person.get("email")).lower()
-        recipient_emails = [
-            _normalize_text(person.get("email")).lower()
-            for person in recipient_people
-            if _normalize_text(person.get("email"))
-        ]
+        # Only the returned page needs avatars. Preserve the search order:
+        # all addresses first, then display names, using the same deduplication.
+        def sender_text(candidate):
+            person = item_sender_person(candidate, include_avatar=False)
+            return " ".join(filter(None, (person["email"], person["display"])))
+
+        def recipient_terms(candidate):
+            people = item_recipient_people(candidate, include_avatar=False)
+            return [person[field] for field in ("email", "display") for person in people if person[field]]
+
         return message_matches_filters(
             item,
-            item_sender=lambda _candidate: sender_email,
-            item_recipients=lambda _candidate: recipient_emails,
+            item_sender=sender_text,
+            item_recipients=recipient_terms,
             item_importance=self._item_importance,
-            item_sender_display=lambda _candidate: _normalize_text(sender_person.get("display")),
-            item_recipient_displays=lambda _candidate: [
-                _normalize_text(person.get("display"))
-                for person in recipient_people
-                if _normalize_text(person.get("display"))
-            ],
             query_text=query_text,
             has_attachments=has_attachments,
             date_from=date_from,

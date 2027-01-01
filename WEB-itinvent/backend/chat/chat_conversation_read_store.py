@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, null, or_, select
 from sqlalchemy.orm import aliased
 
 from backend.chat.chat_formatting import _iso
@@ -125,13 +125,18 @@ class ChatConversationReadStore:
                     pass
                 return refreshed_payload
         _list_started = time.perf_counter()
+        # Search only needs directory IDs. Resolve before opening a chat transaction.
+        matching_peer_ids = self._service._directory.peer_ids(
+            current_user_id=current_user_id, q=search,
+        ) if search else []
         with chat_session() as session:
             my_member = aliased(ChatMember)
             conv_state = aliased(ChatConversationUserState)
             last_message = aliased(ChatMessage)
             pinned_rank_expr = case((conv_state.is_pinned.is_(True), 0), else_=1)
             conversation_query = (
-                select(ChatConversation, conv_state)
+                select(ChatConversation, conv_state, last_message)
+                .outerjoin(last_message, last_message.id == ChatConversation.last_message_id)
                 .join(my_member, and_(
                     my_member.conversation_id == ChatConversation.id,
                     my_member.user_id == int(current_user_id),
@@ -151,19 +156,6 @@ class ChatConversationReadStore:
             )
             if search:
                 peer_member = aliased(ChatMember)
-                matching_peer_ids = [
-                    int(item.get("id", 0) or 0)
-                    for item in self._service.list_available_users(
-                        current_user_id=int(current_user_id),
-                        q=search,
-                        limit=200,
-                    )
-                ]
-                matching_peer_ids = [item for item in matching_peer_ids if item > 0]
-                conversation_query = conversation_query.outerjoin(
-                    last_message,
-                    last_message.id == ChatConversation.last_message_id,
-                )
                 search_filters = [
                     func.lower(ChatConversation.title).contains(search),
                     func.lower(last_message.body).contains(search),
@@ -202,7 +194,10 @@ class ChatConversationReadStore:
                     cursor_filters.append(and_(
                         pinned_rank_expr == cursor_pinned,
                         archived_rank_expr == cursor_archived_rank,
-                        ChatConversation.last_message_at < cursor_ts,
+                        or_(
+                            ChatConversation.last_message_at < cursor_ts,
+                            ChatConversation.last_message_at.is_(None),
+                        ),
                     ))
                     if cursor_id:
                         cursor_filters.append(and_(
@@ -255,14 +250,12 @@ class ChatConversationReadStore:
                     select(ChatMember).where(
                         ChatMember.conversation_id.in_(conversation_ids),
                         ChatMember.left_at.is_(None),
-                    )
+                    ).order_by(ChatMember.conversation_id, ChatMember.joined_at, ChatMember.user_id)
                 ).scalars()
             )
 
             last_message_ids = [c.last_message_id for c in conversations if _normalize_text(c.last_message_id)]
-            messages = []
-            if last_message_ids:
-                messages = list(session.execute(select(ChatMessage).where(ChatMessage.id.in_(last_message_ids))).scalars())
+            messages = [row[2] for row in q1_rows if row[2] is not None]
             attachments_by_last_message = self._service._list_attachments_by_message(
                 session=session,
                 message_ids=last_message_ids,
@@ -389,27 +382,11 @@ class ChatConversationReadStore:
                 if _normalize_text(getattr(conversation, "kind", None)) == "group"
             ]
             if group_ids:
-                from backend.chat.chat_group_limits import load_slow_modes_many
-                from backend.chat.chat_group_permissions import load_members_send_files_many
-                from backend.chat.chat_group_restrictions import format_until, load_viewer_restrictions_many
-                from backend.chat.chat_group_settings import load_group_posting_policies
+                from backend.chat.chat_group_settings import load_sidebar_settings
 
-                policies = load_group_posting_policies(session, group_ids)
-                slow_modes = load_slow_modes_many(session, group_ids)
-                files_flags = load_members_send_files_many(session, group_ids)
-                restricted = load_viewer_restrictions_many(session, group_ids, int(current_user_id))
+                settings = load_sidebar_settings(session, group_ids, int(current_user_id))
                 for item in items:
-                    item_id = _normalize_text(item.get("id"))
-                    policy = policies.get(item_id)
-                    if policy is not None:
-                        item["posting_policy"] = policy
-                    if item_id in slow_modes:
-                        item["slow_mode_seconds"] = slow_modes[item_id]
-                    if item_id in files_flags:
-                        item["members_send_files"] = files_flags[item_id]
-                    if item_id in restricted:
-                        item["viewer_restricted"] = True
-                        item["viewer_restricted_until"] = format_until(restricted[item_id])
+                    item.update(settings.get(item["id"], {}))
 
             next_cursor = None
             if has_more and conversations:
@@ -507,33 +484,99 @@ class ChatConversationReadStore:
         self._service._cache_set(user_id=int(current_user_id), bucket="unread_summary", value=result, ttl_sec=5)
         return result
 
+    @staticmethod
+    def _muted_query(normalized_user_id: int, now: datetime):
+        return (
+            select(ChatConversationUserState.conversation_id)
+            .join(
+                ChatMember,
+                and_(
+                    ChatMember.conversation_id == ChatConversationUserState.conversation_id,
+                    ChatMember.user_id == normalized_user_id,
+                    ChatMember.left_at.is_(None),
+                ),
+            )
+            .where(
+                ChatConversationUserState.user_id == normalized_user_id,
+                ChatConversationUserState.is_muted.is_(True),
+                or_(
+                    ChatConversationUserState.muted_until.is_(None),
+                    ChatConversationUserState.muted_until > now,
+                ),
+            )
+        )
+
     def get_muted_conversation_ids(self, *, current_user_id: int) -> list[str]:
-        normalized_user_id = int(current_user_id)
+        query = self._muted_query(int(current_user_id), datetime.now(timezone.utc))
         with chat_session() as session:
-            conversation_ids = session.execute(
-                select(ChatConversationUserState.conversation_id)
-                .join(
-                    ChatMember,
+            return sorted({cid for item in session.scalars(query) if (cid := _normalize_text(item))})
+
+    @staticmethod
+    def _unread_query(normalized_user_ids, now: datetime, *, snapshot: bool = False):
+        return (
+            select(
+                null() if snapshot else ChatConversationUserState.user_id,
+                func.coalesce(func.sum(ChatConversationUserState.unread_count), 0),
+                func.count(ChatConversationUserState.conversation_id),
+                func.coalesce(func.sum(ChatConversationUserState.unread_mention_count), 0),
+            )
+            .select_from(ChatConversationUserState)
+            .join(
+                ChatMember,
+                and_(
+                    ChatMember.conversation_id == ChatConversationUserState.conversation_id,
+                    ChatMember.user_id == ChatConversationUserState.user_id,
+                    ChatMember.left_at.is_(None),
+                ),
+            )
+            .join(
+                ChatConversation,
+                ChatConversation.id == ChatConversationUserState.conversation_id,
+            )
+            .where(
+                ChatConversationUserState.user_id.in_(normalized_user_ids),
+                ChatConversationUserState.unread_count > 0,
+                ChatConversationUserState.is_archived.is_(False),
+                ChatConversation.is_archived.is_(False),
+                ChatConversation.kind != "ai",  # Assistant history is outside the corporate inbox.
+                # A3-2: muted conversations stay out of the global badge;
+                # muted_until that already expired lifts the mute again.
+                or_(
+                    ChatConversationUserState.is_muted.is_(False),
                     and_(
-                        ChatMember.conversation_id == ChatConversationUserState.conversation_id,
-                        ChatMember.user_id == normalized_user_id,
-                        ChatMember.left_at.is_(None),
+                        ChatConversationUserState.muted_until.is_not(None),
+                        ChatConversationUserState.muted_until <= now,
                     ),
-                )
-                .where(
-                    ChatConversationUserState.user_id == normalized_user_id,
-                    ChatConversationUserState.is_muted.is_(True),
-                    or_(
-                        ChatConversationUserState.muted_until.is_(None),
-                        ChatConversationUserState.muted_until > datetime.now(timezone.utc),
-                    ),
-                )
-            ).scalars()
-            return sorted({
-                normalized_id
-                for item in conversation_ids
-                if (normalized_id := _normalize_text(item))
-            })
+                ),
+            ).group_by(ChatConversationUserState.user_id)
+        )
+
+    @staticmethod
+    def _counts(messages=0, conversations=0, mentions=0) -> dict[str, int]:
+        return {
+            "messages_unread_total": max(0, int(messages or 0)),
+            "conversations_unread": max(0, int(conversations or 0)),
+            "mentions_unread_total": max(0, int(mentions or 0)),
+        }
+
+    def get_realtime_snapshot(self, *, current_user_id: int) -> dict:
+        # One statement, one cutoff and one database snapshot, including on reconnect.
+        # The NULL conversation ID identifies the aggregate. Muted chats can still
+        # be personally archived, so they keep their original independent filter.
+        uid = int(current_user_id)
+        now = datetime.now(timezone.utc)
+        muted = self._muted_query(uid, now).add_columns(null(), null(), null())
+        query = muted.union_all(self._unread_query([uid], now, snapshot=True))
+        with chat_session() as session:
+            rows = session.execute(query).all()
+        counts = self._counts()
+        ids = set()
+        for cid, messages, conversations, mentions in rows:
+            if cid is None:
+                counts = self._counts(messages, conversations, mentions)
+            elif normalized := _normalize_text(cid):
+                ids.add(normalized)
+        return {"unread_summary": counts, "muted_conversation_ids": sorted(ids)}
 
     def get_unread_summaries(
         self,
@@ -548,61 +591,12 @@ class ChatConversationReadStore:
         if not normalized_user_ids:
             return {}
 
-        result = {
-            int(user_id): {
-                "messages_unread_total": 0,
-                "conversations_unread": 0,
-                "mentions_unread_total": 0,
-            }
-            for user_id in normalized_user_ids
-        }
+        result = {uid: self._counts() for uid in normalized_user_ids}
+        query = self._unread_query(normalized_user_ids, datetime.now(timezone.utc))
         with chat_session() as session:
-            unread_rows = session.execute(
-                select(
-                    ChatConversationUserState.user_id,
-                    func.coalesce(func.sum(ChatConversationUserState.unread_count), 0),
-                    func.count(ChatConversationUserState.conversation_id),
-                    func.coalesce(func.sum(ChatConversationUserState.unread_mention_count), 0),
-                )
-                .select_from(ChatConversationUserState)
-                .join(
-                    ChatMember,
-                    and_(
-                        ChatMember.conversation_id == ChatConversationUserState.conversation_id,
-                        ChatMember.user_id == ChatConversationUserState.user_id,
-                        ChatMember.left_at.is_(None),
-                    ),
-                )
-                .join(
-                    ChatConversation,
-                    ChatConversation.id == ChatConversationUserState.conversation_id,
-                )
-                .where(
-                    ChatConversationUserState.user_id.in_(normalized_user_ids),
-                    ChatConversationUserState.unread_count > 0,
-                    ChatConversationUserState.is_archived.is_(False),
-                    ChatConversation.is_archived.is_(False),
-                    ChatConversation.kind != "ai",  # Assistant history is outside the corporate inbox.
-                    # A3-2: muted conversations stay out of the global badge;
-                    # muted_until that already expired lifts the mute again.
-                    or_(
-                        ChatConversationUserState.is_muted.is_(False),
-                        and_(
-                            ChatConversationUserState.muted_until.is_not(None),
-                            ChatConversationUserState.muted_until <= datetime.now(timezone.utc),
-                        ),
-                    ),
-                ).group_by(ChatConversationUserState.user_id)
-            ).all()
-        for user_id, messages_unread_total, conversations_unread, mentions_unread_total in unread_rows:
-            normalized_user_id = int(user_id or 0)
-            if normalized_user_id <= 0:
-                continue
-            result[normalized_user_id] = {
-                "messages_unread_total": max(0, int(messages_unread_total or 0)),
-                "conversations_unread": max(0, int(conversations_unread or 0)),
-                "mentions_unread_total": max(0, int(mentions_unread_total or 0)),
-            }
+            unread_rows = session.execute(query).all()
+        for uid, messages, conversations, mentions in unread_rows:
+            result[int(uid)] = self._counts(messages, conversations, mentions)
         return result
 
     def get_conversation(
@@ -671,7 +665,7 @@ class ChatConversationReadStore:
                     select(ChatMember).where(
                         ChatMember.conversation_id == conversation.id,
                         ChatMember.left_at.is_(None),
-                    )
+                    ).order_by(ChatMember.joined_at, ChatMember.user_id)
                 ).scalars()
             )
             member_ids = [

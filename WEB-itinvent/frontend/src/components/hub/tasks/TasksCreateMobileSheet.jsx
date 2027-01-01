@@ -67,6 +67,7 @@ function TasksCreateMobileSheetBody({
   handleRemoveChecklistItem,
   effectiveCreateProjectId,
   activeTaskProjects,
+  loadingConstruction = false,
   createProjectName,
   setCreateProjectName,
   handleCreateProjectFromTaskDialog,
@@ -260,6 +261,7 @@ function TasksCreateMobileSheetBody({
           <TaskProjectFields
             projectId={effectiveCreateProjectId}
             projects={activeTaskProjects}
+            loadingConstruction={loadingConstruction}
             onProjectChange={(nextProjectId) => setCreateData((prev) => ({ ...prev, project_id: nextProjectId, object_id: '' }))}
             labelId="create-project-mobile-label"
             showCreateRow
@@ -329,6 +331,7 @@ function TasksCreateMobileSheetBody({
           <TaskProjectFields
             projectId={effectiveCreateProjectId}
             projects={activeTaskProjects}
+            loadingConstruction={loadingConstruction}
             onProjectChange={(nextProjectId) => setCreateData((prev) => ({ ...prev, project_id: nextProjectId, object_id: '' }))}
             labelId="create-project-mobile-advanced-label"
             selectMenuProps={selectMenuProps}

@@ -43,7 +43,7 @@ describe('useTasksListQuery view-model gating', () => {
     vi.clearAllMocks();
     clearSWRCache();
     installMatchMedia();
-    mockGetTasks.mockResolvedValue({ items: TASKS, total: 3, meta: {} });
+    mockGetTasks.mockReset().mockResolvedValue({ items: TASKS, total: 3, meta: {} });
     hubTasksAPI.getTasks = mockGetTasks;
     departmentsAPI.list.mockResolvedValue({ items: [] });
   });
@@ -96,29 +96,93 @@ describe('useTasksListQuery view-model gating', () => {
     expect(result.current.deadlineBuckets).toEqual([]);
   });
 
-  it('caps the append buffer with a sliding window beyond three pages', async () => {
-    mockGetTasks.mockReset();
-    vi.mocked(hubTasksAPI.getTasks).mockImplementation(mockGetTasks);
-    mockGetTasks.mockImplementation(async () => ({ items: TASKS, total: 900, meta: {} }));
+  it('keeps three pages and stops at the last record even after the first page leaves the window', async () => {
+    const rows = Array.from({ length: 451 }, (_, index) => ({ ...TASKS[0], id: String(index) }));
+    mockGetTasks.mockImplementation(async ({ offset, limit }) => ({
+      items: rows.slice(offset, offset + limit), total: rows.length, offset,
+    }));
+    const { result } = renderHook(() => useTasksListQuery(setup('list')));
+    await waitFor(() => expect(result.current.taskItems).toHaveLength(150));
+    for (const end of [300, 450, 451]) {
+      expect(result.current.hasMoreTasks).toBe(true);
+      await act(async () => { await result.current.loadMoreTasks(); });
+      await waitFor(() => expect(result.current.taskItems.at(-1)?.id).toBe(String(end - 1)));
+    }
+    expect(result.current.hasMoreTasks).toBe(false);
+    expect(result.current.taskItems.map(t => t.id)).toEqual(rows.slice(1).map(t => t.id));
+    expect(mockGetTasks.mock.calls.map(([params]) => params.offset)).toEqual([0, 150, 300, 450]);
+  });
 
-    const { result } = renderHook(
-      ({ pageMode, query = '' }) => useTasksListQuery(setup(pageMode, query)),
-      { initialProps: { pageMode: 'list' } },
-    );
+  it('retries the same failed page and never skips items after a short page', async () => {
+    mockGetTasks.mockResolvedValueOnce({ items: [TASKS[0]], total: 3 })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: TASKS.slice(1), total: 3 });
+    const { result } = renderHook(() => useTasksListQuery(setup('list')));
+    await waitFor(() => expect(result.current.hasMoreTasks).toBe(true));
+    await act(async () => { await result.current.loadMoreTasks(); });
+    await waitFor(() => expect(stableSetError).toHaveBeenCalledWith('offline'));
+    await act(async () => { await result.current.loadMoreTasks(); });
+    await waitFor(() => expect(result.current.hasMoreTasks).toBe(false));
+    expect(mockGetTasks.mock.calls.map(([params]) => params.offset)).toEqual([0, 1, 1]);
+    expect(result.current.taskItems.map(t => t.id)).toEqual(['t1', 't2', 't3']);
+  });
 
+  it('does not append to the previous project when the new filter fails', async () => {
+    mockGetTasks.mockResolvedValueOnce({ items: [TASKS[0]], total: 3 })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [TASKS[1]], total: 1 });
+    const { result, rerender } = renderHook(projectFilter => useTasksListQuery({ ...setup('list'), projectFilter }),
+      { initialProps: 'first' });
+    await waitFor(() => expect(result.current.hasMoreTasks).toBe(true));
+    rerender('second');
+    await waitFor(() => expect(stableSetError).toHaveBeenCalledWith('offline'));
+    expect(result.current.taskItems).toEqual([]);
+    expect(result.current.hasMoreTasks).toBe(false);
+    await act(async () => { await result.current.reloadTasks(); });
+    expect(result.current.taskItems.map(t => t.id)).toEqual(['t2']);
+    expect(mockGetTasks.mock.calls.map(([params]) => params.offset)).toEqual([0, 0, 0]);
+  });
+
+  it('keeps a detail update that arrives before the list without losing other rows', async () => {
+    let finishRead;
+    mockGetTasks.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    const { result } = renderHook(() => useTasksListQuery(setup('list')));
+    await waitFor(() => expect(finishRead).toBeDefined());
+    act(() => { result.current.patchTaskItem('t1', { title: 'Новый заголовок' }); });
+    await act(async () => { finishRead({ items: TASKS, total: 3 }); });
     await waitFor(() => expect(result.current.taskItems).toHaveLength(3));
+    expect(result.current.taskItems[0].title).toBe('Новый заголовок');
+  });
 
-    result.current.loadMoreTasks();
-    await waitFor(() => expect(result.current.taskItems).toHaveLength(6));
-    const callsAfterAppend = mockGetTasks.mock.calls.slice();
-    result.current.loadMoreTasks();
-    await waitFor(() => expect(mockGetTasks.mock.calls.length).toBeGreaterThan(callsAfterAppend.length));
-    result.current.loadMoreTasks();
-    await waitFor(() => expect(mockGetTasks.mock.calls.length).toBeGreaterThan(callsAfterAppend.length + 1));
-    const windowedCall = mockGetTasks.mock.calls[mockGetTasks.mock.calls.length - 1][0];
-    expect(windowedCall.offset).toBe(450);
-    expect(result.current.taskItems).toHaveLength(3);
-    expect(result.current.hasMoreTasks).toBe(true);
+  it('does not reinsert a task that left the status filter while reloading', async () => {
+    const active = { ...TASKS[0], status: 'new' };
+    mockGetTasks.mockResolvedValueOnce({ items: [active], total: 1 });
+    const { result } = renderHook(() => useTasksListQuery({ ...setup('list'), statusFilter: 'new' }));
+    await waitFor(() => expect(result.current.taskItems).toHaveLength(1));
+    let finishRead;
+    mockGetTasks.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    act(() => { void result.current.reloadTasks(); });
+    await waitFor(() => expect(finishRead).toBeDefined());
+    act(() => { result.current.reconcileRealtimeTask('t1', { ...active, status: 'done' }); });
+    await act(async () => { finishRead({ items: [active], total: 1 }); });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.taskItems).toEqual([]);
+    expect(result.current.tasksTotal).toBe(0);
+  });
+
+  it('uses the refreshed first page when a cached result has expired', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const first = renderHook(() => useTasksListQuery(setup('list')));
+      await waitFor(() => expect(first.result.current.taskItems).toHaveLength(3));
+      first.unmount();
+      clock.mockReturnValue(Date.now() + 16_000);
+      mockGetTasks.mockResolvedValueOnce({ items: [TASKS[1]], total: 1 });
+      const second = renderHook(() => useTasksListQuery(setup('list')));
+      await waitFor(() => expect(second.result.current.taskItems.map(t => t.id)).toEqual(['t2']));
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('does not send q to the network for a single-character query', async () => {

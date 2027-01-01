@@ -4,6 +4,21 @@ import hubTaskSupportAPI from '../api/hubTaskSupport';
 export const TASK_ASSIGNEE_SEARCH_MIN_CHARS = 2;
 export const TASK_ASSIGNEE_SEARCH_LIMIT = 30;
 
+// /users/assignees validates the comma-separated ids parameter before lookup.
+function splitUserIds(ids) {
+  const batches = [];
+  let length = 0;
+  for (const id of ids) {
+    if (!length || length + 1 + id.length > 2000) {
+      batches.push([]);
+      length = 0;
+    }
+    batches.at(-1).push(id);
+    length += (length ? 1 : 0) + id.length;
+  }
+  return batches;
+}
+
 export function mergeTaskAssigneeOptions(...groups) {
   const byId = new Map();
   groups
@@ -16,13 +31,87 @@ export function mergeTaskAssigneeOptions(...groups) {
   return [...byId.values()];
 }
 
-export default function useTaskAssigneeDirectory({ departmentId = '' } = {}) {
-  const [cache, setCache] = useState(() => new Map());
-  const [searchResults, setSearchResults] = useState([]);
+// Each picker owns its input, timer and request lifetime. Only the resolved
+// people are shared, so the two fields can never replace each other's options.
+function usePeopleSearch(departmentId, mergeIntoCache) {
+  const [inputValue, setInputValue] = useState('');
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const searchRequestRef = useRef(0);
-  const resolveRequestRef = useRef(0);
+
+  const reset = useCallback((label = '') => {
+    setInputValue(label);
+    setQuery('');
+    setResults([]);
+    setLoading(false);
+    setError('');
+  }, []);
+
+  useEffect(() => { reset(); }, [departmentId, reset]);
+
+  const onInputChange = useCallback((_, value, reason) => {
+    if (reason === 'reset' || reason === 'clear') {
+      reset();
+    } else if (reason === 'input') {
+      setInputValue(value);
+      setQuery(value);
+    }
+  }, [reset]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < TASK_ASSIGNEE_SEARCH_MIN_CHARS) {
+      setLoading(false);
+      setResults([]);
+      setError('');
+      return undefined;
+    }
+    let active = true;
+    setLoading(true);
+    setResults([]);
+    setError('');
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = { q, limit: TASK_ASSIGNEE_SEARCH_LIMIT };
+        if (departmentId) params.department_id = departmentId;
+        const response = await hubTaskSupportAPI.getAssignees(params);
+        if (!active) return;
+        const items = Array.isArray(response?.items) ? response.items : [];
+        setResults(items);
+        mergeIntoCache(items);
+      } catch (err) {
+        if (active) setError(String(err?.response?.data?.detail || err?.message || 'Не удалось найти исполнителей'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, departmentId, mergeIntoCache]);
+
+  const autocompleteProps = useMemo(() => ({
+    filterOptions: options => options,
+    inputValue,
+    clearOnBlur: false,
+    onInputChange,
+    loading,
+    noOptionsText: query.trim().length < TASK_ASSIGNEE_SEARCH_MIN_CHARS
+      ? 'Введите фамилию или логин'
+      : (error || 'Ничего не найдено'),
+  }), [error, inputValue, loading, onInputChange, query]);
+
+  const getPickerOptions = useCallback((...selected) => mergeTaskAssigneeOptions(...selected, results), [results]);
+  return { autocompleteProps, getPickerOptions, reset };
+}
+
+const hasName = user => Boolean(user?.full_name?.trim() || user?.username?.trim());
+
+export default function useTaskAssigneeDirectory({ departmentId = '' } = {}) {
+  const [cache, setCache] = useState(() => new Map());
+  const resolving = useRef(new Map());
 
   const mergeIntoCache = useCallback((users) => {
     const items = Array.isArray(users) ? users : [];
@@ -31,7 +120,7 @@ export default function useTaskAssigneeDirectory({ departmentId = '' } = {}) {
       const next = new Map(prev);
       items.forEach((user) => {
         const id = String(user?.id || '').trim();
-        if (id) next.set(id, user);
+        if (id && (hasName(user) || !hasName(next.get(id)))) next.set(id, user);
       });
       return next;
     });
@@ -42,63 +131,8 @@ export default function useTaskAssigneeDirectory({ departmentId = '' } = {}) {
     return normalized ? (cache.get(normalized) || null) : null;
   }, [cache]);
 
-  const getPickerOptions = useCallback((...selectedGroups) => (
-    mergeTaskAssigneeOptions(...selectedGroups, searchResults)
-  ), [searchResults]);
-
-  const search = useCallback(async (query, options = {}) => {
-    const normalizedQuery = String(query || '').trim();
-    const quiet = Boolean(options.quiet);
-    if (normalizedQuery.length < TASK_ASSIGNEE_SEARCH_MIN_CHARS) {
-      if (!quiet) {
-        setSearchResults([]);
-        setError('');
-      }
-      return [];
-    }
-
-    const requestId = searchRequestRef.current + 1;
-    searchRequestRef.current = requestId;
-    if (!quiet) {
-      setLoading(true);
-      setError('');
-    }
-
-    try {
-      const params = {
-        q: normalizedQuery,
-        limit: TASK_ASSIGNEE_SEARCH_LIMIT,
-      };
-      const normalizedDepartmentId = String(options.departmentId ?? departmentId ?? '').trim();
-      if (normalizedDepartmentId) {
-        params.department_id = normalizedDepartmentId;
-      }
-      const payload = await hubTaskSupportAPI.getAssignees(params);
-      if (searchRequestRef.current !== requestId) return [];
-      const items = Array.isArray(payload?.items) ? payload.items : [];
-      if (!quiet) {
-        setSearchResults(items);
-      }
-      mergeIntoCache(items);
-      return items;
-    } catch (requestError) {
-      if (searchRequestRef.current !== requestId) return [];
-      const message = String(
-        requestError?.response?.data?.detail
-        || requestError?.message
-        || 'Не удалось найти исполнителей',
-      );
-      if (!quiet) {
-        setError(message);
-        setSearchResults([]);
-      }
-      throw requestError;
-    } finally {
-      if (!quiet && searchRequestRef.current === requestId) {
-        setLoading(false);
-      }
-    }
-  }, [departmentId, mergeIntoCache]);
+  const assignees = usePeopleSearch(departmentId, mergeIntoCache);
+  const observers = usePeopleSearch(departmentId, mergeIntoCache);
 
   const cacheRef = useRef(cache);
   cacheRef.current = cache;
@@ -111,54 +145,29 @@ export default function useTaskAssigneeDirectory({ departmentId = '' } = {}) {
     )];
     if (!normalizedIds.length) return [];
 
-    const missingIds = normalizedIds.filter((id) => !cacheRef.current.has(id));
-    if (!missingIds.length) {
-      return normalizedIds.map((id) => cacheRef.current.get(id)).filter(Boolean);
+    const scope = String(options.departmentId ?? departmentId ?? '').trim();
+    const key = id => JSON.stringify([scope, id]);
+    const missing = normalizedIds.filter(id => !hasName(cacheRef.current.get(id)));
+    const pending = resolving.current;
+    const requested = missing.filter(id => !pending.has(key(id)));
+    for (const batch of splitUserIds(requested)) {
+      const params = { ids: batch.join(',') };
+      if (scope) params.department_id = scope;
+      const request = Promise.resolve()
+        .then(() => hubTaskSupportAPI.getAssignees(params))
+        .then(payload => {
+          const items = Array.isArray(payload?.items) ? payload.items : [];
+          mergeIntoCache(items);
+          return items;
+        })
+        .catch(() => [])
+        .finally(() => batch.forEach(id => pending.delete(key(id))));
+      batch.forEach(id => pending.set(key(id), request));
     }
-
-    const requestId = resolveRequestRef.current + 1;
-    resolveRequestRef.current = requestId;
-
-    try {
-      const params = { ids: missingIds.join(',') };
-      const normalizedDepartmentId = String(options.departmentId ?? departmentId ?? '').trim();
-      if (normalizedDepartmentId) {
-        params.department_id = normalizedDepartmentId;
-      }
-      const payload = await hubTaskSupportAPI.getAssignees(params);
-      if (resolveRequestRef.current !== requestId) return [];
-      const items = Array.isArray(payload?.items) ? payload.items : [];
-      mergeIntoCache(items);
-      return normalizedIds.map((id) => (
-        items.find((item) => String(item?.id || '') === id) || cacheRef.current.get(id)
-      )).filter(Boolean);
-    } catch {
-      return normalizedIds.map((id) => cacheRef.current.get(id)).filter(Boolean);
-    }
+    const batches = await Promise.all(new Set(missing.map(id => pending.get(key(id)))));
+    const fetched = new Map(batches.flat().map(item => [String(item.id), item]));
+    return normalizedIds.map(id => fetched.get(id) || cacheRef.current.get(id)).filter(Boolean);
   }, [departmentId, mergeIntoCache]);
 
-  const clearSearchResults = useCallback(() => {
-    setSearchResults([]);
-    setError('');
-  }, []);
-
-  useEffect(() => {
-    setSearchResults([]);
-    setError('');
-  }, [departmentId]);
-
-  const cacheValues = useMemo(() => [...cache.values()], [cache]);
-
-  return {
-    cacheValues,
-    searchResults,
-    loading,
-    error,
-    search,
-    resolveByIds,
-    getById,
-    getPickerOptions,
-    clearSearchResults,
-    mergeIntoCache,
-  };
+  return { assignees, observers, resolveByIds, getById, mergeIntoCache };
 }

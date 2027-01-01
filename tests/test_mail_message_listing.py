@@ -667,6 +667,54 @@ def test_message_listing_raises_failed_folder_in_current_scope():
         listing.list_messages(account=object(), folder="inbox", q="needle")
 
 
+@pytest.mark.parametrize("filters", [
+    {"from_filter": "Соколов"},
+    {"to_filter": "Смирнова"},
+    {"q": "cc@example.invalid"},
+    {"subject_filter": "Смета", "q": "Смета", "to_filter": "Смирнова"},
+    {"date_from": "2026-05-04", "offset": 1},
+])
+def test_filtered_mail_page_resolves_avatars_only_for_returned_messages(monkeypatch, filters):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.api.v1 import mail
+    from backend.models.auth import User
+    from backend.services.employee_photo_service import employee_photo_resolver
+
+    other = _item("other", subject="Смета", sender="other@example.invalid", minute=2)
+    target = _item("target", subject="Смета", sender=None, minute=1)
+    target.author = SimpleNamespace(name="Соколов", email_address="Author@example.invalid")
+    target.to_recipients = ["team@example.invalid"]
+    target.cc_recipients = [SimpleNamespace(name="Смирнова", email_address="cc@example.invalid")]
+    profile = {"mailbox_id": "test", "email": "box@example.invalid"}
+    service = mail.mail_service
+    monkeypatch.setattr(service, "_resolve_mail_profile", lambda **kw: profile)
+    monkeypatch.setattr(service, "_resolve_account_context", lambda **kw: {"profile": profile, "account": object()})
+    monkeypatch.setattr(service, "_listing_search_target_folders", lambda *a, **kw: [(object(), "inbox")])
+    monkeypatch.setattr(service, "_folder_queryset", lambda *a, **kw: _TrustingFilterQuery([other, target], {}))
+    lookups = []
+
+    def avatar(email):
+        lookups.append(email)
+        return f"/photos/{email}"
+
+    monkeypatch.setattr(employee_photo_resolver, "url_for_email", avatar)
+    app = FastAPI()
+    app.include_router(mail.router, prefix="/mail")
+    app.dependency_overrides[mail.get_current_mail_user] = lambda: User(id=42, username="tester", role="viewer")
+    with TestClient(app) as client:
+        response = client.get("/mail/messages", params={**filters, "limit": 1})
+    assert response.status_code == 200
+    item, = response.json()["items"]
+    assert item["exchange_id"] == "target"
+    assert item["sender_person"]["avatar_url"] == "/photos/author@example.invalid"
+    assert [person["avatar_url"] for person in item["recipient_people"]] == [
+        "/photos/team@example.invalid", "/photos/cc@example.invalid",
+    ]
+    assert sorted(lookups) == ["author@example.invalid", "cc@example.invalid", "team@example.invalid"]
+
+
 def test_message_matches_filters_checks_sender_recipients_body_dates_and_importance():
     item = _item(
         "match",

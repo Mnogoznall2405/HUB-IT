@@ -1,5 +1,6 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
+  detachSWRRead,
   getOrFetchSWR,
   peekSWRCache,
   setSWRCache,
@@ -55,6 +56,22 @@ export default function useMailSelectedDetailLifecycle({
     suppressNextAutoReadRef,
   } = refs;
 
+  const selection = useMemo(() => ({
+    mailCacheScope, activeMailboxId, folder, viewMode, selectedId, mailAccessReady,
+  }), [mailCacheScope, activeMailboxId, folder, viewMode, selectedId, mailAccessReady]);
+  const activeSelection = useRef(null);
+  useLayoutEffect(() => {
+    activeSelection.current = selection;
+    return () => {
+      activeSelection.current = null;
+      if (selection.mailAccessReady && selection.selectedId && selection.viewMode === 'messages') {
+        detachSWRRead(buildMailDetailCacheKey({
+          viewMode: selection.viewMode, scope: selection.mailCacheScope, selectedId: selection.selectedId,
+        }));
+      }
+    };
+  }, [selection]);
+
   const revalidateSelectedMailDetail = useCallback(async ({ force = false } = {}) => {
     if (!mailAccessReady || !selectedId) return null;
     const folderScope = advancedFiltersApplied?.folder_scope || 'current';
@@ -84,6 +101,8 @@ export default function useMailSelectedDetailLifecycle({
         revalidateStale: false,
       }
     );
+    // The same key can be selected again while an earlier refresh is pending.
+    if (activeSelection.current !== selection) return null;
     if (!result?.data || detailContextRef.current !== currentSelectionKey) return result?.data || null;
     if (viewMode === 'conversations') {
       const nextConversation = resolveConversationReadStateOverrides(result.data);
@@ -104,6 +123,7 @@ export default function useMailSelectedDetailLifecycle({
     setSelectedMessage(nextMessage || null);
     return nextMessage || result.data;
   }, [
+    selection,
     activeMailboxId,
     advancedFiltersApplied?.folder_scope,
     detailContextRef,
@@ -216,7 +236,8 @@ export default function useMailSelectedDetailLifecycle({
         setDetailLoading(true);
       }
       try {
-        const suppressAutoReadForSelection = suppressNextAutoReadRef.current === detailContextKey;
+        const suppressAutoReadForSelection = initialDetailState.suppressAutoRead
+          || suppressNextAutoReadRef.current === detailContextKey;
         if (suppressAutoReadForSelection) {
           suppressNextAutoReadRef.current = '';
         }
@@ -237,7 +258,7 @@ export default function useMailSelectedDetailLifecycle({
             revalidateStale: false,
           }
         );
-        if (cancelled || controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || activeSelection.current !== selection) return;
         if (result?.data && detailContextRef.current === detailContextKey) {
           const nextDetail = viewMode === 'messages'
             ? resolveMessageReadStateOverrides(
@@ -248,7 +269,9 @@ export default function useMailSelectedDetailLifecycle({
               )
             : resolveConversationReadStateOverrides(result.data);
           if (viewMode === 'messages') {
-            setSWRCache(detailCacheKey, nextDetail);
+            if (!result.fromCache || result.isFresh) {
+              setSWRCache(detailCacheKey, nextDetail);
+            }
             persistRecentMessageDetailSnapshot(nextDetail);
           }
           applyDetailPayload(nextDetail, { suppressAutoRead: suppressAutoReadForSelection });
@@ -263,7 +286,8 @@ export default function useMailSelectedDetailLifecycle({
               revalidateStale: false,
             }
           ).then((freshResult) => {
-            if (cancelled || controller.signal.aborted || detailContextRef.current !== detailContextKey) return;
+            if (cancelled || controller.signal.aborted || activeSelection.current !== selection
+              || detailContextRef.current !== detailContextKey) return;
             if (freshResult?.data) {
               const nextDetail = viewMode === 'messages'
                 ? resolveMessageReadStateOverrides(
@@ -334,6 +358,7 @@ export default function useMailSelectedDetailLifecycle({
       }
     };
   }, [
+    selection,
     activeMailboxId,
     advancedFiltersApplied,
     beginAutoReadGuard,

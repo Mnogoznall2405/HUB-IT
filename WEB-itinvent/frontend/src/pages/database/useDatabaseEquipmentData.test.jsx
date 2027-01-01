@@ -63,7 +63,7 @@ describe('useDatabaseEquipmentData', () => {
       total: 1,
       pages: 1,
     });
-    equipmentAPI.getCurrentActs.mockResolvedValue({ items: [] });
+    equipmentAPI.getCurrentActs.mockReset().mockResolvedValue({ items: [] });
   });
 
   it('lazy-loads current acts once for loaded equipment rows and merges them', async () => {
@@ -91,6 +91,39 @@ describe('useDatabaseEquipmentData', () => {
     expect(setFilteredData).toHaveBeenCalledWith(expect.any(Function));
     // Consumables mode must not call the equipment-only acts endpoint.
     expect(equipmentAPI.getAllConsumablesGrouped).not.toHaveBeenCalled();
+  });
+
+  it('refreshes act and photo status on a replaced list even when the item id is unchanged', async () => {
+    const row = { ...firstItem, ID: 11 };
+    equipmentAPI.getAllEquipmentGrouped.mockResolvedValue({ grouped: { HQ: { Office: [row] } }, total: 1 });
+    equipmentAPI.getCurrentActs
+      .mockResolvedValueOnce({ items: [{ item_id: 11, available: true, doc_no: 77, photo_count: 2 }] })
+      .mockResolvedValueOnce({ items: [{ item_id: 11, available: false, photo_count: 0 }] });
+    const { result } = renderHook(() => useDatabaseEquipmentData(createProps({ prefetchPages: 0 })));
+    await waitFor(() => expect(result.current.allEquipment.HQ?.Office[0].current_act_doc_no).toBe(77));
+    await act(async () => { await result.current.fetchAllEquipment({ force: true }); });
+    expect(result.current.allEquipment.HQ.Office[0]).toMatchObject({
+      current_act_available: false, current_act_doc_no: null, photo_count: 0,
+    });
+  });
+
+  it('recovers interrupted act batches on return to equipment without reloading the list', async () => {
+    const row = { ...firstItem, ID: 11 };
+    const pending = [];
+    equipmentAPI.getAllEquipmentGrouped.mockResolvedValue({ grouped: { HQ: { Office: [row] } }, total: 1 });
+    equipmentAPI.getCurrentActs.mockImplementation(() => new Promise(resolve => { pending.push(resolve); }));
+    const { result } = renderHook(() => useDatabaseEquipmentData(createProps({ prefetchPages: 0 })));
+    await waitFor(() => expect(pending).toHaveLength(1));
+    await act(async () => { await result.current.switchDataMode(DATA_MODE_CONSUMABLES); });
+    await act(async () => { await result.current.switchDataMode(DATA_MODE_EQUIPMENT); });
+    expect(equipmentAPI.getAllEquipmentGrouped).toHaveBeenCalledTimes(1);
+    expect(pending).toHaveLength(2);
+    await act(async () => { pending[1]({ items: [{ item_id: 11, available: true, doc_no: 78 }] }); });
+    await act(async () => { pending[0]({ items: [{ item_id: 11, available: true, doc_no: 77 }] }); });
+    expect(result.current.allEquipment.HQ.Office[0].current_act_doc_no).toBe(78);
+    await act(async () => { await result.current.switchDataMode(DATA_MODE_CONSUMABLES); });
+    await act(async () => { await result.current.switchDataMode(DATA_MODE_EQUIPMENT); });
+    expect(pending).toHaveLength(2);
   });
 
   it('does not fetch current acts for consumables mode', async () => {
@@ -200,6 +233,24 @@ describe('useDatabaseEquipmentData', () => {
     });
     await act(async () => { pending[0]({ grouped: { HQ: { Office: [firstItem] } }, total: 1, pages: 1 }); });
     expect(result.current.allEquipment).toEqual({ Remote: { Stock: [secondItem] } });
+  });
+
+  it('finishes mode loading when a forced refresh supersedes a pending mode switch', async () => {
+    let finish;
+    equipmentAPI.getAllConsumablesGrouped.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => useDatabaseEquipmentData(createProps({ prefetchPages: 0 })));
+    await waitFor(() => expect(result.current.initialLoadDone).toBe(true));
+    let switching;
+    act(() => { switching = result.current.switchDataMode(DATA_MODE_CONSUMABLES); });
+    expect(result.current.modeLoading).toBe(true);
+    await act(async () => { await result.current.fetchAllEquipment({ force: true }); });
+    expect(result.current.modeLoading).toBe(false);
+    await act(async () => {
+      finish({ grouped: {}, total: 0, pages: 1, data_version: 99 });
+      await switching;
+    });
+    expect(result.current.allEquipment.Consumables.Stock).toHaveLength(1);
+    expect(result.current.dataVersionStale).toBe(false);
   });
 
   it('filters displayed equipment by selected branch without shrinking allEquipment', async () => {

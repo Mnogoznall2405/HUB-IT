@@ -63,8 +63,10 @@ export default function TasksDialogsLayer() {
             taskUserAutocompleteSlotProps={ui.taskUserAutocompleteSlotProps}
             assigneeAutocompleteProps={ui.assigneeAutocompleteProps}
             observerAutocompleteProps={ui.observerAutocompleteProps}
+            getObserverPickerOptions={ui.getObserverPickerOptions}
             controllers={list.controllers}
             departments={list.departments}
+            loadingConstruction={list.loadingConstruction}
             activeTaskProjects={list.activeTaskProjects}
             effectiveCreateProjectId={create.effectiveCreateProjectId}
             effectiveCreateProject={create.effectiveCreateProject}
@@ -197,6 +199,7 @@ export default function TasksDialogsLayer() {
             handleRemoveChecklistItem: create.handleRemoveChecklistItem,
             effectiveCreateProjectId: create.effectiveCreateProjectId,
             activeTaskProjects: list.activeTaskProjects,
+            loadingConstruction: list.loadingConstruction,
             createProjectName: create.createProjectName,
             setCreateProjectName: create.setCreateProjectName,
             handleCreateProjectFromTaskDialog: create.handleCreateProjectFromTaskDialog,
@@ -244,6 +247,7 @@ export default function TasksDialogsLayer() {
             getAssigneePickerOptions={list.getAssigneePickerOptions}
             controllers={list.controllers}
             departments={list.departments}
+            loadingConstruction={list.loadingConstruction}
             activeTaskProjects={list.activeTaskProjects}
             editProjectObjects={create.editProjectObjects}
             onSingleAssigneeAutocompleteChange={filters.handleSingleAssigneeAutocompleteChange}
@@ -253,6 +257,7 @@ export default function TasksDialogsLayer() {
             taskUserAutocompleteSlotProps={ui.taskUserAutocompleteSlotProps}
             assigneeAutocompleteProps={ui.assigneeAutocompleteProps}
             observerAutocompleteProps={ui.observerAutocompleteProps}
+            getObserverPickerOptions={ui.getObserverPickerOptions}
             getAssigneeAutocompleteInputValue={filters.getAssigneeAutocompleteInputValue}
             createDuePresets={create.createDuePresets}
             editDueLabel={create.editDueLabel}

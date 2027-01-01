@@ -1,6 +1,7 @@
 """In-memory chat runtime cache helpers."""
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -25,6 +26,39 @@ def _use_shared_cache(bucket: str, extra: str) -> bool:
     return chat_read_cache_redis.supports_bucket(bucket)
 
 
+class ChatRuntimeCache(MutableMapping):
+    """Keep entries together by viewer. Access under the existing service lock."""
+
+    def __init__(self):
+        self._viewers: dict[str, dict[str, tuple[datetime, Any]]] = {}
+
+    def __getitem__(self, key):
+        return self._viewers[key.partition("::")[0]][key]
+
+    def __setitem__(self, key, value):
+        self._viewers.setdefault(key.partition("::")[0], {})[key] = value
+
+    def __delitem__(self, key):
+        viewer = key.partition("::")[0]
+        entries = self._viewers[viewer]
+        del entries[key]
+        if not entries:
+            del self._viewers[viewer]
+
+    def __iter__(self):
+        for entries in self._viewers.values():
+            yield from entries
+
+    def __len__(self):
+        return sum(map(len, self._viewers.values()))
+
+    def clear(self):
+        self._viewers.clear()
+
+    def keys_for(self, user_ids):
+        return [key for uid in user_ids for key in self._viewers.get(str(uid), ())]
+
+
 class ChatCache:
     def __init__(self, service: "ChatService") -> None:
         self._service = service
@@ -40,6 +74,12 @@ class ChatCache:
         # List cache keys vary only by page size (1..200). Remember the sizes
         # used here, not a second index of every cached user and conversation.
         self._sidebar_sizes: set[str] = set()
+
+    def _viewer_keys(self, user_ids):
+        cache = self._service._runtime_cache
+        if isinstance(cache, ChatRuntimeCache):
+            return cache.keys_for(user_ids)
+        return list(cache)
 
     def invalidate_relayed_sidebar(self, conversation_id: str, user_ids: set[int]) -> None:
         # The writer already invalidated shared keys. Never scan the whole cache
@@ -149,7 +189,7 @@ class ChatCache:
         soft_ttl = timedelta(seconds=2.5)
         now = datetime.now(timezone.utc)
         with self._service._cache_lock:
-            for key in list(self._service._runtime_cache.keys()):
+            for key in self._viewer_keys([user_id]):
                 if not key.startswith(bucket_prefix):
                     continue
                 if normalized_extra_prefix:
@@ -210,7 +250,7 @@ class ChatCache:
             # Drop thread caches for this conversation only (prefix match, single user).
             prefix_latest = f"{reader_id}::thread_latest::{normalized_conversation_id}|"
             prefix_bootstrap = f"{reader_id}::thread_bootstrap::{normalized_conversation_id}|"
-            for key in list(self._service._runtime_cache.keys()):
+            for key in self._viewer_keys([reader_id]):
                 if key.startswith(prefix_latest) or key.startswith(prefix_bootstrap):
                     self._service._runtime_cache.pop(key, None)
 
@@ -266,7 +306,7 @@ class ChatCache:
         now = datetime.now(timezone.utc)
         with self._service._cache_lock:
             self._bump_conversation_cache_epoch(normalized_conversation_id)
-            for key in list(self._service._runtime_cache.keys()):
+            for key in self._viewer_keys(target_user_ids):
                 parts = key.split("::", 2)
                 if len(parts) < 2:
                     continue

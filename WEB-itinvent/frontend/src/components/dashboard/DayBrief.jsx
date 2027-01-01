@@ -9,7 +9,7 @@ import InboxRoundedIcon from '@mui/icons-material/InboxRounded';
 import { DashboardWave } from '../brand/HubMotion';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAssistantStartupDraft } from '../../lib/assistantStartupDraft';
-import { OPENCODE_STARTUP_DRAFT_CHARS } from '../../lib/opencodeFrameBridge';
+import { OPENCODE_STARTUP_DRAFT_CHARS } from '../../lib/opencodePromptLimits';
 import { DayAssistantContext } from './DayAssistantContext';
 
 function Question({ plan, first, userId }) {

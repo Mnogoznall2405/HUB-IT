@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import cast, null, select, union_all
 
 from backend.chat.chat_constants import CHAT_GROUP_MANAGER_ROLES
 from backend.chat.models import ChatGroupSettings, ChatMember
@@ -91,6 +91,72 @@ def load_group_posting_policies(session, conversation_ids) -> dict[str, str]:
         normalized = _normalize_text(policy) or POSTING_POLICY_ALL
         policies[conversation_id] = normalized if normalized in POSTING_POLICIES else POSTING_POLICY_ALL
     return policies
+
+
+def load_sidebar_settings(session, ids: list[str], viewer_id: int) -> dict[str, dict]:
+    """Fetch settings for visible groups, including only this viewer's restriction."""
+    from datetime import datetime, timezone
+
+    from backend.chat.chat_group_limits import _normalize_seconds, limits_table_available, load_slow_modes_many
+    from backend.chat.chat_group_permissions import load_members_send_files_many, permissions_table_available
+    from backend.chat.chat_group_restrictions import (
+        _is_active, format_until, load_viewer_restrictions_many, restrictions_table_available,
+    )
+    from backend.chat.models import (
+        ChatGroupLimits, ChatGroupPermissions, ChatGroupRestriction,
+    )
+
+    if not ids:
+        return {}
+    if not (settings_table_available(session) and limits_table_available(session)
+            and permissions_table_available(session) and restrictions_table_available(session)):
+        # Partial migrations must not disable the settings that are present.
+        grouped = {cid: {} for cid in ids}
+        for field, values in (
+            ("posting_policy", load_group_posting_policies(session, ids)),
+            ("slow_mode_seconds", load_slow_modes_many(session, ids)),
+            ("members_send_files", load_members_send_files_many(session, ids)),
+        ):
+            for cid, value in values.items():
+                grouped[cid][field] = value
+        for cid, until in load_viewer_restrictions_many(session, ids, viewer_id).items():
+            grouped[cid].update(viewer_restricted=True, viewer_restricted_until=format_until(until))
+        return grouped
+
+    # Read sparse settings by their own keys. Rejoining the conversations
+    # table here caused an extra scan even for a four-room sidebar.
+    policy = ChatGroupSettings.posting_policy
+    seconds = ChatGroupLimits.slow_mode_seconds
+    files = ChatGroupPermissions.members_send_files
+    restricted = ChatGroupRestriction.user_id
+    until = ChatGroupRestriction.restricted_until
+    rows = session.execute(union_all(
+        select(ChatGroupSettings.conversation_id, policy, cast(null(), seconds.type),
+               cast(null(), files.type), cast(null(), restricted.type), cast(null(), until.type))
+        .where(ChatGroupSettings.conversation_id.in_(ids)),
+        select(ChatGroupLimits.conversation_id, null(), seconds, null(), null(), null())
+        .where(ChatGroupLimits.conversation_id.in_(ids)),
+        select(ChatGroupPermissions.conversation_id, null(), null(), files, null(), null())
+        .where(ChatGroupPermissions.conversation_id.in_(ids)),
+        select(ChatGroupRestriction.conversation_id, null(), null(), null(), restricted, until)
+        .where(ChatGroupRestriction.conversation_id.in_(ids), restricted == viewer_id),
+    ))
+    now = datetime.now(timezone.utc)
+    result = {
+        cid: dict(posting_policy=POSTING_POLICY_ALL, slow_mode_seconds=0, members_send_files=True)
+        for cid in ids
+    }
+    for group_id, rule, delay, allowed, restricted_user, deadline in rows:
+        values = result[group_id]
+        if rule is not None and (normalized := _normalize_text(rule)) in POSTING_POLICIES:
+            values["posting_policy"] = normalized
+        if delay is not None:
+            values["slow_mode_seconds"] = _normalize_seconds(delay)
+        if allowed is not None:
+            values["members_send_files"] = bool(allowed)
+        if restricted_user is not None and _is_active(deadline, now):
+            values.update(viewer_restricted=True, viewer_restricted_until=format_until(deadline))
+    return result
 
 
 def save_group_settings(

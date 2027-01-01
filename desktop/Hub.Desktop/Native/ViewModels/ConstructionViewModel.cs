@@ -179,13 +179,31 @@ public sealed class ConstructionDirectionItemViewModel
 {
     public ConstructionDirectionItemViewModel(
         HubConstructionObjectGroup group,
-        HubConstructionDirectionStat? stat)
+        HubConstructionDirectionStat? stat,
+        string? siteRoute = null, ConstructionTaskPage? tasks = null)
     {
         ArgumentNullException.ThrowIfNull(group);
         GroupRef = group.GroupRef?.Trim() ?? string.Empty;
         Title = !string.IsNullOrWhiteSpace(group.GroupName)
             ? group.GroupName!.Trim()
             : "Проект без названия";
+        var engineer = group.ChiefEngineer?.FullName?.Trim();
+        EngineerText = string.IsNullOrWhiteSpace(engineer)
+            ? (group.HandedOver ? "Сдан" : "ГИП не назначен")
+            : $"ГИП · {engineer}" + (group.HandedOver ? " · Сдан" : "");
+        if (siteRoute is not null && GroupRef.Length > 0)
+        {
+            TasksRoute = siteRoute + "/directions/" + Uri.EscapeDataString(GroupRef) + "?tab=tasks";
+            TasksText = "Задачи HUB";
+            if (tasks is { Truncated: false } && tasks.Total == tasks.Items.Length)
+            {
+                var open = tasks.Items.Where(t => t.ProjectId == "bsbf:" + GroupRef.ToLowerInvariant()
+                    && t.Status != "done").OrderByDescending(t => t.Overdue).ToArray();
+                TasksText += $" · активных {open.Length} · просрочено {open.Count(t => t.Overdue)}";
+                foreach (var task in open.Take(2))
+                    TasksText += $"\n{task.Assignee} · {task.Title}";
+            }
+        }
         var active = stat?.Active ?? group.ActiveRequestCount;
         var overdue = stat?.Overdue ?? group.OverdueRequestCount;
         ActiveCount = active ?? 0;
@@ -197,6 +215,9 @@ public sealed class ConstructionDirectionItemViewModel
             : string.Empty;
     }
 
+    public string? TasksRoute { get; }
+    public bool HasTasksRoute => TasksRoute is not null;
+    public string TasksText { get; } = string.Empty;
     public string GroupRef { get; }
     public string Title { get; }
     public int ActiveCount { get; }
@@ -204,7 +225,8 @@ public sealed class ConstructionDirectionItemViewModel
     public bool HasCounts { get; }
     public string StatsText { get; }
     public bool HasOverdue => OverdueCount > 0;
-    public string AutomationName => $"{Title}, {StatsText}";
+    public string EngineerText { get; }
+    public string AutomationName => $"{Title}, {EngineerText}, {StatsText}";
 }
 
 /// <summary>Участник команды объекта: подпись роли + ФИО + должность/подразделение.</summary>
@@ -397,7 +419,8 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
     public ConstructionObjectDetailViewModel(
         ConstructionObjectItemViewModel summary,
         HubConstructionObjectDetail? detail,
-        IReadOnlyList<HubConstructionDirectionStat> directionStats)
+        IReadOnlyList<HubConstructionDirectionStat> directionStats,
+        bool canReadTasks = false, ConstructionTaskPage? tasks = null)
     {
         ArgumentNullException.ThrowIfNull(summary);
         Title = summary.Title;
@@ -428,6 +451,9 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
         StatusText = detail.IsActive ? "Активный" : "Архивный";
         StatusTone = detail.IsActive ? HubStatusTone.Success : HubStatusTone.Muted;
 
+        var siteRoute = canReadTasks && summary.DetailKey.StartsWith("bsbf-", StringComparison.Ordinal)
+            ? "/construction/objects/" + Uri.EscapeDataString(summary.DetailKey) : null;
+        TasksRoute = siteRoute is null ? null : siteRoute + "?tab=tasks";
         var stats = directionStats
             .Where(stat => !string.IsNullOrWhiteSpace(stat.GroupRef))
             .ToDictionary(stat => stat.GroupRef!.Trim(), StringComparer.OrdinalIgnoreCase);
@@ -436,7 +462,7 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
                 group,
                 !string.IsNullOrWhiteSpace(group.GroupRef) && stats.TryGetValue(group.GroupRef!.Trim(), out var stat)
                     ? stat
-                    : null))
+                    : null, siteRoute, tasks))
             .ToList();
         Team = (detail.Team ?? [])
             .Select(member => new ConstructionTeamItemViewModel(member))
@@ -468,6 +494,8 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
     public bool HasNotice => !string.IsNullOrEmpty(NoticeText);
 
     public IReadOnlyList<ConstructionDirectionItemViewModel> Directions { get; } = [];
+    public string? TasksRoute { get; }
+    public bool HasTasksRoute => TasksRoute is not null;
     public bool HasDirections => Directions.Count > 0;
     public IReadOnlyList<ConstructionTeamItemViewModel> Team { get; } = [];
     public bool HasTeam => Team.Count > 0;
@@ -481,6 +509,10 @@ public sealed class ConstructionObjectDetailViewModel : ObservableObject
 /// </summary>
 public sealed class ConstructionViewModel : ObservableObject
 {
+    public bool CanReadTasks { get; set; }
+    public bool ManageAllTasks { get; set; }
+    public Action<string>? OpenTaskRoute { get; set; }
+    public ICommand ShowTasksCommand { get; }
     private const int ObjectsPageSize = 24;
     private const int RequestsPageSize = 50;
     private static readonly TimeSpan SearchDebounce = TimeSpan.FromMilliseconds(400);
@@ -512,6 +544,11 @@ public sealed class ConstructionViewModel : ObservableObject
     {
         _api = api ?? throw new ArgumentNullException(nameof(api));
 
+        ShowTasksCommand = new NativeRelayCommand(parameter =>
+        {
+            if (CanReadTasks && parameter is string route && route.StartsWith("/construction/objects/bsbf-", StringComparison.Ordinal))
+                OpenTaskRoute?.Invoke(route);
+        });
         RefreshCommand = new NativeAsyncCommand(
             (_, ct) => LoadAsync(ct, refresh: true),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex));
@@ -918,12 +955,24 @@ public sealed class ConstructionViewModel : ObservableObject
                 }
             }
 
+            ConstructionTaskPage? tasks = null;
+            var ids = (detail.Groups ?? []).Where(g => !string.IsNullOrWhiteSpace(g.GroupRef))
+                .Select(g => "bsbf:" + g.GroupRef!.Trim().ToLowerInvariant()).Distinct().ToArray();
+            if (CanReadTasks && ids.Length is > 0 and <= 100 && selected.DetailKey.StartsWith("bsbf-", StringComparison.Ordinal))
+            {
+                try { tasks = await _api.GetConstructionTasksAsync(ids, ManageAllTasks, token); }
+                catch (Exception ex) when (ex is HubApiException or System.Net.Http.HttpRequestException or TaskCanceledException)
+                {
+                    // Independent task service: keep the navigation link without inventing zero counts.
+                }
+            }
+            token.ThrowIfCancellationRequested();
             if (ReferenceEquals(_selectedObject, selected))
             {
                 Detail = new ConstructionObjectDetailViewModel(
                     selected,
                     detail,
-                    requestsPage?.DirectionStats ?? []);
+                    requestsPage?.DirectionStats ?? [], CanReadTasks, tasks);
                 if (requestsPage is not null)
                 {
                     ApplyRequests(requestsPage, append: false);
@@ -1064,6 +1113,7 @@ public sealed class ConstructionViewModel : ObservableObject
         _searchCancellation = null;
         _detailLoadCancellation?.Cancel();
         _detailLoadCancellation = null;
+        CanReadTasks = ManageAllTasks = false;
         Items.Clear();
         Detail = null;
         SelectedObject = null;

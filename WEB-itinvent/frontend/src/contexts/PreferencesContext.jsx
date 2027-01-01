@@ -7,7 +7,12 @@ import {
   DEFAULT_MOBILE_BOTTOM_NAV_ITEMS,
   normalizeMobileBottomNavItems,
 } from '../lib/mobileNavigationPreferences';
-import { flushPersistBranchFilters, mergeServerBranchFilters, normalizeDatabaseBranchFilters } from '../pages/database/databaseBranchPreferences';
+import {
+  captureBranchFilterEdits,
+  flushPersistBranchFilters,
+  mergeServerBranchFilters,
+  normalizeDatabaseBranchFilters,
+} from '../pages/database/databaseBranchPreferences';
 import { BROWSER_ACCOUNT_EVENT, getBrowserAccount, getStoredUserKey, PREFERENCES_CACHE_KEY, presentationPreferences } from '../lib/browserAccountSession';
 
 export {
@@ -179,18 +184,20 @@ export function PreferencesProvider({ children }) {
     const epoch = accountEpochRef.current;
     if (refreshGateRef.current?.epoch === epoch) return refreshGateRef.current.promise;
     const ownsAccount = () => epoch === accountEpochRef.current && key === getStoredUserKey();
-    const gate = { epoch, promise: null };
+    const gate = { epoch, promise: null, switchedDatabase: null };
     refreshGateRef.current = gate;
     setLoading(true);
     gate.promise = (async () => {
       try {
+        const branchEdits = captureBranchFilterEdits();
         const data = await settingsAPI.getMySettings({ suppressAuthRequired: true });
         if (!ownsAccount()) return;
         const next = normalizePreferencePayload(data);
+        if (gate.switchedDatabase) next.pinned_database = gate.switchedDatabase;
+        next.database_branch_filters = mergeServerBranchFilters(next.database_branch_filters, branchEdits);
         setPreferences(next);
         cachePreferences(next);
         syncSelectedDatabase(next.pinned_database);
-        mergeServerBranchFilters(next.database_branch_filters);
       } catch (error) {
         if (ownsAccount()) console.error('Failed to load preferences:', error);
       } finally {
@@ -236,12 +243,20 @@ export function PreferencesProvider({ children }) {
       setLoading(false);
       authChanged();
     };
+    // A successful switch saves the pinned catalogue on the server. An
+    // earlier GET may still be returning the previous catalogue.
+    const databaseChanged = (event) => {
+      const gate = refreshGateRef.current;
+      if (gate && event.detail?.databaseId) gate.switchedDatabase = event.detail.databaseId;
+    };
+    window.addEventListener('database-changed', databaseChanged);
     window.addEventListener('auth-changed', authChanged);
     window.addEventListener(BROWSER_ACCOUNT_EVENT, accountChanged);
     return () => {
       if (timeoutId !== null) {
         window.clearTimeout(timeoutId);
       }
+      window.removeEventListener('database-changed', databaseChanged);
       window.removeEventListener('auth-changed', authChanged);
       window.removeEventListener(BROWSER_ACCOUNT_EVENT, accountChanged);
     };

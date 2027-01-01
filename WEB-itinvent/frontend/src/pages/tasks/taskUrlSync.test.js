@@ -21,6 +21,7 @@ describe('taskUrlSync', () => {
       pageMode: 'board',
       viewMode: 'assignee',
       q: 'printer',
+      projectFilter: 'bsbf:heating',
       statusFilter: 'new',
       dueState: 'today',
       focusMode: 'overdue',
@@ -31,6 +32,7 @@ describe('taskUrlSync', () => {
 
     expect(params.get('task_mode')).toBe('board');
     expect(params.get('task_q')).toBe('printer');
+    expect(params.get('task_project')).toBe('bsbf:heating');
     expect(params.get('task_files')).toBe('1');
     expect(params.get('task_unread_comments')).toBe('1');
     expect(params.get('task_focus')).toBe('overdue');

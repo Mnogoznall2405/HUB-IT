@@ -53,7 +53,7 @@ export default function useMailBulkActions({
     }
     invalidateMailClientCache?.();
     await Promise.all([
-      refreshList?.({ silent: true, force: true }),
+      refreshList?.({ silent: true, force: true, reason: 'after-mutation' }),
       refreshFolderSummary?.({ force: true }),
     ]);
     window.dispatchEvent(new CustomEvent('mail-list-refreshed'));

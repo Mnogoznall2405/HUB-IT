@@ -1026,6 +1026,8 @@ public sealed class HubShellViewModel : ObservableObject
         {
             var me = await _api.GetCurrentUserAsync(cancellationToken);
             var isAdmin = string.Equals(me?.Role, "admin", StringComparison.OrdinalIgnoreCase);
+            Construction.CanReadTasks = isAdmin || me?.Permissions?.Contains("tasks.read") == true;
+            Construction.ManageAllTasks = isAdmin || me?.Permissions?.Contains("tasks.manage_all") == true;
             IsConstructionVisible = isAdmin || me?.Permissions?.Contains("construction.read") == true;
             IsWarehouseVisible = isAdmin || me?.Permissions?.Contains("warehouse_1c.read") == true;
             IsItRequestsVisible = isAdmin || me?.Permissions?.Contains("warehouse_1c.it_requests.read") == true;

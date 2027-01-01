@@ -145,6 +145,51 @@ public sealed class NativeWarehouseViewModelTests
 
     // ---- Остатки ----
 
+    private sealed class DelayedWarehouseClient : FakeHubApiClient, IHubApiClient
+    {
+        public TaskCompletionSource<HubWarehouse1cBalancesResponse> FirstPage { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HubWarehouse1cMovementsResponse> NextMovements { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<HubWarehouse1cCatalogStatus> Catalog { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<HubWarehouse1cCatalogStatus> IHubApiClient.GetWarehouse1cCatalogStatusAsync(
+            CancellationToken cancellationToken) => Catalog.Task;
+
+        Task<HubWarehouse1cBalancesResponse> IHubApiClient.GetWarehouse1cBalancesAsync(
+            HubWarehouse1cBalancesQuery query, CancellationToken cancellationToken) =>
+            query.WarehouseRef == "wh-1" ? FirstPage.Task : GetWarehouse1cBalancesAsync(query, cancellationToken);
+
+        Task<HubWarehouse1cMovementsResponse> IHubApiClient.GetWarehouse1cMovementsAsync(
+            HubWarehouse1cMovementsQuery query, CancellationToken cancellationToken) =>
+            query.Cursor is not null ? NextMovements.Task : GetWarehouse1cMovementsAsync(query, cancellationToken);
+    }
+
+    [Fact]
+    public async Task ChangingWarehouseDiscardsAnOutstandingBalancePageAndItsTotals()
+    {
+        var api = new DelayedWarehouseClient { Warehouse1cBalances = BalancesPage(BalanceRow(warehouseRef: "wh-2")) };
+        var model = new WarehouseViewModel(api);
+        model.BalWarehouse.SelectExternally("wh-1", "ЦО");
+        var pending = SearchBalances(model);
+        Assert.True(model.IsBalancesLoading);
+
+        model.BalWarehouse.SelectExternally("wh-2", "Склад ИТ");
+        api.FirstPage.SetResult(BalancesPage(BalanceRow()));
+        await pending;
+
+        Assert.Empty(model.Balances);
+        Assert.Empty(model.BalancesTotalsText);
+        Assert.False(model.IsBalancesLoading);
+        Assert.False(model.ShowBalancesEmpty);
+        await SearchBalances(model);
+        Assert.Equal("wh-2", Assert.Single(model.Balances).WarehouseRef);
+        model.BalancesText = "новый запрос";
+        Assert.Empty(model.Balances);
+        Assert.Empty(model.BalancesResultText);
+    }
+
     [Fact]
     public async Task BalancesSearchSendsFiltersAndFillsTableAndTotals()
     {
@@ -209,6 +254,7 @@ public sealed class NativeWarehouseViewModelTests
         Assert.NotNull(model.BalancesErrorText);
         Assert.Contains("соединения", model.BalancesErrorText, StringComparison.OrdinalIgnoreCase);
         Assert.True(model.BalancesSearched);
+        Assert.False(model.ShowBalancesEmpty);
 
         api.Warehouse1cBalancesException = null;
         api.Warehouse1cBalances = BalancesPage(BalanceRow());
@@ -260,6 +306,38 @@ public sealed class NativeWarehouseViewModelTests
 
     // ---- Подсказки справочников ----
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PendingSuggestionStopsWhenTheFieldIsPrefilledOrShortened(bool prefill)
+    {
+        var api = new FakeHubApiClient();
+        CancellationToken pending = default;
+        var model = new WarehouseViewModel(api)
+        {
+            DelayAsync = (_, ct) =>
+            {
+                pending = ct;
+                return Task.Delay(Timeout.Infinite, ct);
+            },
+        };
+        model.MovWarehouse.Text = "Склад";
+        Assert.True(model.MovWarehouse.IsSearching);
+        if (prefill)
+        {
+            model.MovWarehouse.SelectExternally("wh-2", "Склад ИТ");
+            Assert.Equal("wh-2", Assert.Single(model.MovWarehouse.Options).Ref);
+        }
+        else
+        {
+            model.MovWarehouse.Text = "С";
+            Assert.Empty(model.MovWarehouse.Options);
+        }
+        Assert.True(pending.IsCancellationRequested);
+        Assert.False(model.MovWarehouse.IsSearching);
+        Assert.Empty(api.Warehouse1cWarehousesSearchQueries);
+    }
+
     [Fact]
     public async Task SuggestFieldDebouncesTextIntoSearchAndSelectionHoldsRef()
     {
@@ -310,6 +388,44 @@ public sealed class NativeWarehouseViewModelTests
     }
 
     // ---- Ведомость ----
+
+    [Fact]
+    public async Task ChangingNomenclatureDropsPendingCursorPageAndClosesPreviousDocument()
+    {
+        var api = new DelayedWarehouseClient
+        {
+            Warehouse1cMovements = new HubWarehouse1cMovementsResponse
+            {
+                Items = [MovementRow()], HasMore = true, NextCursor = "mv-2",
+            },
+            Warehouse1cMovementDetailDelay = (_, ct) => Task.Delay(Timeout.Infinite, ct),
+        };
+        var model = new WarehouseViewModel(api);
+        model.ShowMovementsCommand.Execute(new WarehouseBalanceRowViewModel(BalanceRow(seriesRef: "ser-1"), model.ShowMovementsCommand));
+        model.SelectedMovement = Assert.Single(model.Movements);
+        var pending = ((NativeAsyncCommand)model.LoadMoreMovementsCommand).ExecuteAsync(null);
+        Assert.True(model.IsLoadingMoreMovements);
+        Assert.True(model.IsMovementDetailLoading);
+
+        model.MovNomenclature.SelectExternally("nom-2", "Монитор");
+        api.NextMovements.SetResult(new HubWarehouse1cMovementsResponse { Items = [MovementRow("reg-2")] });
+        await pending;
+
+        Assert.Empty(model.Movements);
+        Assert.False(model.HasMoreMovements);
+        Assert.False(model.IsLoadingMoreMovements);
+        Assert.False(model.IsMovementDetailOpen);
+        Assert.False(model.IsMovementDetailLoading);
+        Assert.False(model.HasSeriesFilter);
+        Assert.False(model.ShowMovementsEmpty);
+        api.Warehouse1cMovementsException = new HubApiException(HubApiErrorKind.Transport, "down");
+        await SearchMovements(model);
+        Assert.Null(api.Warehouse1cMovementsCalls[^1].SeriesRef);
+        Assert.NotNull(model.MovementsErrorText);
+        Assert.False(model.ShowMovementsEmpty);
+        model.MovementsDateFrom = new DateTime(2026, 12, 1);
+        Assert.Null(model.MovementsErrorText);
+    }
 
     [Fact]
     public async Task MovementsSearchSendsNomenclatureWarehouseSeriesDatesAndCursor()
@@ -504,6 +620,7 @@ public sealed class NativeWarehouseViewModelTests
 
         model.ClearSeriesCommand.Execute(null);
         Assert.False(model.HasSeriesFilter);
+        Assert.Empty(model.Movements);
     }
 
     // ---- Уволенные ----
@@ -552,6 +669,7 @@ public sealed class NativeWarehouseViewModelTests
 
         Assert.NotNull(model.DismissedErrorText);
         Assert.True(model.DismissedSearched);
+        Assert.False(model.ShowDismissedEmpty);
 
         api.Warehouse1cDismissedException = null;
         api.Warehouse1cDismissed = new HubWarehouse1cDismissedResponse
@@ -566,6 +684,29 @@ public sealed class NativeWarehouseViewModelTests
     }
 
     // ---- Общие состояния ----
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResetIgnoresCatalogResponseFromPreviousSession(bool fails)
+    {
+        var api = new DelayedWarehouseClient();
+        var model = new WarehouseViewModel(api);
+        var pending = model.LoadAsync(CancellationToken.None);
+        model.Reset();
+        if (fails)
+        {
+            api.Catalog.SetException(new HubApiException(HubApiErrorKind.Transport, "down"));
+        }
+        else
+        {
+            api.Catalog.SetResult(new HubWarehouse1cCatalogStatus { WarehousesCount = 42 });
+        }
+        await pending;
+
+        Assert.Empty(model.CatalogStatusText);
+        Assert.Null(model.BannerErrorText);
+    }
 
     [Fact]
     public async Task LoadAsyncReadsCatalogStatus()

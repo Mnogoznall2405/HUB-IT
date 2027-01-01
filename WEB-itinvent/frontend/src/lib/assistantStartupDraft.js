@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import { OPENCODE_STARTUP_DRAFT_CHARS } from './opencodeFrameBridge';
+import { OPENCODE_STARTUP_DRAFT_CHARS } from './opencodePromptLimits';
 
 // The text typed into the HUB Assistant startup surface before the stock composer exists. It lives
 // only in memory for this portal document, scoped to one HUB user, so leaving the page, a retry or a

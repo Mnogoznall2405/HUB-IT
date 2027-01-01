@@ -36,37 +36,38 @@ export const isPartNoMissingIn1C = (missingPartNos, partNo, item) => {
   return missingPartNos.has(scopedKey(branchKey(item), partNo));
 };
 
-/**
- * Проверяем коды порциями в рамках одного филиала. Ошибка одной базы
- * не должна помечать коды отсутствующими или останавливать другие филиалы.
- */
+// A list update can leave some codes unchanged (photos, acts, pagination).
+// Keep their requests in flight, but never make a newly selected branch
+// wait for the previous one. Only the current catalogue may publish results.
 export function useMissingPartNos({ dbKey = '', enabled = true, groupedData }) {
   const [missing, setMissing] = useState(() => new Set());
-  const stateRef = useRef(new Set());
+  const sessionRef = useRef(null);
   const partNos = useMemo(() => (enabled ? collectPartNos(groupedData, true) : new Map()), [enabled, groupedData]);
 
   useEffect(() => {
-    stateRef.current = new Set();
+    const session = { active: true, checked: new Set(), pending: new Set() };
+    sessionRef.current = session;
     setMissing(new Set());
+    return () => { session.active = false; };
   }, [dbKey, enabled]);
 
   useEffect(() => {
-    const state = stateRef.current;
     if (!enabled) return undefined;
-    const fresh = [...partNos].filter(([key]) => !state.has(key));
-    if (!fresh.length) return undefined;
-    let cancelled = false;
-    (async () => {
-      const batches = new Map();
-      for (const [key, { text, branch }] of fresh) {
-        if (!batches.has(branch)) batches.set(branch, []);
-        batches.get(branch).push([key, text]);
-      }
+    const session = sessionRef.current;
+    const batches = new Map();
+    for (const [key, { text, branch }] of partNos) {
+      if (session.checked.has(key) || session.pending.has(key)) continue;
+      if (!batches.has(branch)) batches.set(branch, []);
+      batches.get(branch).push([key, text]);
+    }
+    let superseded = false;
+    void (async () => {
       for (const [branch, entries] of batches) {
         for (let start = 0; start < entries.length; start += CHUNK_SIZE) {
-          if (cancelled) return;
+          if (superseded) return;
           const chunk = entries.slice(start, start + CHUNK_SIZE);
           const codes = chunk.map(([, text]) => text);
+          chunk.forEach(([key]) => session.pending.add(key));
           let answer;
           try {
             answer = branch
@@ -74,16 +75,18 @@ export function useMissingPartNos({ dbKey = '', enabled = true, groupedData }) {
               : await warehousePartNoCheckAPI.check(codes);
           } catch {
             break;
+          } finally {
+            chunk.forEach(([key]) => session.pending.delete(key));
           }
-          if (cancelled) return;
+          if (!session.active) return;
           if (!answer.available) break;
-          chunk.forEach(([key]) => state.add(key));
+          chunk.forEach(([key]) => session.checked.add(key));
           const absent = answer.missing.map((code) => scopedKey(branch, code));
           if (absent.length) setMissing((prev) => new Set([...prev, ...absent]));
         }
       }
     })();
-    return () => { cancelled = true; };
+    return () => { superseded = true; };
   }, [enabled, partNos, dbKey]);
 
   return missing;

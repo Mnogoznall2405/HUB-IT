@@ -30,16 +30,20 @@ class ChatMembership:
         self._service = service
 
     def _require_membership(self, *, session, conversation_id: str, current_user_id: int) -> ChatConversation:
-        conversation = session.get(ChatConversation, _normalize_text(conversation_id))
-        if conversation is None or bool(conversation.is_archived):
-            raise LookupError("Conversation not found")
-        membership = session.execute(
-            select(ChatMember).where(
-                ChatMember.conversation_id == conversation.id,
+        # Resolve membership in the same statement as the conversation while
+        # retaining the API distinction between missing and forbidden rooms.
+        row = session.execute(
+            select(ChatConversation, ChatMember.user_id)
+            .outerjoin(ChatMember, and_(
+                ChatMember.conversation_id == ChatConversation.id,
                 ChatMember.user_id == int(current_user_id),
                 ChatMember.left_at.is_(None),
-            )
-        ).scalar_one_or_none()
+            ))
+            .where(ChatConversation.id == _normalize_text(conversation_id))
+        ).one_or_none()
+        if row is None or bool(row[0].is_archived):
+            raise LookupError("Conversation not found")
+        conversation, membership = row
         if membership is None:
             raise PermissionError("Conversation access denied")
         return conversation

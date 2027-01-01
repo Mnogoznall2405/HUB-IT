@@ -4,7 +4,6 @@ import { useTheme } from '@mui/material/styles';
 import hubTaskAnalyticsAPI from '../../api/hubTaskAnalytics';
 import hubTaskSupportAPI from '../../api/hubTaskSupport';
 import hubMarkdownAPI from '../../api/hubMarkdown';
-import useDebounce from '../../hooks/useDebounce';
 import useTaskAssigneeDirectory, { TASK_ASSIGNEE_SEARCH_MIN_CHARS, TASK_ASSIGNEE_SEARCH_LIMIT } from '../../hooks/useTaskAssigneeDirectory';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -99,72 +98,32 @@ export default function useTasksPageController() {
   const taskOpenTriggerRef = useRef(null);
   const taskOpenTriggerIdRef = useRef('');
 
-  const [assigneeSearchInput, setAssigneeSearchInput] = useState('');
-  const [observerSearchInput, setObserverSearchInput] = useState('');
-  const debouncedAssigneeSearchInput = useDebounce(assigneeSearchInput, 300);
-  const debouncedObserverSearchInput = useDebounce(observerSearchInput, 300);
   const {
-    search: searchAssignees,
     resolveByIds: resolveAssigneesByIds,
     getById: getAssigneeById,
-    getPickerOptions: getAssigneePickerOptions,
-    clearSearchResults: clearAssigneeSearchResults,
     mergeIntoCache: mergeAssigneesIntoCache,
-    loading: assigneeSearchLoading,
-    error: assigneeSearchError,
+    assignees: {
+      autocompleteProps: assigneeAutocompleteProps,
+      getPickerOptions: getAssigneePickerOptions,
+      reset: resetAssignees,
+    },
+    observers: {
+      autocompleteProps: observerAutocompleteProps,
+      getPickerOptions: getObserverPickerOptions,
+      reset: resetObservers,
+    },
   } = useTaskAssigneeDirectory();
-
-  const assigneeAutocompleteProps = useMemo(() => ({
-    filterOptions: (options) => options,
-    inputValue: assigneeSearchInput,
-    clearOnBlur: false,
-    onInputChange: (_, value, reason) => {
-      if (reason === 'input') {
-        setAssigneeSearchInput(value);
-        return;
-      }
-      if (reason === 'reset' || reason === 'clear') {
-        setAssigneeSearchInput('');
-        clearAssigneeSearchResults();
-      }
-    },
-    loading: assigneeSearchLoading,
-    noOptionsText: String(assigneeSearchInput || '').trim().length < TASK_ASSIGNEE_SEARCH_MIN_CHARS
-      ? 'Введите фамилию или логин'
-      : (assigneeSearchError || 'Ничего не найдено'),
-  }), [assigneeSearchError, assigneeSearchInput, assigneeSearchLoading, clearAssigneeSearchResults]);
-
-  const observerAutocompleteProps = useMemo(() => ({
-    filterOptions: (options) => options,
-    inputValue: observerSearchInput,
-    clearOnBlur: false,
-    onInputChange: (_, value, reason) => {
-      if (reason === 'input') {
-        setObserverSearchInput(value);
-        return;
-      }
-      if (reason === 'reset' || reason === 'clear') {
-        setObserverSearchInput('');
-        clearAssigneeSearchResults();
-      }
-    },
-    loading: assigneeSearchLoading,
-    noOptionsText: String(observerSearchInput || '').trim().length < TASK_ASSIGNEE_SEARCH_MIN_CHARS
-      ? 'Введите фамилию или логин'
-      : (assigneeSearchError || 'Ничего не найдено'),
-  }), [assigneeSearchError, assigneeSearchLoading, clearAssigneeSearchResults, observerSearchInput]);
+  const assigneeSearchInput = assigneeAutocompleteProps.inputValue;
 
   const resetTaskUserSearchInputs = useCallback(() => {
-    setAssigneeSearchInput('');
-    setObserverSearchInput('');
-    clearAssigneeSearchResults();
-  }, [clearAssigneeSearchResults]);
+    resetAssignees();
+    resetObservers();
+  }, [resetAssignees, resetObservers]);
 
   const handleSingleAssigneeAutocompleteChange = useCallback((onSelect) => (_, value) => {
     onSelect(value);
-    setAssigneeSearchInput(value ? getTaskUserLabel(value) : '');
-    clearAssigneeSearchResults();
-  }, [clearAssigneeSearchResults]);
+    resetAssignees(value ? getTaskUserLabel(value) : '');
+  }, [resetAssignees]);
 
   const getAssigneeAutocompleteInputValue = useCallback((selectedUser) => {
     const searchText = String(assigneeSearchInput || '');
@@ -190,6 +149,7 @@ export default function useTasksPageController() {
   });
 
   const list = useTasksListQuery({
+    canReadConstruction: hasPermission('construction.read'),
     setError,
     viewMode: filters.viewMode,
     debouncedQ: filters.debouncedQ,
@@ -198,6 +158,7 @@ export default function useTasksPageController() {
     assigneeFilter: filters.assigneeFilter,
     controllerFilter: filters.controllerFilter,
     departmentFilter: filters.departmentFilter,
+    projectFilter: filters.projectFilter,
     hasAttachments: filters.hasAttachments,
     unreadCommentsOnly: filters.unreadCommentsOnly,
     focusMode: filters.focusMode,
@@ -214,6 +175,9 @@ export default function useTasksPageController() {
 
   const boardFiltersPanelProps = useMemo(() => ({
     ...filters.boardFiltersPanelProps,
+    projects: list.activeTaskProjects,
+    loadingConstruction: list.loadingConstruction,
+    projectFilter: filters.projectFilter,
     taskDiscussionChatEnabled,
     departments: list.departments,
     controllers: list.controllers,
@@ -223,6 +187,9 @@ export default function useTasksPageController() {
   }), [
     filters.assigneeFilter,
     filters.boardFiltersPanelProps,
+    list.activeTaskProjects,
+    list.loadingConstruction,
+    filters.projectFilter,
     filters.controllerFilter,
     filters.departmentFilter,
     getAssigneeById,
@@ -235,18 +202,6 @@ export default function useTasksPageController() {
     if (filters.viewMode !== 'assignee' && filters.viewMode !== 'creator') return {};
     return { [filters.viewMode]: Number(list.tasksPayload?.total ?? 0) };
   }, [filters.viewMode, list.tasksPayload?.total]);
-
-  useEffect(() => {
-    const normalized = String(debouncedAssigneeSearchInput || '').trim();
-    if (normalized.length < TASK_ASSIGNEE_SEARCH_MIN_CHARS) return;
-    void searchAssignees(normalized);
-  }, [debouncedAssigneeSearchInput, searchAssignees]);
-
-  useEffect(() => {
-    const normalized = String(debouncedObserverSearchInput || '').trim();
-    if (normalized.length < TASK_ASSIGNEE_SEARCH_MIN_CHARS) return;
-    void searchAssignees(normalized);
-  }, [debouncedObserverSearchInput, searchAssignees]);
 
   const details = useTaskDetails({
     user,
@@ -283,31 +238,43 @@ export default function useTasksPageController() {
       try {
         while (active && (needsFullListReload || patchTaskIds.size)) {
           const selectedTaskId = String(realtimeDetailsRef.current.selectedTaskId || '').trim();
-          const refreshSelectedTask = refreshDetailIds.has(selectedTaskId);
+          const refreshSelectedTask = needsFullListReload && refreshDetailIds.has(selectedTaskId);
           const selectedTaskDeleted = deletedDetailIds.has(selectedTaskId);
-          refreshDetailIds.clear();
           deletedDetailIds.clear();
           if (needsFullListReload) {
+            refreshDetailIds.clear();
             needsFullListReload = false;
             patchTaskIds.clear();
             latestTaskChanges.clear();
             await list.reloadTasks();
           } else {
             const batch = [...patchTaskIds.entries()].slice(0, 10);
+            const sameCard = realtimeDetailsRef.current.trackDetailsRead();
             batch.forEach(([id]) => patchTaskIds.delete(id));
             await Promise.all(batch.map(async ([id, change]) => {
               const isCurrent = () => active && latestTaskChanges.get(id) === change;
+              const isSelected = () => realtimeDetailsRef.current.selectedTaskId === id;
+              const refreshCard = refreshDetailIds.has(id) && selectedTaskId === id;
               try {
                 const task = await hubTasksAPI.getTask(id);
-                if (isCurrent()) {
-                  // Remote change may move the task in/out of the server-filtered list.
-                  const action = list.reconcileRealtimeTask(id, stripTaskDetailOnlyKeys(task || {}));
-                  if (action === 'reload') needsFullListReload = true;
+                if (!isCurrent() || (isSelected() && !sameCard())) return;
+                if (String(task?.id || '') !== id) throw new Error('Unexpected task id');
+                // Remote change may move the task in/out of the server-filtered list.
+                const action = list.reconcileRealtimeTask(id, stripTaskDetailOnlyKeys(task));
+                if (action === 'reload') needsFullListReload = true;
+                if (refreshCard && isSelected()) {
+                  void realtimeDetailsRef.current.loadTaskDetails(id, task);
                 }
               } catch {
-                if (isCurrent()) setError('Не удалось обновить часть задач. Обновите список, чтобы получить актуальные данные.');
+                if (!isCurrent() || (isSelected() && !sameCard())) return;
+                // Keep the detail retry/error path only when there was no usable snapshot.
+                if (refreshCard && isSelected()) void realtimeDetailsRef.current.loadTaskDetails(id);
+                else setError('Не удалось обновить часть задач. Обновите список, чтобы получить актуальные данные.');
               } finally {
-                if (isCurrent()) latestTaskChanges.delete(id);
+                if (isCurrent()) {
+                  latestTaskChanges.delete(id);
+                  refreshDetailIds.delete(id);
+                }
               }
             }));
           }
@@ -374,6 +341,7 @@ export default function useTasksPageController() {
   ]);
 
   const create = useTaskCreate({
+    projectFilter: filters.projectFilter,
     canCreateTasks,
     isMobile,
     setError,
@@ -381,7 +349,7 @@ export default function useTasksPageController() {
     loadTasks: list.loadTasks,
     loadTaskMeta: list.loadTaskMeta,
     loadTaskUserDirectories: list.loadTaskUserDirectories,
-    loadTaskUsers: list.loadTaskUsers,
+    saveDirectoryEntry: list.saveDirectoryEntry,
     controllers: list.controllers,
     departments: list.departments,
     activeTaskProjects: list.activeTaskProjects,
@@ -390,9 +358,7 @@ export default function useTasksPageController() {
     getAssigneeById,
     resolveAssigneesByIds,
     mergeAssigneesIntoCache,
-    clearAssigneeSearchResults,
-    setAssigneeSearchInput,
-    setObserverSearchInput,
+    resetObservers,
     resetTaskUserSearchInputs,
     refreshTasksAndDetails: details.refreshTasksAndDetails,
     applyTaskUpdate: details.applyTaskUpdate,
@@ -444,14 +410,6 @@ export default function useTasksPageController() {
     if (value === 'analytics') prefetchAnalytics();
     filters.setPageMode(value);
   }, [filters.setPageMode, prefetchAnalytics]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.requestIdleCallback !== 'function') return undefined;
-    const id = window.requestIdleCallback(() => {
-      void preloadTasksAnalyticsBundle();
-    }, { timeout: 4000 });
-    return () => window.cancelIdleCallback(id);
-  }, []);
 
   const downloadBlob = useCallback((response, fileName) => {
     const blob = response?.data instanceof Blob
@@ -831,6 +789,7 @@ export default function useTasksPageController() {
     taskUserAutocompleteSlotProps,
     assigneeAutocompleteProps,
     observerAutocompleteProps,
+    getObserverPickerOptions,
     analyticsAccentColor,
     analyticsGridStroke,
     taskViewerId: user?.id,
@@ -843,6 +802,7 @@ export default function useTasksPageController() {
     pageMode: filters.pageMode,
     setPageMode: handleSetPageMode,
     detailsOpen: details.detailsOpen,
+    detailsResolved: details.detailsResolved,
     detailsTask: details.detailsTask,
     detailsLoading: details.detailsLoading,
     selectedMobileTaskView: details.selectedMobileTaskView,
@@ -858,6 +818,7 @@ export default function useTasksPageController() {
     taskBackLabel: details.taskBackLabel,
     reopeningTaskId: create.reopeningTaskId,
     detailsComments: details.detailsComments,
+    markVisibleCommentsSeen: details.markVisibleCommentsSeen,
     detailsStatusLog: details.detailsStatusLog,
     detailsActivityLoading: details.detailsActivityLoading,
     detailsCommentBody: details.detailsCommentBody,
@@ -969,6 +930,7 @@ export default function useTasksPageController() {
     completedTasksOpen: filters.completedTasksOpen,
     setCompletedTasksOpen: filters.setCompletedTasksOpen,
     activeTaskProjects: list.activeTaskProjects,
+    loadingConstruction: list.loadingConstruction,
     openTaskDetails: onOpenTaskDetails,
     openTaskById,
     subtaskParent: subtasks.subtaskParent,

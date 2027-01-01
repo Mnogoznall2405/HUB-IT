@@ -65,8 +65,8 @@ public sealed class NativeConstructionViewModelTests
             IsActive = true,
             Groups =
             [
-                new HubConstructionObjectGroup { GroupRef = "g1", GroupName = "Школа №3" },
-                new HubConstructionObjectGroup { GroupRef = "g2", GroupName = "Детский сад" },
+                new HubConstructionObjectGroup { GroupRef = "g1", GroupName = "Школа №3", ChiefEngineer = new() { FullName = "Иванов И.И." } },
+                new HubConstructionObjectGroup { GroupRef = "g2", GroupName = "Детский сад", HandedOver = true },
             ],
             Team =
             [
@@ -214,6 +214,27 @@ public sealed class NativeConstructionViewModelTests
     }
 
     [Fact]
+    public async Task ProjectTasksAreSeparateFromRequestCounts()
+    {
+        var api = new FakeHubApiClient
+        {
+            ConstructionObjects = ObjectsPage(Summary("bsbf-10", "Вологда")),
+            ConstructionObjectDetail = Detail("bsbf-10", "Вологда"),
+            ConstructionTasks = new([
+                new("task-a", "bsbf:g1", "Проверка", "Петров", "new", true),
+                new("task-b", "bsbf:g2", "Акт", "Иванов", "done", false),
+            ], 2, false),
+        };
+        var model = new ConstructionViewModel(api) { CanReadTasks = true };
+        await model.LoadAsync();
+        model.SelectedObject = model.Items[0];
+        await WaitFor(() => model.Detail is not null && !model.IsDetailLoading);
+        Assert.Contains("Петров", model.Detail!.Directions[0].TasksText);
+        Assert.DoesNotContain("Петров", model.Detail.Directions[1].TasksText);
+        Assert.Equal("/construction/objects/bsbf-10/directions/g1?tab=tasks", model.Detail.Directions[0].TasksRoute);
+    }
+
+    [Fact]
     public async Task SelectingObjectLoadsDetailDirectionsTeamAndRequests()
     {
         var api = new FakeHubApiClient
@@ -240,6 +261,8 @@ public sealed class NativeConstructionViewModelTests
         Assert.True(detail.Managed);
         Assert.Equal(2, detail.Directions.Count);
         // Счётчики direction_stats перекрывают group-счётчики, как на веб-странице.
+        Assert.Contains("Иванов И.И.", detail.Directions[0].EngineerText);
+        Assert.Equal("Сдан", detail.Directions[1].EngineerText);
         Assert.Equal(9, detail.Directions[0].ActiveCount);
         Assert.True(detail.Directions[0].HasOverdue);
         Assert.Contains(detail.Team, m => m.RoleText == "Начальник участка" && m.FullName == "Иван Петров");

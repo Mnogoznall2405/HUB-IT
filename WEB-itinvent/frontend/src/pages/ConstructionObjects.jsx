@@ -38,9 +38,9 @@ import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
-import ConstructionObjectSettingsDialog from '../components/construction/ConstructionObjectSettingsDialog';
+import LazyConstructionSettings from '../components/construction/LazyConstructionSettings';
 import ConstructionPersonLink from '../components/construction/ConstructionPersonLink';
-import { OBJECT_TEAM_ROLES } from '../components/construction/constructionShared';
+import { SITE_TEAM_ROLES } from '../components/construction/constructionShared';
 import { useAuth } from '../contexts/AuthContext';
 import { constructionAPI } from '../api/construction';
 import { CONSTRUCTION_PORTFOLIO_FRESH_MS, portfolioSelection, rememberPortfolioSelection, readPortfolioCache, writePortfolioCache, clearConstructionPortfolioCache, portfolioCacheGeneration } from '../lib/constructionPortfolioCache';
@@ -136,7 +136,7 @@ function TeamPreview({ team = [] }) {
           gap: 0.5,
         }}
       >
-        {OBJECT_TEAM_ROLES.map((role) => {
+        {SITE_TEAM_ROLES.map((role) => {
           const member = byRole.get(role.key);
           return (
           <Box
@@ -654,7 +654,7 @@ export default function ConstructionObjects() {
           </Typography>
         </Stack>
       </PageShell>
-      <ConstructionObjectSettingsDialog
+      <LazyConstructionSettings
         open={settingsItem !== undefined}
         item={settingsItem || null}
         onClose={() => setSettingsItem(undefined)}

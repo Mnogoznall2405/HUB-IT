@@ -28,6 +28,9 @@ const isKeyPrefixMatch = (cacheKey, prefixParts) => {
 
 export const buildCacheKey = (...keyParts) => toCacheKey(keyParts);
 
+// Mutations finishing after a session change must not write into the new session.
+export const getSWRCacheGeneration = () => cacheGeneration;
+
 export const clearSWRCache = () => {
   cacheGeneration += 1;
   cacheStore.clear();
@@ -75,6 +78,10 @@ export const invalidateSWRCacheByPrefix = (...prefixParts) => {
     }
   });
 };
+
+// A reopened view must not join its previous pending request. Keep the last
+// completed value and let existing readers finish without publishing it again.
+export const detachSWRRead = keyParts => inFlightStore.delete(toCacheKey(keyParts));
 
 const setCacheEntry = (cacheKey, data) => {
   touchCacheEntry(cacheKey, {

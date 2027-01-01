@@ -6,8 +6,7 @@ import {
   Typography,
 } from '@mui/material';
 import Groups2OutlinedIcon from '@mui/icons-material/Groups2Outlined';
-import { formatConstructionDate } from './ConstructionRequestViews';
-import { OBJECT_TEAM_ROLES, roleLabel } from './constructionShared';
+import { SITE_TEAM_ROLES, formatConstructionDate, roleLabel, projectTitle } from './constructionShared';
 import { ConstructionContactCard } from './ConstructionUiBits';
 import ConstructionPersonLink from './ConstructionPersonLink';
 
@@ -16,11 +15,12 @@ export function ConstructionTeamStructure({
   team = [],
   history = [],
   detailed = false,
+  projects = [],
 }) {
   const byRole = useMemo(() => new Map(team.map((member) => [member.role_key, member])), [team]);
   const objectHistory = useMemo(
-    () => history.filter((member) => !member.group_ref),
-    [history],
+    () => history.filter((member) => !member.group_ref || projects.some(g => g.group_ref === member.group_ref)),
+    [history, projects],
   );
   return (
     <Stack spacing={2}>
@@ -30,7 +30,7 @@ export function ConstructionTeamStructure({
           <Box>
             <Typography id="object-team-title" component="h2" variant="h6" fontWeight={600}>Команда площадки</Typography>
             <Typography variant="body2" color="text.secondary">
-              ГИП площадки отвечает за все её проекты
+              Общая команда для всех проектов
             </Typography>
           </Box>
         </Stack>
@@ -38,14 +38,14 @@ export function ConstructionTeamStructure({
           component="ol"
           sx={{
             display: 'grid',
-            gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(5, minmax(0, 1fr))' },
+            gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(4, minmax(0, 1fr))' },
             gap: 1.25,
             m: 0,
             p: 0,
             listStyle: 'none',
           }}
         >
-          {OBJECT_TEAM_ROLES.map((role) => {
+          {SITE_TEAM_ROLES.map((role) => {
             const member = byRole.get(role.key);
             return (
               <Paper
@@ -76,6 +76,20 @@ export function ConstructionTeamStructure({
         </Box>
       </Box>
 
+      {projects.length > 1 && (
+        <Box component="section" aria-label="ГИПы проектов">
+          <Typography component="h2" variant="h6" fontWeight={600} sx={{ mb: 1 }}>Главные инженеры проектов</Typography>
+          {projects.map(group => (
+            <Box key={group.group_ref} sx={{
+              display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' },
+              gap: { xs: 0.25, sm: 2 }, py: 1, borderTop: '1px solid', borderColor: 'divider', overflowWrap: 'anywhere',
+            }}>
+              <Typography variant="body2">{projectTitle(group)}</Typography>
+              <ProjectEngineer group={group} />
+            </Box>
+          ))}
+        </Box>
+      )}
       {detailed ? (
         <Paper component="section" variant="outlined" sx={{ p: { xs: 1.5, sm: 2 }, boxShadow: 'none' }}>
           <Typography component="h2" variant="h6" fontWeight={600}>История назначений</Typography>
@@ -84,6 +98,7 @@ export function ConstructionTeamStructure({
               {objectHistory.map((member, index) => (
                 <Box component="li" key={`${member.role_key}-${member.employee_code}-${member.valid_from}-${index}`} sx={{ mb: 1 }}>
                   <Typography variant="body2" fontWeight={750}>
+                    {member.group_ref && projectTitle(projects.find(g => g.group_ref === member.group_ref)) + ' · '}
                     {roleLabel(member.role_key)}: <ConstructionPersonLink member={member} />
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
@@ -108,11 +123,11 @@ export function ConstructionCompactTeam({ objectTeam = [] }) {
       aria-label="Команда площадки"
       sx={{
         display: 'grid',
-        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(5, minmax(0, 1fr))' },
+        gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))', xl: 'repeat(4, minmax(0, 1fr))' },
         gap: 0.75,
       }}
     >
-      {OBJECT_TEAM_ROLES.map((role) => (
+      {SITE_TEAM_ROLES.map((role) => (
         <ConstructionContactCard
           compact
           key={role.key}
@@ -123,5 +138,24 @@ export function ConstructionCompactTeam({ objectTeam = [] }) {
         />
       ))}
     </Box>
+  );
+}
+
+export function ProjectEngineer({ group, plain = false }) {
+  const engineer = group.chief_engineer;
+  return (
+    <Stack direction="row" useFlexGap flexWrap="wrap" alignItems="center" gap={0.75} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+      {group.handed_over && (
+        <Typography variant="caption" fontWeight={700} color="success.main">Сдан</Typography>
+      )}
+      {engineer ? (
+        <>
+          <Typography variant="caption" color="text.secondary">ГИП</Typography>
+          <Typography component="div" variant="body2" fontWeight={600}>
+            {plain ? engineer.full_name : <ConstructionPersonLink member={engineer} />}
+          </Typography>
+        </>
+      ) : !group.handed_over && <Typography variant="body2" color="text.secondary">ГИП не назначен</Typography>}
+    </Stack>
   );
 }

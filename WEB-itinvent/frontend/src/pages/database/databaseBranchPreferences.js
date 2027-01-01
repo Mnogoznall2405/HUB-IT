@@ -2,7 +2,15 @@ export const DATABASE_BRANCH_FILTERS_CACHE_KEY = 'database_branch_filters';
 const PERSIST_DEBOUNCE_MS = 400;
 
 let persistTimerId = null;
-let pendingPersistFn = null;
+// A late settings GET must not replace choices made while it was in flight.
+// Keep the most recent local edit per catalogue, including an explicit ''.
+let edits = new Map();
+let writes = Promise.resolve();
+const pending = new Map();
+
+export function captureBranchFilterEdits() {
+  return new Map([...edits].filter(([, edit]) => edit.settled));
+}
 
 export function normalizeDatabaseBranchFilters(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -49,8 +57,14 @@ export function setBranchForDatabase(dbId, branchName) {
   return writeCachedBranchFilters(next);
 }
 
-export function mergeServerBranchFilters(serverMap) {
-  return writeCachedBranchFilters(serverMap);
+export function mergeServerBranchFilters(serverMap, atReadStart) {
+  const merged = normalizeDatabaseBranchFilters(serverMap);
+  if (atReadStart) {
+    for (const [db, edit] of edits) {
+      if (atReadStart.get(db) !== edit) merged[db] = edit.value;
+    }
+  }
+  return writeCachedBranchFilters(merged);
 }
 
 export function resolveValidatedBranch(branchName, branches = []) {
@@ -64,31 +78,46 @@ export function resolveValidatedBranch(branchName, branches = []) {
   return available.includes(normalizedBranch) ? normalizedBranch : '';
 }
 
-export function schedulePersistBranchFilters(patchFn, filters) {
-  pendingPersistFn = patchFn;
-  const payload = normalizeDatabaseBranchFilters(filters);
-
-  if (persistTimerId != null) {
-    clearTimeout(persistTimerId);
+export function schedulePersistBranchFilters(patchFn, filters, { immediate = false } = {}) {
+  for (const [db, value] of Object.entries(normalizeDatabaseBranchFilters(filters))) {
+    const edit = { value, settled: false };
+    edits.set(db, edit);
+    pending.set(db, edit);
   }
-
-  persistTimerId = setTimeout(() => {
+  if (persistTimerId != null) clearTimeout(persistTimerId);
+  const persist = () => {
     persistTimerId = null;
-    const fn = pendingPersistFn;
-    pendingPersistFn = null;
-    if (!fn) return;
-    void fn({ database_branch_filters: payload }).catch((error) => {
-      console.error('Failed to persist database branch filters:', error);
+    const batch = [...pending];
+    const accountEdits = edits;
+    pending.clear();
+    writes = writes.then(async () => {
+      if (edits !== accountEdits) return;
+      const latest = batch.filter(([db, edit]) => edits.get(db) === edit);
+      if (!latest.length) return;
+      const payload = Object.fromEntries(latest.map(([db, edit]) => [db, edit.value]));
+      try {
+        await patchFn({ database_branch_filters: payload });
+      } catch (error) {
+        console.error('Failed to persist database branch filters:', error);
+      } finally {
+        latest.forEach(([, edit]) => { edit.settled = true; });
+      }
     });
-  }, PERSIST_DEBOUNCE_MS);
+    return writes;
+  };
+  if (immediate) return persist();
+  persistTimerId = setTimeout(persist, PERSIST_DEBOUNCE_MS);
+  return undefined;
 }
 
+// Only the account boundary should cancel saves. Changing page or catalogue
+// during the debounce must not discard the user's last branch selection.
 export function flushPersistBranchFilters() {
-  if (persistTimerId != null) {
-    clearTimeout(persistTimerId);
-    persistTimerId = null;
-  }
-  pendingPersistFn = null;
+  if (persistTimerId != null) clearTimeout(persistTimerId);
+  persistTimerId = null;
+  pending.clear();
+  edits = new Map();
+  writes = Promise.resolve();
 }
 
 export default {

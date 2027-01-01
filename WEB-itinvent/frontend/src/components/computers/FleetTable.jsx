@@ -149,7 +149,7 @@ function cellValue(pc, key) {
   }
 }
 
-export default function FleetTable({ computers, columns, onOpen, onOpenSection, scope, canReadScan = false, canManageComputers = false }) {
+function FleetTable({ computers, lastUpdatedAt, columns, onOpen, onOpenSection, scope, canReadScan = false, canManageComputers = false }) {
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down('md'));
   const [menu, setMenu] = useState(null);
@@ -256,7 +256,7 @@ export default function FleetTable({ computers, columns, onOpen, onOpenSection, 
                   }
                   if (col.key === 'desktop') {
                     const stamp = Number(pc.desktop_checked_at);
-                    const now = Date.now() / 1000;
+                    const now = (lastUpdatedAt || Date.now()) / 1000;
                     const known = stamp > 0 && stamp <= now;
                     const stale = pc.desktop_version && (!known || now - stamp > 300 || pc.desktop_state === 'unknown');
                     const note = `${stale ? 'Требует проверки. ' : ''}${known ? `Проверено: ${formatTs(stamp)}` : 'Нет даты проверки'}`;
@@ -325,6 +325,8 @@ export default function FleetTable({ computers, columns, onOpen, onOpenSection, 
     </Box>
   );
 }
+
+export default React.memo(FleetTable);
 
 export function FleetColumnMenu({ columns, onChange, anchor, onClose }) {
   return (

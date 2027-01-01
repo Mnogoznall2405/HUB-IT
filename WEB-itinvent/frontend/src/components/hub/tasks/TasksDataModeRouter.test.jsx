@@ -111,9 +111,4 @@ describe('TasksDataModeRouter', () => {
 
     expect(await screen.findByTestId('tasks-gantt-view')).toBeInTheDocument();
   });
-
-  it('preloads analytics chunk via preloadTasksAnalyticsView', async () => {
-    const { preloadTasksAnalyticsView } = await import('./TasksDataModeRouter');
-    await expect(preloadTasksAnalyticsView()).resolves.toBeTruthy();
-  });
 });

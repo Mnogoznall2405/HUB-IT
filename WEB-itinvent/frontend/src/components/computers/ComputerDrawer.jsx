@@ -100,7 +100,7 @@ function PanelState({ loading, error, onRetry, children }) {
       </Alert>
     );
   }
-  return children;
+  return <React.Suspense fallback={<LinearProgress aria-label="Загрузка раздела" />}>{children}</React.Suspense>;
 }
 
 export default function ComputerDrawer({

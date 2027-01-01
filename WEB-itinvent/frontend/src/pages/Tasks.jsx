@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import {
   Alert,
   Box,
@@ -7,6 +8,7 @@ import {
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import { TaskCheck } from '../components/brand/FlowMotion';
+import { useAuth } from '../contexts/AuthContext';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import TasksMobileNavigationContainer from '../components/hub/tasks/containers/TasksMobileNavigationContainer';
@@ -14,8 +16,9 @@ import { getAppShellMobileFabBottomOffset } from '../theme/officeUiTokens';
 import useTasksPageController from './tasks/useTasksPageController';
 import { TasksPageProvider, useTasksCreateSlice, useTasksDetailSlice, useTasksFiltersSlice, useTasksListSlice, useTasksUiSlice } from './tasks/TasksPageContext';
 import TasksListLayout from './tasks/TasksListLayout';
-import TasksDetailPanel from './tasks/TasksDetailPanel';
 import TasksDialogsLayer from './tasks/TasksDialogsLayer';
+
+const TasksDetailPanel = lazy(() => import('./tasks/TasksDetailPanel'));
 
 function TasksPageContent() {
   const ui = useTasksUiSlice();
@@ -83,7 +86,11 @@ function TasksPageContent() {
           >
             <TasksListLayout />
           </Box>
-          {detail.detailsOpen ? <TasksDetailPanel /> : null}
+          {detail.detailsOpen && (
+            <Suspense fallback={<LinearProgress aria-label="Загрузка карточки задачи" />}>
+              <TasksDetailPanel />
+            </Suspense>
+          )}
         </Box>
 
         {filters.mobileNavigationDrawerProps ? (
@@ -119,7 +126,7 @@ function TasksPageContent() {
   );
 }
 
-function Tasks() {
+function PersonalTasks() {
   const controller = useTasksPageController();
   return (
     <TasksPageProvider controller={controller}>
@@ -128,4 +135,7 @@ function Tasks() {
   );
 }
 
-export default Tasks;
+export default function Tasks() {
+  const { user } = useAuth();
+  return user?.id ? <PersonalTasks key={user.id} /> : null;
+}

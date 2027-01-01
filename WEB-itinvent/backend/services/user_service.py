@@ -91,6 +91,7 @@ class UserService:
         self._users_cache: tuple[float, list[dict]] | None = None
         self._users_cache_lock = Lock()
         self._users_cache_ttl_sec = 60.0
+        self._directory_revision = 0
         # Authentication resolves the same user on every protected request.
         # Keep direct lookups cached; all in-process user mutations invalidate it.
         self._identity_cache_lock = Lock()
@@ -188,6 +189,7 @@ class UserService:
                 users = data if isinstance(data, list) else []
 
             self._users_cache = (time.monotonic(), list(users))
+            self._directory_revision += 1
             for user in users:
                 self._cache_identity(user)
             return list(users)
@@ -831,6 +833,19 @@ class UserService:
             return None
             
         return self._sanitize_user(user)
+
+    def directory_revision(self, *, ensure_loaded: bool = False) -> int | None:
+        """Identify a live directory snapshot without extending its lifetime."""
+        with self._users_cache_lock:
+            cached = self._users_cache
+            if cached is not None and time.monotonic() - cached[0] < self._users_cache_ttl_sec:
+                return self._directory_revision
+        if not ensure_loaded:
+            return None
+        # The loader takes its own lock. Get a fresh generation before building
+        # any derived view, even on the first request after a save or expiry.
+        self._load_users()
+        return self.directory_revision()
 
     def list_users(self) -> list[dict]:
         users = self._load_users()

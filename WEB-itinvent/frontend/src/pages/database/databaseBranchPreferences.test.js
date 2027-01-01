@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DATABASE_BRANCH_FILTERS_CACHE_KEY,
+  captureBranchFilterEdits,
   getBranchForDatabase,
   mergeServerBranchFilters,
   normalizeDatabaseBranchFilters,
@@ -77,6 +78,53 @@ describe('databaseBranchPreferences', () => {
 
     expect(patchFn).toHaveBeenCalledTimes(1);
     expect(patchFn).toHaveBeenCalledWith({ database_branch_filters: { main: 'HQ' } });
+  });
+
+  it('persists both catalogues when a fast switch also clears the original filter', async () => {
+    const patchFn = vi.fn().mockResolvedValue({});
+    schedulePersistBranchFilters(patchFn, { main: 'HQ' });
+    schedulePersistBranchFilters(patchFn, { remote: 'Stock' });
+    schedulePersistBranchFilters(patchFn, { main: '' });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(patchFn).toHaveBeenCalledTimes(1);
+    expect(patchFn).toHaveBeenCalledWith({ database_branch_filters: { main: '', remote: 'Stock' } });
+  });
+
+  it('queues an explicit object selection after an in-flight save and protects it from older settings', async () => {
+    let finish;
+    const patchFn = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({});
+    schedulePersistBranchFilters(patchFn, { main: 'HQ' });
+    await vi.advanceTimersByTimeAsync(400);
+    schedulePersistBranchFilters(patchFn, { main: 'Old' });
+    const immediate = schedulePersistBranchFilters(patchFn, { main: 'Project' }, { immediate: true });
+    const readStarted = captureBranchFilterEdits();
+    expect(patchFn).toHaveBeenCalledTimes(1);
+    finish();
+    await immediate;
+    expect(patchFn).toHaveBeenCalledTimes(2);
+    expect(patchFn).toHaveBeenLastCalledWith({ database_branch_filters: { main: 'Project' } });
+    expect(mergeServerBranchFilters({ main: 'HQ', other: 'Remote' }, readStarted))
+      .toEqual({ main: 'Project', other: 'Remote' });
+    expect(mergeServerBranchFilters({ main: 'New' }, captureBranchFilterEdits())).toEqual({ main: 'New' });
+  });
+
+  it('serializes writes and drops queued changes on account reset', async () => {
+    let finish;
+    const patchFn = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({});
+    schedulePersistBranchFilters(patchFn, { main: 'HQ' });
+    await vi.advanceTimersByTimeAsync(400);
+    schedulePersistBranchFilters(patchFn, { main: 'Remote' });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(patchFn).toHaveBeenCalledTimes(1);
+    flushPersistBranchFilters();
+    schedulePersistBranchFilters(patchFn, { main: 'New' });
+    await vi.advanceTimersByTimeAsync(400);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(patchFn).toHaveBeenCalledTimes(2);
+    expect(patchFn).toHaveBeenLastCalledWith({ database_branch_filters: { main: 'New' } });
   });
 
   it('persists explicit all-branches choice to the server', async () => {

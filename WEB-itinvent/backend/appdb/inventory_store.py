@@ -275,6 +275,25 @@ def _bound_context_condition():
     return and_(column.isnot(None), column != "")
 
 
+def _has_context_alias_tie(rows) -> bool:
+    """A different SQL plan can reorder equal timestamps and change the winning alias."""
+    seen_macs, seen_names = set(), set()
+    for row in rows:
+        mac = _normalize_mac(row.mac_address)
+        name = _normalize_text(row.hostname).lower()
+        if mac:
+            key = (row.updated_at, row.db_id, mac)
+            if key in seen_macs:
+                return True
+            seen_macs.add(key)
+        if name:
+            key = (row.updated_at, row.db_id, name)
+            if key in seen_names:
+                return True
+            seen_names.add(key)
+    return False
+
+
 # Ключ — имя поля в обновлении (как в inventory_binding), значение — атрибут ORM.
 _CONTEXT_BATCH_FIELDS = {
     "hostname": "hostname",
@@ -1134,16 +1153,33 @@ class AppInventoryStore:
         if not macs and not hostnames:
             return {}
 
-        # Выборка по индексу db_id + привязка, а сопоставление с хостами — множествами в Python:
-        # OR из двух IN-списков по тысячам значений на SQLite не использует индексы (≈0.45 с на 5k хостов).
-        # Результат тот же: строка попадает, если её mac в macs или hostname в hostnames.
+        # PostgreSQL can use the MAC and hostname indexes for a page. For fleet-sized
+        # lists and SQLite, keep the original catalogue query and Python set lookup.
         with app_session(self._database_url) as session:
-            fetched = session.execute(
+            stmt = (
                 select(*_CONTEXT_PAYLOAD_COLUMNS)
                 .where(AppInventoryHostSqlContext.db_id.in_(normalized_db_ids))
                 .where(_bound_context_condition())
                 .order_by(AppInventoryHostSqlContext.updated_at.desc())
-            ).all()
+            )
+            if len(hosts) <= 500 and session.get_bind().dialect.name == "postgresql":
+                filters = []
+                for column, keys in (
+                    (AppInventoryHostSqlContext.mac_address, macs),
+                    (AppInventoryHostSqlContext.hostname, hostnames),
+                ):
+                    # Invalid text cannot match a PostgreSQL value or be sent as a parameter.
+                    valid = [key for key in keys if not re.search(r"[\x00\ud800-\udfff]", key)]
+                    if valid:
+                        filters.append(column.in_(valid))
+                if not filters:
+                    return {}
+                narrowed = stmt.add_columns(AppInventoryHostSqlContext.updated_at).where(or_(*filters))
+                fetched = session.execute(narrowed).all()
+                if _has_context_alias_tie(fetched):
+                    fetched = session.execute(stmt).all()
+            else:
+                fetched = session.execute(stmt).all()
         rows = [
             row
             for row in fetched

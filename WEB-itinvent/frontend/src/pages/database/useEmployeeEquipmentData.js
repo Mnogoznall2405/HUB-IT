@@ -1,3 +1,4 @@
+/* global AbortController console */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { equipmentSearchAPI } from '../../api/equipmentSearch';
@@ -51,12 +52,11 @@ export default function useEmployeeEquipmentData({
   const [warehouseLoaded, setWarehouseLoaded] = useState(false);
   // Ambiguous match: balances of every candidate warehouse, loaded on expand.
   const [candidateBalances, setCandidateBalances] = useState({});
-  const candidateSessionRef = useRef(0);
+  const candidateSessionRef = useRef(null);
   // Movements request identity: bumped on every new load and on every employee/warehouse
   // reset, so a late answer for a previous employee/period never writes into the current view.
   const movementsSeqRef = useRef(0);
   const movementsInFlightRef = useRef(false);
-  const candidateRequestedRef = useRef(new Set());
   const [employmentStatus, setEmploymentStatus] = useState('');
   const [employmentLabel, setEmploymentLabel] = useState('');
 
@@ -78,10 +78,9 @@ export default function useEmployeeEquipmentData({
     setMovementsDateFrom('');
     setMovementsDateTo('');
     setWarehouseLoaded(false);
-    candidateSessionRef.current += 1;
+    candidateSessionRef.current = null;
     movementsSeqRef.current += 1;
     movementsInFlightRef.current = false;
-    candidateRequestedRef.current = new Set();
     setCandidateBalances({});
     setEmploymentStatus('');
     setEmploymentLabel('');
@@ -100,11 +99,12 @@ export default function useEmployeeEquipmentData({
       return undefined;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     setHubLoading(canLoadHub);
     setHubError('');
     setHubWarning('');
-    if (!canLoadHub) setHubItems([]);
+    setHubItems([]);
     resetView?.();
     resetWarehouseState();
 
@@ -120,7 +120,7 @@ export default function useEmployeeEquipmentData({
           allDatabases: allowCrossDatabase,
         })
           .then((data) => {
-            if (cancelled) return;
+            if (signal.aborted) return;
             const items = Array.isArray(data)
               ? data
               : (Array.isArray(data?.equipment) ? data.equipment : null);
@@ -154,14 +154,14 @@ export default function useEmployeeEquipmentData({
               : '');
           })
           .catch((err) => {
-            if (cancelled) return;
+            if (signal.aborted) return;
             if (resolveBranch) routeError = 'Не удалось определить филиал для сверки с 1С.';
             console.error('Failed to load employee equipment:', err);
             setHubError('Не удалось загрузить оборудование сотрудника из Хаба.');
             setHubItems([]);
           })
           .finally(() => {
-            if (!cancelled) setHubLoading(false);
+            if (!signal.aborted) setHubLoading(false);
           })
       : Promise.resolve();
 
@@ -169,19 +169,23 @@ export default function useEmployeeEquipmentData({
     if (canLoadWarehouse) {
       setWarehouseLoading(true);
       warehousePromise = (resolveBranch ? hubPromise : Promise.resolve()).then(() => {
-        if (cancelled) return null;
+        if (signal.aborted) return null;
         if (routeError) throw new Error(routeError);
         return warehouse1cAPI.getEmployeeWarehouse({
-          employeeName, warehouseRef: currentWarehouseRef, loadBalances: false,
+          employeeName, warehouseRef: currentWarehouseRef, loadBalances: false, signal,
           ...(currentBranch ? { branchNo: currentBranch } : {}),
         });
       })
         .then((data) => {
-          if (cancelled) return;
+          if (signal.aborted) return;
           if (data?.source_base) setRoute((prev) => ({ ...prev, source: data.source_base }));
           setWarehouseStatus(data?.status || '');
           setWarehouseInfo(data?.warehouse || null);
-          setWarehouseCandidates(Array.isArray(data?.candidates) ? data.candidates : []);
+          const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+          // Bind the queue to the response that supplied its warehouse refs, including
+          // the branch resolved from Hub. A later render may already target another owner.
+          candidateSessionRef.current = { employeeName, branchNo: currentBranch, signal, candidates, requested: new Set() };
+          setWarehouseCandidates(candidates);
           setWarehouseBalances(Array.isArray(data?.balances) ? data.balances : []);
           setWarehouseBalancesMeta(data?.balances_meta || null);
           setEmploymentStatus(data?.employment_status || '');
@@ -197,9 +201,10 @@ export default function useEmployeeEquipmentData({
             warehouseRef: matchedWarehouseRef,
             ...(currentBranch ? { branchNo: currentBranch } : {}),
             loadBalances: true,
+            signal,
           })
             .then((balancesData) => {
-              if (cancelled) return;
+              if (signal.aborted) return;
               setWarehouseBalances(Array.isArray(balancesData?.balances) ? balancesData.balances : []);
               setWarehouseBalancesMeta(balancesData?.balances_meta || null);
               if (balancesData?.employment_status || balancesData?.employment_label) {
@@ -208,7 +213,7 @@ export default function useEmployeeEquipmentData({
               }
             })
             .catch((err) => {
-              if (cancelled) return;
+              if (signal.aborted) return;
               console.error('Failed to load employee warehouse balances from 1C:', err);
               setWarehouseError(resolveWarehouseErrorMessage(
                 err,
@@ -216,11 +221,11 @@ export default function useEmployeeEquipmentData({
               ));
             })
             .finally(() => {
-              if (!cancelled) setWarehouseBalancesLoading(false);
+              if (!signal.aborted) setWarehouseBalancesLoading(false);
             });
         })
         .catch((err) => {
-          if (cancelled) return;
+          if (signal.aborted) return;
           console.error('Failed to load employee warehouse from 1C:', err);
           setWarehouseError(routeError || resolveWarehouseErrorMessage(err, 'Не удалось получить данные склада из 1С.'));
           setWarehouseStatus('');
@@ -233,7 +238,7 @@ export default function useEmployeeEquipmentData({
           setWarehouseLoaded(true);
         })
         .finally(() => {
-          if (!cancelled) setWarehouseLoading(false);
+          if (!signal.aborted) setWarehouseLoading(false);
         });
     }
 
@@ -241,7 +246,8 @@ export default function useEmployeeEquipmentData({
     void warehousePromise;
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      movementsSeqRef.current += 1;
     };
   }, [open, ownerNo, employeeName, warehouseRef, branchNo, resolveInventoryBranch, canViewWarehouse1C, allowCrossDatabase, resetView, resetWarehouseState]);
 
@@ -310,15 +316,20 @@ export default function useEmployeeEquipmentData({
 
   const loadCandidateBalances = useCallback((candidateRef) => {
     const ref = String(candidateRef || '');
-    if (!canViewWarehouse1C || !ref) return Promise.resolve();
-    // Loaded or in flight: expanding again must not refetch; a failure retries.
-    if (candidateRequestedRef.current.has(ref)) return Promise.resolve();
-    candidateRequestedRef.current.add(ref);
     const session = candidateSessionRef.current;
+    if (!ref || !session || session.signal.aborted || !session.candidates.some(candidate => candidate?.ref === ref)) {
+      return Promise.resolve();
+    }
+    // Loaded or in flight: expanding again must not refetch; a failure retries.
+    if (session.requested.has(ref)) return Promise.resolve();
+    session.requested.add(ref);
     setCandidateBalances((prev) => ({ ...prev, [ref]: { loading: true, error: '', rows: [], meta: null } }));
-    return warehouse1cAPI.getEmployeeWarehouse({ employeeName, branchNo: route.branchNo, warehouseRef: ref, loadBalances: true })
+    return warehouse1cAPI.getEmployeeWarehouse({
+      employeeName: session.employeeName, branchNo: session.branchNo, signal: session.signal,
+      warehouseRef: ref, loadBalances: true,
+    })
       .then((data) => {
-        if (candidateSessionRef.current !== session) return;
+        if (session.signal.aborted) return;
         setCandidateBalances((prev) => ({
           ...prev,
           [ref]: {
@@ -330,9 +341,9 @@ export default function useEmployeeEquipmentData({
         }));
       })
       .catch((err) => {
-        if (candidateSessionRef.current !== session) return;
+        if (session.signal.aborted) return;
         console.error('Failed to load candidate warehouse balances from 1C:', err);
-        candidateRequestedRef.current.delete(ref);
+        session.requested.delete(ref);
         setCandidateBalances((prev) => ({
           ...prev,
           [ref]: {
@@ -343,7 +354,7 @@ export default function useEmployeeEquipmentData({
           },
         }));
       });
-  }, [canViewWarehouse1C, employeeName, route.branchNo]);
+  }, []);
 
   // One person with several 1C warehouses (one per object): the Hub equipment is compared
   // with the sum of all of them, like the backend summary does.

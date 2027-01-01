@@ -6,7 +6,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import { REQUEST_STAGES, formatConstructionDate } from './ConstructionRequestViews';
+import { REQUEST_STAGES, formatConstructionDate } from './constructionShared';
 import { ConstructionChartState } from './ConstructionUiBits';
 
 

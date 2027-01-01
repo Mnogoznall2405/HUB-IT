@@ -1040,6 +1040,7 @@ class Warehouse1CService:
     # normal shared store reuse one immutable snapshot; explicit test/custom
     # stores still remain isolated.
     source_base = DEFAULT_1C_REF
+    _employee_balance_aggregates = True
     _shared_catalog_lock = threading.Lock()
     _shared_catalog_snapshot: tuple[
         list[tuple[str, str, str, str]],
@@ -2516,6 +2517,7 @@ class Warehouse1CService:
                     warehouse_ref=warehouse["ref"],
                     limit=normalized_balances_limit,
                     include_meta=True,
+                    include_aggregates=self._employee_balance_aggregates,
                 )
                 if isinstance(balance_payload, dict):
                     result["balances"] = list(balance_payload.get("items") or [])
@@ -2544,6 +2546,7 @@ class Warehouse1CService:
                 warehouse_ref=match["warehouse"]["ref"],
                 limit=normalized_balances_limit,
                 include_meta=True,
+                include_aggregates=self._employee_balance_aggregates,
             )
             if isinstance(balance_payload, dict):
                 result["balances"] = list(balance_payload.get("items") or [])
@@ -3554,6 +3557,8 @@ class Warehouse1CService:
         text: str,
         limit: int,
         include_meta: bool,
+        *,
+        include_aggregates: bool = True,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         where_clauses: list[str] = []
         nomenclature_obj = None
@@ -3633,11 +3638,12 @@ class Warehouse1CService:
             row = self._row_to_balance(connection, selection)
             if has_positive_qty(row.get("qty_balance")):
                 if include_meta:
-                    products[row["nomenclature_ref"]] = selection.Номенклатура
-                    warehouses[row["warehouse_ref"]] = selection.Склад
                     row["characteristic_ref"] = ref_uuid(connection, selection.Характеристика)
+                    if include_aggregates:
+                        products[row["nomenclature_ref"]] = selection.Номенклатура
+                        warehouses[row["warehouse_ref"]] = selection.Склад
                 rows.append(row)
-        if not include_meta:
+        if not include_meta or not include_aggregates:
             return rows, []
         groups = self.aggregate_balance_rows(rows[:limit - 1])
         if rows and len(rows) < limit and "" not in products and "" not in warehouses:
@@ -3804,10 +3810,14 @@ class Warehouse1CService:
         text: str = "",
         limit: int | None = None,
         include_meta: bool = False,
+        *,
+        include_aggregates: bool = True,
     ) -> list[dict[str, Any]] | dict[str, Any]:
         if not (normalize_1c_ref(nomenclature_ref) or normalize_1c_ref(warehouse_ref) or search_text_tokens(text)):
             raise Warehouse1CValidationError("Укажите номенклатуру, склад или текст поиска перед запросом остатков")
         normalized_limit = clamp_limit(limit, BALANCES_DEFAULT_LIMIT, BALANCES_MAX_LIMIT)
+        # Older workers ignore the optional flag and return the full, compatible payload.
+        aggregate_options = {} if include_aggregates else {"include_aggregates": False}
         bridged = await self._run_process_bridge(
             "balances",
             {
@@ -3816,6 +3826,7 @@ class Warehouse1CService:
                 "text": normalize_text(text),
                 "limit": normalized_limit,
                 "include_meta": bool(include_meta),
+                **aggregate_options,
             },
         )
         if bridged is not _PROCESS_BRIDGE_DISABLED:
@@ -3829,6 +3840,7 @@ class Warehouse1CService:
             normalize_text(text),
             normalized_limit + 1,
             include_meta,
+            **aggregate_options,
         )
         items = rows[:normalized_limit]
         truncated = len(rows) > normalized_limit

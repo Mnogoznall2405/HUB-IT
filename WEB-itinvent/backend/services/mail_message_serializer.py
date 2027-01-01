@@ -46,7 +46,7 @@ def _resolve_person_avatar_url(email: Any) -> str | None:
         return None
 
 
-def serialize_person(value: Any) -> dict[str, str | None]:
+def serialize_person(value: Any, *, include_avatar: bool = True) -> dict[str, str | None]:
     if value is None:
         return {"name": None, "email": None, "display": None, "avatar_url": None}
     if isinstance(value, str):
@@ -56,7 +56,7 @@ def serialize_person(value: Any) -> dict[str, str | None]:
             "name": None,
             "email": email or None,
             "display": display,
-            "avatar_url": _resolve_person_avatar_url(email),
+            "avatar_url": _resolve_person_avatar_url(email) if include_avatar else None,
         }
     email = _normalize_text(getattr(value, "email_address", None)).lower()
     name = _normalize_text(
@@ -69,7 +69,7 @@ def serialize_person(value: Any) -> dict[str, str | None]:
         "name": name or None,
         "email": email or None,
         "display": display,
-        "avatar_url": _resolve_person_avatar_url(email),
+        "avatar_url": _resolve_person_avatar_url(email) if include_avatar else None,
     }
 
 
@@ -79,15 +79,15 @@ def person_lookup_key(person: dict[str, Any] | None) -> str:
     return _normalize_text(person.get("email") or person.get("display") or person.get("name")).lower()
 
 
-def item_sender_person(item: Any) -> dict[str, str | None]:
+def item_sender_person(item: Any, *, include_avatar: bool = True) -> dict[str, str | None]:
     sender = getattr(item, "sender", None)
     if sender is not None:
-        person = serialize_person(sender)
+        person = serialize_person(sender, include_avatar=include_avatar)
         if person.get("email") or person.get("display"):
             return person
     author = getattr(item, "author", None)
     if author is not None:
-        person = serialize_person(author)
+        person = serialize_person(author, include_avatar=include_avatar)
         if person.get("email") or person.get("display"):
             return person
     return {"name": None, "email": None, "display": None}
@@ -138,13 +138,15 @@ def draft_sender_person_fallback(
 def item_recipient_people(
     item: Any,
     attrs: tuple[str, ...] = ("to_recipients", "cc_recipients"),
+    *,
+    include_avatar: bool = True,
 ) -> list[dict[str, str | None]]:
     recipients: list[dict[str, str | None]] = []
     seen: set[str] = set()
     for attr in attrs:
         values = getattr(item, attr, None) or []
         for rec in values:
-            person = serialize_person(rec)
+            person = serialize_person(rec, include_avatar=include_avatar)
             lookup_key = person_lookup_key(person)
             if not lookup_key or lookup_key in seen:
                 continue

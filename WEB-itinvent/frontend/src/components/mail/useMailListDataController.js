@@ -106,6 +106,7 @@ export default function useMailListDataController({
   currentListContextKeyRef.current = currentListContextKey;
   const bootstrapGenerationRef = useRef(0);
   const bootstrapInFlightRef = useRef(null);
+  const resolvedDefaultRef = useRef(null);
   const listFetchGenerationRef = useRef(0);
   const listRequestAbortRef = useRef(null);
   const listRequestContextKeyRef = useRef('');
@@ -133,6 +134,7 @@ export default function useMailListDataController({
     if (!pendingSnapshotHeadRefreshRef.current) return false;
     if (!mailAccessReadyRef.current) return false;
     pendingSnapshotHeadRefreshRef.current = false;
+    if (!currentContextUsesBootstrapListRef.current) return false;
     if (skipNextListRefreshRef) {
       skipNextListRefreshRef.current = true;
     }
@@ -279,6 +281,7 @@ export default function useMailListDataController({
           return resolvedListData;
         });
         if (bootstrapHasVisibleMessages && bootstrapListIsFresh) {
+          setLoading(false);
           setSWRCache(resolvedListCacheKey, resolvedListData);
           persistRecentListSnapshot(resolvedListContextKey, resolvedListData, resolvedScope);
         }
@@ -288,12 +291,15 @@ export default function useMailListDataController({
     activeMailboxId,
     advancedFiltersApplied,
     currentFolderScope,
+    currentListKeyRef,
     debouncedSearch,
     defaultMailPreferences,
     filterDateFrom,
     filterDateTo,
     folder,
+    folderSummaryRefreshCompletedAtRef,
     hasAttachmentsOnly,
+    listDataRef,
     mailCacheScope,
     mailboxesRef,
     persistRecentBootstrapSnapshot,
@@ -302,16 +308,18 @@ export default function useMailListDataController({
     setFolderSummary,
     setFolderTree,
     setListData,
+    setLoading,
     setMailPreferences,
     setMailPreferencesDraft,
     setMailboxInfo,
     setMailboxes,
     setSelectedMailboxId,
+    skipNextListRefreshRef,
     unreadOnly,
     viewMode,
   ]);
 
-  const refreshBootstrap = useCallback(async ({ force = false, live = false } = {}) => {
+  const refreshBootstrap = useCallback(async ({ force = false, live = false, scopeChanged = false } = {}) => {
     const requestScope = String(mailCacheScope || '');
     const bootstrapCacheKey = buildMailBootstrapCacheKey({ scope: requestScope, limit: mailBootstrapLimit });
     // Dedupe concurrent bootstrap fetches for the same scope: the scope-effect
@@ -333,6 +341,19 @@ export default function useMailListDataController({
         : false;
       return currentContextUsesBootstrapListRef.current && !hasHydratedCurrentList;
     };
+    // The first GET without mailbox_id identifies the default mailbox. Consume
+    // its response once, after React has switched the list and folder keys to it.
+    const resolvedDefault = resolvedDefaultRef.current;
+    resolvedDefaultRef.current = null;
+    if (scopeChanged && !live && resolvedDefault && resolvedDefault.id === activeMailboxId && requestScope === activeMailboxId) {
+      takeMailboxRequestSignal(requestScope);
+      const payload = resolvedDefault.payload;
+      setSWRCache(bootstrapCacheKey, payload);
+      applyBootstrapPayload(payload, { applyList: resolveShouldApplyBootstrapList() });
+      scheduleSilentHeadRefreshAfterSnapshot(payload);
+      setMailConfigLoading(false);
+      return payload;
+    }
     const cachedBootstrap = peekSWRCache(bootstrapCacheKey, { staleTimeMs: mailSwrStaleTimeMs });
     const cachedBootstrapState = String(cachedBootstrap?.data?.state || '').trim().toLowerCase();
     const forceBootstrapFetch = force || (cachedBootstrapState && cachedBootstrapState !== 'ok');
@@ -374,6 +395,15 @@ export default function useMailListDataController({
         return null;
       }
       if (result?.data) {
+        const box = result.data.selected_mailbox || result.data.mailboxInfo;
+        const id = getMailboxEntryId(box);
+        if (scopeChanged && !activeMailboxId && !mailAccessReady && !live && !result.fromCache
+          && id && id !== requestScope && box.mail_is_configured && box.is_active !== false
+          && !box.mail_requires_password && !box.mail_requires_relogin && result.data.state === 'ok') {
+          resolvedDefaultRef.current = { id, payload: result.data };
+          setSelectedMailboxId(id);
+          return result.data;
+        }
         applyBootstrapPayload(result.data || {}, { applyList: resolveShouldApplyBootstrapList() });
         // Live Exchange bootstrap already carries a fresh head; only snapshot needs a follow-up list pull.
         if (!live) {
@@ -424,7 +454,7 @@ export default function useMailListDataController({
       return null;
     } finally {
       if (isCurrentBootstrap()) {
-        setMailConfigLoading(false);
+        if (!resolvedDefaultRef.current) setMailConfigLoading(false);
         if (hasRecentHydration) {
           setMailBackgroundRefreshing(false);
         }
@@ -460,15 +490,20 @@ export default function useMailListDataController({
     setMailBackgroundRefreshing,
     setMailConfigLoading,
     setMailboxInfo,
+    setSelectedMailboxId,
   ]);
 
   const refreshFolderSummary = useCallback(async ({ force = false } = {}) => {
+    // A prior mailbox's action must not take the active bootstrap's request signal.
+    if (mailCacheScope !== mailCacheScopeRef.current) return {};
     if (!mailAccessReady) {
       setFolderSummary({});
       return {};
     }
+    const mailboxSignal = takeMailboxRequestSignal(mailCacheScope);
+    const isStale = () => mailboxSignal.aborted || mailCacheScope !== mailCacheScopeRef.current;
+    if (isStale()) return {};
     try {
-      const mailboxSignal = takeMailboxRequestSignal(mailCacheScope);
       const result = await getOrFetchSWR(
         currentFolderSummaryCacheKey,
         () => mailAPI.getFolderSummary(
@@ -481,6 +516,7 @@ export default function useMailListDataController({
           revalidateStale: false,
         }
       );
+      if (isStale()) return {};
       const data = result?.data || {};
       const nextItems = data?.items && typeof data.items === 'object' ? data.items : {};
       setFolderSummary(nextItems);
@@ -490,10 +526,13 @@ export default function useMailListDataController({
       persistRecentBootstrapSnapshot(nextItems, folderTreeRef?.current, activeMailboxId || mailCacheScope);
       return nextItems;
     } catch (requestError) {
+      if (isStale()) return {};
       if (isCanceledMailRequestError(requestError)) {
         return folderSummaryRef?.current || {};
       }
-      if (await handleMailCredentialsRequired(requestError)) {
+      const needsCredentials = await handleMailCredentialsRequired(requestError);
+      if (isStale()) return {};
+      if (needsCredentials) {
         setFolderSummary({});
         return {};
       }
@@ -576,6 +615,7 @@ export default function useMailListDataController({
 
   const applyResolvedListData = useCallback((nextListData, {
     reset = true,
+    cacheResult = true,
     selectionMode = viewMode,
     selectFirstIfSelectionMissing = false,
     updateMode = reset ? 'replace' : 'append',
@@ -613,7 +653,7 @@ export default function useMailListDataController({
       if (sameItems && sameMeta) return prev;
       return resolvedListData;
     });
-    setSWRCache(resolvedListCacheKey, resolvedListData);
+    if (cacheResult) setSWRCache(resolvedListCacheKey, resolvedListData);
     if (reset) {
       const currentSelectedId = String(selectedIdRef?.current || '');
       const exists = incomingItems.some((item) => String(normalizedMode === 'conversations' ? item.conversation_id : item.id) === currentSelectedId);
@@ -647,7 +687,7 @@ export default function useMailListDataController({
         }
       }
     }
-    persistRecentListSnapshot(resolvedListContextKey, resolvedListData);
+    if (cacheResult) persistRecentListSnapshot(resolvedListContextKey, resolvedListData);
     return resolvedListData;
   }, [
     clearSelection,
@@ -667,6 +707,14 @@ export default function useMailListDataController({
     suppressNextAutoReadRef,
     viewMode,
   ]);
+
+  useEffect(() => {
+    // The next mailbox may wait for bootstrap without starting a replacement list request.
+    const activeKey = listRequestContextKeyRef.current;
+    if (!activeKey || (mailAccessReady && activeKey === currentListContextKey)) return;
+    listRequestAbortRef.current?.abort();
+    setLoadingMore(false);
+  }, [currentListContextKey, mailAccessReady, setLoadingMore]);
 
   const fetchList = useCallback(async ({
     reset = true,
@@ -716,11 +764,7 @@ export default function useMailListDataController({
       return null;
     }
     const requestScope = String(mailCacheScope || '');
-    const requestGeneration = ++listFetchGenerationRef.current;
-    const isCurrentListFetch = () => (
-      requestGeneration === listFetchGenerationRef.current
-      && requestScope === String(mailCacheScopeRef.current || '')
-    );
+    if (requestScope !== String(mailCacheScopeRef.current || '')) return null;
     const effectiveViewMode = normalizeMailViewMode(viewModeOverride || viewMode);
     const effectiveListParams = listParamsOverride || currentListParams;
     const effectiveListCacheKey = listCacheKeyOverride || currentListCacheKey;
@@ -728,22 +772,29 @@ export default function useMailListDataController({
     const currentOffset = reset ? 0 : Number(currentListData.append_offset ?? currentListData.next_offset ?? currentListData.offset ?? 0);
     const cachedList = reset ? peekSWRCache(effectiveListCacheKey, { staleTimeMs: mailSwrStaleTimeMs }) : null;
     const nextContextKey = listContextKeyOverride || JSON.stringify(effectiveListCacheKey);
-    if (reset) {
-      const previousKey = listRequestContextKeyRef.current;
-      if (previousKey && previousKey !== nextContextKey) {
-        listRequestAbortRef.current?.abort?.();
-        listRequestAbortRef.current = new AbortController();
-      } else if (!listRequestAbortRef.current) {
-        listRequestAbortRef.current = new AbortController();
-      }
+    // A previous read/move action may finish after a folder change and call
+    // its captured refreshList. Only explicit navigation may replace the active key.
+    if (!listContextKeyOverride && currentListContextKeyRef.current && currentListContextKeyRef.current !== nextContextKey) return null;
+    const sameList = !currentListKeyRef?.current || currentListKeyRef.current === nextContextKey;
+    if (!reset && !sameList) return null;
+    const requestGeneration = ++listFetchGenerationRef.current;
+    if (listRequestContextKeyRef.current !== nextContextKey) {
+      listRequestAbortRef.current?.abort();
       listRequestContextKeyRef.current = nextContextKey;
-    } else if (!listRequestAbortRef.current) {
+    }
+    if (!listRequestAbortRef.current || listRequestAbortRef.current.signal.aborted) {
       listRequestAbortRef.current = new AbortController();
     }
-    const listSignal = listRequestAbortRef.current?.signal;
+    const listSignal = listRequestAbortRef.current.signal;
+    const isCurrentListFetch = () => (
+      !listSignal.aborted
+      && requestGeneration === listFetchGenerationRef.current
+      && requestScope === String(mailCacheScopeRef.current || '')
+      && (!currentListKeyRef?.current || currentListKeyRef.current === nextContextKey)
+    );
     const shouldForceHydratedRefresh = reset && recentHydratedListContextsRef?.current?.has(nextContextKey);
     const forceNetwork = force || shouldForceHydratedRefresh;
-    const previousHadItems = Array.isArray(currentListData?.items) && currentListData.items.length > 0;
+    const previousHadItems = sameList && Array.isArray(currentListData?.items) && currentListData.items.length > 0;
     mark('fetchList start', {
       gen: requestGeneration,
       forceNetwork: !!forceNetwork,
@@ -752,6 +803,7 @@ export default function useMailListDataController({
       prevCount: Array.isArray(currentListData?.items) ? currentListData.items.length : 0,
     });
     if (reset) {
+      setLoadingMore(false);
       if (currentListKeyRef) {
         currentListKeyRef.current = nextContextKey;
       }
@@ -774,8 +826,10 @@ export default function useMailListDataController({
           listCacheKey: effectiveListCacheKey,
           listContextKey: contextKey,
         };
-        if (cachedList?.data) {
-          applyResolvedListData(cachedList.data, applyOptions);
+        const keepVisibleList = (data) => silent && previousHadItems && !data?.items?.length;
+        if (cachedList?.data && !keepVisibleList(cachedList.data)) {
+          // Painting the cache must not advance its age or persist a second snapshot.
+          applyResolvedListData(cachedList.data, { ...applyOptions, cacheResult: false });
           setLoading(false);
           mark('fetchList cache paint', {
             count: Array.isArray(cachedList.data?.items) ? cachedList.data.items.length : 0,
@@ -794,7 +848,16 @@ export default function useMailListDataController({
           {
             staleTimeMs: mailSwrStaleTimeMs,
             force: forceNetwork,
-            revalidateStale: false,
+            onRevalidated: (data) => {
+              if (!isCurrentListFetch() || !data || keepVisibleList(data)) return;
+              applyResolvedListData(data, {
+                ...applyOptions,
+                updateMode: isExpandedMailListData(listDataRef?.current) ? 'head-merge' : 'replace',
+              });
+              mark('fetchList background revalidate applied', {
+                count: Array.isArray(data.items) ? data.items.length : 0,
+              });
+            },
           }
         );
         mark('fetchList network/swr done', {
@@ -803,22 +866,25 @@ export default function useMailListDataController({
           isFresh: !!result?.isFresh,
           forceNetwork: !!forceNetwork,
           count: Array.isArray(result?.data?.items) ? result.data.items.length : 0,
-          staleDrop: !isCurrentListFetch() || currentListKeyRef?.current !== contextKey,
+          staleDrop: !isCurrentListFetch(),
         });
+        if (!isCurrentListFetch()) return null;
         if (shouldForceHydratedRefresh) {
           recentHydratedListContextsRef.current.delete(contextKey);
         }
-        if (isCurrentListFetch() && currentListKeyRef?.current === contextKey && result?.data) {
+        // A successful archive/delete can remove the last item. A transient
+        // empty background response must still leave the visible head intact.
+        const confirmedEmpty = reason === 'after-mutation' && !result?.fromCache
+          && result?.data?.total === 0 && Array.isArray(result.data.items) && !result.data.items.length
+          && !result.data.has_more && !result.data.skipped_folders;
+        if (!confirmedEmpty && keepVisibleList(result?.data)) {
+          mark('fetchList skip empty silent replace', { prevCount: currentListData.items.length });
+          return normalizeMailListResponse(currentListData);
+        }
+        if (!result?.fromCache && result?.data) {
           const nextItems = Array.isArray(result.data?.items) ? result.data.items : [];
-          // Silent/head refresh must not wipe a painted inbox with a transient empty Exchange response.
-          if (silent && previousHadItems && nextItems.length === 0) {
-            mark('fetchList skip empty silent replace', {
-              prevCount: currentListData.items.length,
-            });
-            return normalizeMailListResponse(currentListData);
-          }
-          const nextUpdateMode = !shouldForceHydratedRefresh
-            && !result?.fromCache
+          const nextUpdateMode = !confirmedEmpty && !shouldForceHydratedRefresh
+            && (sameList || cachedList?.data)
             && isExpandedMailListData(listDataRef?.current)
             ? 'head-merge'
             : 'replace';
@@ -831,26 +897,6 @@ export default function useMailListDataController({
             count: nextItems.length,
           });
         }
-        if (result?.fromCache && !result?.isFresh) {
-          void getOrFetchSWR(
-            effectiveListCacheKey,
-            () => fetcher(effectiveListParams),
-            {
-              staleTimeMs: mailSwrStaleTimeMs,
-              force: true,
-              revalidateStale: false,
-            }
-          ).then((freshResult) => {
-            if (!isCurrentListFetch() || currentListKeyRef?.current !== contextKey || !freshResult?.data) return;
-            applyResolvedListData(freshResult.data, {
-              ...applyOptions,
-              updateMode: isExpandedMailListData(listDataRef?.current) ? 'head-merge' : 'replace',
-            });
-            mark('fetchList background revalidate applied', {
-              count: Array.isArray(freshResult.data?.items) ? freshResult.data.items.length : 0,
-            });
-          }).catch(() => {});
-        }
         return normalizeMailListResponse(result?.data);
       }
 
@@ -859,6 +905,7 @@ export default function useMailListDataController({
         offset: currentOffset,
       };
       const data = await fetcher(params);
+      if (!isCurrentListFetch()) return null;
       return applyResolvedListData(data, {
         reset: false,
         selectionMode: effectiveViewMode,
@@ -867,6 +914,7 @@ export default function useMailListDataController({
         listContextKey: nextContextKey,
       });
     } catch (requestError) {
+      if (!isCurrentListFetch()) return null;
       mark('fetchList error', {
         status: Number(requestError?.response?.status || 0) || null,
         detail: String(requestError?.response?.data?.detail || requestError?.message || '').slice(0, 160),
@@ -874,7 +922,9 @@ export default function useMailListDataController({
       if (isCanceledMailRequestError(requestError)) {
         return null;
       }
-      if (await handleMailCredentialsRequired(requestError)) {
+      const credentialsRequired = await handleMailCredentialsRequired(requestError);
+      if (!isCurrentListFetch()) return null;
+      if (credentialsRequired) {
         if (reset) setListData((prev) => ({ ...prev, items: [] }));
         return null;
       }
@@ -924,6 +974,7 @@ export default function useMailListDataController({
     setListData,
     setLoading,
     setLoadingMore,
+    skipNextListRefreshRef,
     viewMode,
     withActiveMailboxParams,
   ]);

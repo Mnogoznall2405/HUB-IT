@@ -45,7 +45,7 @@ describe('useTaskSubtasks', () => {
   it('creates the subtask, closes the dialog and refreshes the parent and the list', async () => {
     hubTaskSubtasksAPI.createSubtask.mockResolvedValue({ id: 'sub-1' });
     const { result, deps } = buildHook();
-    act(() => result.current.openSubtaskDialog({ id: 'parent-1', title: 'Родитель' }));
+    act(() => result.current.openSubtaskDialog({ id: 'parent-1', title: 'Родитель', project_id: 'bsbf:project-1' }));
     act(() => result.current.handleChangeSubtaskAssigneeIds(['6', '7']));
     fillDraft(result, { title: '  Подзадача 1  ', due_at: '2026-10-30T10:00', priority: 'high' });
 
@@ -57,7 +57,7 @@ describe('useTaskSubtasks', () => {
       assignee_user_ids: [6, 7],
       due_at: '2026-10-30T10:00',
       priority: 'high',
-    });
+    }, 'bsbf:project-1');
     expect(result.current.subtaskParent).toBeNull();
     expect(deps.loadTaskDetails).toHaveBeenCalledWith('parent-1');
     expect(deps.loadTasks).toHaveBeenCalledTimes(1);

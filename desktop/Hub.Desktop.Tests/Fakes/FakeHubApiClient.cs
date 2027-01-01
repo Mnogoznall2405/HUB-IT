@@ -27,6 +27,12 @@ public class FakeHubApiClient : IHubApiClient
     public HubTaskListPage TasksPage { get; set; } = new() { Items = [] };
 
     /// <summary>Если задана — отвечает на запросы списка задач по параметрам запроса (пагинация).</summary>
+    public ConstructionTaskPage ConstructionTasks { get; set; } = new([], 0, false);
+    public Task<ConstructionTaskPage> GetConstructionTasksAsync(
+        string[] projectIds, bool manageAll, CancellationToken cancellationToken) => Task.FromResult(ConstructionTasks);
+    public Task<HubTaskProjectList> GetConstructionTaskProjectsAsync(CancellationToken cancellationToken)
+        => Task.FromResult(new HubTaskProjectList());
+
     public Func<HubTaskQuery, HubTaskListPage>? TasksPageFactory { get; set; }
     public HubTaskDetail? TaskDetail { get; set; }
     public HubTaskDetail? TransitionResult { get; set; }

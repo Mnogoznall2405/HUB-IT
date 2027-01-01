@@ -91,9 +91,9 @@ function activeTabPanel() {
 
 async function openDrawerTab(name) {
   fireEvent.click(screen.getByRole('tab', { name }));
-  await act(async () => { await Promise.resolve(); });
-  await act(async () => { await Promise.resolve(); });
-  return within(activeTabPanel());
+  const panel = within(activeTabPanel());
+  await waitFor(() => expect(panel.queryByRole('progressbar', { name: /Загрузка (раздела|карточки)/ })).not.toBeInTheDocument());
+  return panel;
 }
 
 const sampleComputer = {
@@ -613,6 +613,92 @@ describe('Computers page', () => {
     expect(screen.queryByRole('menuitem', { name: 'Удалить' })).not.toBeInTheDocument();
   }, 15000);
 
+  it.each(['manual', 'scheduled', 'visibility'])('does not restart polling when an interrupted %s refresh settles after leaving the page', async (trigger) => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      const { unmount } = renderComputers();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+      expect(equipmentAPI.getAgentComputerChanges).toHaveBeenCalledTimes(1);
+      const pending = Promise.withResolvers();
+      equipmentAPI.searchAgentComputers.mockReturnValueOnce(pending.promise);
+      if (trigger === 'manual') {
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить данные' }));
+      } else if (trigger === 'scheduled') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      } else {
+        visibility.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(121_000); });
+        expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(1);
+        visibility.mockReturnValue('visible');
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      }
+      expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(2);
+      const { signal } = equipmentAPI.searchAgentComputers.mock.calls.at(-1)[0];
+      const changeSignal = equipmentAPI.getAgentComputerChanges.mock.calls.at(-1)[1].signal;
+      const beforeLeave = equipmentAPI.getAgentComputerChanges.mock.calls.length;
+      unmount();
+      expect(signal.aborted).toBe(true);
+      expect(changeSignal.aborted).toBe(true);
+      await act(async () => {
+        pending.reject(new DOMException('Leaving page', 'AbortError'));
+        await vi.advanceTimersByTimeAsync(121_000);
+      });
+      expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(2);
+      expect(equipmentAPI.getAgentComputerChanges).toHaveBeenCalledTimes(beforeLeave);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps global change counts across list filters but refreshes them on demand and on schedule', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = Promise.withResolvers();
+      equipmentAPI.getAgentComputerChanges.mockReturnValueOnce(pending.promise);
+      renderComputers();
+      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+      fireEvent.click(screen.getByRole('button', { name: 'Скрыты VM 172. Показать' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+      expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(expect.objectContaining({ hideVm172: false }));
+      expect(equipmentAPI.getAgentComputerChanges).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить данные' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5); });
+      expect(equipmentAPI.getAgentComputerChanges).toHaveBeenCalledTimes(2);
+      await act(async () => pending.resolve({ totals: { changed_24h: 98, changed_7d: 99, changed_30d: 100 } }));
+      fireEvent.click(screen.getByRole('button', { name: /Изменения оборудования, ПК/ }));
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('За сутки')).toBeInTheDocument();
+      expect(dialog.queryByText('98')).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+      expect(equipmentAPI.getAgentComputerChanges).toHaveBeenCalledTimes(3);
+      expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops pagination for the old filter when the replacement search fails', async () => {
+    const newComputer = { ...sampleComputer, hostname: 'PC-02', mac_address: 'AA-BB-CC-DD-EE-02' };
+    equipmentAPI.searchAgentComputers
+      .mockResolvedValueOnce({ items: [sampleComputer], total: 2, has_more: true, next_offset: 1 })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [newComputer], total: 1, has_more: false });
+    renderComputers();
+    expect(await screen.findByRole('button', { name: 'Загрузить ещё' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Скрыты VM 172. Показать' }));
+    expect(await screen.findByText(/показаны прежние данные/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Загрузить ещё' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить данные' }));
+    expect(await screen.findByRole('button', { name: newComputer.hostname })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: sampleComputer.hostname })).not.toBeInTheDocument();
+    expect(equipmentAPI.searchAgentComputers).toHaveBeenLastCalledWith(expect.objectContaining({
+      offset: 0, hideVm172: false,
+    }));
+  }, 15000);
+
   it('loads the next page when the load-more button is clicked', async () => {
     const nextComputer = {
       ...sampleComputer,
@@ -669,7 +755,11 @@ describe('Computers page', () => {
     equipmentAPI.searchAgentComputers
       .mockResolvedValueOnce(initial)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveAppend = resolve; }))
-      .mockResolvedValue(initial);
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce({
+        items: [{ ...sampleComputer, hostname: 'PC-02', mac_address: 'AA-BB-CC-DD-EE-02' }],
+        total: 2, limit: 50, offset: 1, has_more: false, next_offset: null,
+      });
     renderComputers();
     fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
     await waitFor(() => expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(2));
@@ -679,6 +769,7 @@ describe('Computers page', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Загрузить ещё' }));
     await waitFor(() => expect(equipmentAPI.searchAgentComputers).toHaveBeenCalledTimes(4));
     expect(equipmentAPI.searchAgentComputers.mock.calls[3][0].offset).toBe(1);
+    expect(await screen.findByRole('button', { name: 'PC-02' })).toBeVisible();
   }, 15000);
 
   it('refreshes the loaded range and does not query when a location is expanded', async () => {

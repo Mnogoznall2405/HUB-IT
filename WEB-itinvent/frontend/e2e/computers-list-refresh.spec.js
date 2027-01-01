@@ -1399,3 +1399,183 @@ for (const width of [1199, 375]) {
     expect(await page.evaluate(() => window.scrollY)).toBe(start);
   });
 }
+
+test('Карточка ПК использует полный отчёт при разных разделителях MAC в ссылке и ответе', async ({ page }) => {
+  const [pc] = makeComputers(1);
+  await prepare(page, [pc]);
+  const calls = [];
+  await page.route('**/api/v1/inventory/computers/*', (route) => {
+    const section = new URL(route.request().url()).searchParams.get('section');
+    if (!section) return route.fallback();
+    calls.push(section);
+    return route.fulfill({ json: pc });
+  });
+  await openFromLink(page, pc.mac_address.toLowerCase().replaceAll('-', ':'));
+  const drawer = page.getByTestId('computer-drawer');
+  await expect(drawer.getByText('Пользователь и сеть', { exact: true })).toBeVisible();
+  await drawer.getByRole('tab', { name: 'Оборудование' }).click();
+  await expect(drawer.getByRole('tabpanel').getByText('Система', { exact: true })).toBeVisible();
+  expect(calls).toEqual(['overview']);
+});
+
+test('Карточка ПК не возвращает отчёт из кэша после потери доступа', async ({ page }) => {
+  const [pc] = makeComputers(1);
+  await prepare(page, [pc]);
+  let allowed = true;
+  const calls = [];
+  await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, (route) => {
+    calls.push(new URL(route.request().url()).searchParams.get('section'));
+    if (!allowed) return route.fulfill({ status: 403, json: { detail: 'Доступ закрыт' } });
+    return route.fulfill({ json: { mac_address: pc.mac_address, hostname: pc.hostname, cpu_model: 'CPU-PRIVATE' } });
+  });
+  await openFromLink(page, pc.mac_address);
+  const drawer = page.getByTestId('computer-drawer');
+  await expect(drawer.getByText('CPU-PRIVATE')).toBeVisible();
+  allowed = false;
+  await drawer.getByRole('tab', { name: 'Оборудование' }).click();
+  const retry = drawer.getByRole('button', { name: 'Повторить' });
+  await expect(retry).toBeVisible();
+  await drawer.getByRole('tab', { name: 'Обзор' }).click();
+  await expect(retry).toBeVisible();
+  await expect(drawer.getByText('CPU-PRIVATE')).toHaveCount(0);
+  expect(calls).toEqual(['overview', 'system', 'overview']);
+  allowed = true;
+  await retry.click();
+  await expect(drawer.getByText('CPU-PRIVATE')).toBeVisible();
+  expect(calls).toHaveLength(4);
+});
+
+test('Инструменты парка загружаются по запросу и сохраняют введённую строку USB', async ({ page }) => {
+  await prepare(page, makeComputers(1));
+  await page.goto('/computers');
+  await expect(page.getByRole('button', { name: 'PC-001', exact: true })).toBeVisible();
+  const chunks = () => page.evaluate(() => performance.getEntriesByType('resource')
+    .map(entry => new URL(entry.name).pathname.split('/').pop())
+    .filter(name => /^(UsbFleetSearchDialog|SoftwareFleetSearchDialog|FleetHealthDialog|ComputerDiagnostics|ComputerUpdates|AccountPolicyPanel|ComputerSecurityPanel|ComputerSoftwareList)[-.]/.test(name)));
+  expect(await chunks()).toEqual([]);
+  const openUsb = async () => {
+    await page.getByRole('button', { name: 'Инструменты' }).click();
+    await page.getByRole('menuitem', { name: 'Поиск USB' }).click();
+  };
+  await openUsb();
+  const dialog = page.getByRole('dialog', { name: 'Поиск USB-устройства по парку' });
+  const input = dialog.getByRole('textbox', { name: 'Производитель, модель или серийный номер' });
+  await input.fill('TEST-USB');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await openUsb();
+  await expect(input).toHaveValue('TEST-USB');
+  if (process.env.E2E_BUILD === '1') expect(await chunks()).toEqual([expect.stringMatching(/^UsbFleetSearchDialog-/)]);
+});
+
+test('Карточка ПК сбрасывает отчёт, если строка пропала при обновлении списка', async ({ page }) => {
+  const [pc] = makeComputers(1);
+  const ctrl = await prepare(page, [pc], { clock: true });
+  let calls = 0;
+  await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, (route) => {
+    calls += 1;
+    return calls === 1 ? route.fulfill({ json: pc }) : route.fulfill({ status: 403, json: {} });
+  });
+  await page.goto('/computers');
+  const row = page.getByRole('button', { name: pc.hostname, exact: true });
+  await row.click();
+  const drawer = page.getByTestId('computer-drawer');
+  await expect(drawer.getByText('Пользователь и сеть')).toBeVisible();
+  ctrl.computers = [];
+  await page.clock.runFor(121_000);
+  await expect(drawer).toBeHidden();
+  ctrl.computers = [pc];
+  await page.clock.runFor(121_000);
+  await row.click();
+  await expect(drawer.getByRole('button', { name: 'Повторить' })).toBeVisible();
+  expect(calls).toBe(2);
+});
+
+test('Карточка ПК игнорирует запоздалый отчёт после отказа при опросе профилей', async ({ page }) => {
+  const [pc] = makeComputers(1);
+  await prepare(page, [pc], { clock: true });
+  const report = { ...pc, agent_runtime: { profile_refresh_pending: true }, cpu_model: 'CPU-PRIVATE' };
+  let delayed;
+  let cancelled = false;
+  page.on('requestfailed', (request) => {
+    if (delayed?.request() === request) cancelled = true;
+  });
+  let calls = 0;
+  await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, (route) => {
+    calls += 1;
+    if (calls === 1) return route.fulfill({ json: report });
+    if (calls === 2) {
+      delayed = route;
+      return undefined;
+    }
+    return route.fulfill({ status: 403, json: {} });
+  });
+  await page.goto('/computers');
+  const row = page.getByRole('button', { name: pc.hostname, exact: true });
+  const drawer = page.getByTestId('computer-drawer');
+  await row.click();
+  await expect(drawer.getByText('CPU-PRIVATE')).toBeVisible();
+  await drawer.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await row.click();
+  await expect(drawer.getByText('CPU-PRIVATE')).toBeVisible();
+  await expect.poll(() => calls).toBe(2);
+  await page.clock.runFor(10_001);
+  const retry = drawer.getByRole('button', { name: 'Повторить' });
+  await expect(retry).toBeVisible();
+  await expect.poll(() => cancelled, { timeout: 3000 }).toBe(true);
+  await delayed.fulfill({ json: report });
+  await retry.click();
+  await expect.poll(() => calls).toBe(4);
+  await expect(retry).toBeVisible();
+  await expect(drawer.getByText('CPU-PRIVATE')).toHaveCount(0);
+});
+
+test('Версия Desktop помечается устаревшей и при неизменном списке после 304', async ({ page }) => {
+  const computers = makeComputers(50);
+  const [pc] = computers;
+  pc.desktop_version = '1.2.3';
+  pc.desktop_checked_at = Math.floor(Date.now() / 1000) - 210;
+  pc.desktop_state = 'installed';
+  const ctrl = await prepare(page, computers, { clock: true });
+  let revalidated = false;
+  await page.route('**/api/v1/inventory/computers/search*', (route) => {
+    if (route.request().headers()['if-none-match'] === '"fleet-1"') {
+      revalidated = true;
+      return route.fulfill({ status: 304 });
+    }
+    return route.fulfill({ headers: { etag: '"fleet-1"' }, json: serveSearch(ctrl, route.request().url()) });
+  });
+  await page.goto('/computers');
+  await expect(page.getByText('1.2.3', { exact: true })).toBeVisible();
+  const stale = page.getByRole('img', { name: /Требует проверки/ });
+  await expect(stale).toHaveCount(0);
+  await page.clock.runFor(121_000);
+  await expect.poll(() => revalidated).toBe(true);
+  await expect(stale).toBeVisible();
+});
+
+test('Архивирование ПК с задержкой не закрывает карточку следующего компьютера', async ({ page }) => {
+  const [first, second] = makeComputers(2);
+  const ctrl = await prepare(page, [first, second]);
+  for (const pc of [first, second]) {
+    await page.route(`**/api/v1/inventory/computers/${pc.mac_address}*`, route => route.fulfill({ json: pc }));
+  }
+  let archive;
+  await page.route(`**/api/v1/inventory/computers/${first.mac_address}/hide`, route => { archive = route; });
+  await page.goto('/computers');
+  await page.getByRole('button', { name: first.hostname, exact: true }).click();
+  const drawer = page.getByTestId('computer-drawer');
+  await drawer.getByRole('button', { name: 'Действия с компьютером' }).click();
+  await page.getByRole('menuitem', { name: 'В архив' }).click();
+  await expect.poll(() => Boolean(archive)).toBe(true);
+  await drawer.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await page.getByRole('button', { name: second.hostname, exact: true }).click();
+  await expect(drawer.getByText('Пользователь и сеть')).toBeVisible();
+  ctrl.computers = [second];
+  await archive.fulfill({ json: { success: true } });
+  await expect.poll(() => ctrl.calls.length).toBe(2);
+  await expect(drawer.getByText(second.hostname, { exact: true }).first()).toBeVisible();
+  await drawer.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await expect(page.getByRole('button', { name: first.hostname, exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: second.hostname, exact: true })).toBeVisible();
+});

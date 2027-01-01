@@ -2,12 +2,14 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import useMailSelectedDetailLifecycle from './useMailSelectedDetailLifecycle';
 import {
+  detachSWRRead,
   getOrFetchSWR,
   peekSWRCache,
   setSWRCache,
 } from '../../lib/swrCache';
 
 vi.mock('../../lib/swrCache', () => ({
+  detachSWRRead: vi.fn(),
   getOrFetchSWR: vi.fn(async (cacheKey, fetcher) => ({
     data: await fetcher(),
     cacheKey,
@@ -140,6 +142,51 @@ describe('useMailSelectedDetailLifecycle', () => {
       autoReadGuardKey: 'messages:inbox:msg-1:auto-read',
     });
     expect(props.setDetailLoading).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps automatic list fallback unread across cached and live detail', async () => {
+    const props = createProps();
+    props.refs.suppressNextAutoReadRef.current = 'messages:inbox:msg-1';
+    peekSWRCache.mockReturnValue({ data: { id: 'msg-1', is_read: false, body_text: 'cache' } });
+    renderHook(() => useMailSelectedDetailLifecycle(props));
+    await waitFor(() => expect(props.setSelectedMessage).toHaveBeenCalledTimes(2));
+    expect(props.performMailReadMutation).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late refresh after leaving and reopening the same message, including the cached body', async () => {
+    const swr = await vi.importActual('../../lib/swrCache');
+    swr.clearSWRCache();
+    getOrFetchSWR.mockImplementation(swr.getOrFetchSWR);
+    peekSWRCache.mockImplementation(swr.peekSWRCache);
+    setSWRCache.mockImplementation(swr.setSWRCache);
+    detachSWRRead.mockImplementation(swr.detachSWRRead);
+    const props = createProps();
+    const { result, rerender } = renderHook(p => useMailSelectedDetailLifecycle(p), { initialProps: props });
+    await waitFor(() => expect(props.setSelectedMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'msg-1', body_text: 'Loaded body' }),
+    ));
+    let finish;
+    props.mailAPI.getMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const previousRefresh = result.current.revalidateSelectedMailDetail({ force: true });
+    await waitFor(() => expect(finish).toBeDefined());
+    props.mailAPI.getMessage.mockResolvedValueOnce({ id: 'msg-2', body_text: 'Other' });
+    rerender({ ...props, selectedId: 'msg-2' });
+    await waitFor(() => expect(props.setSelectedMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'msg-2', body_text: 'Other' }),
+    ));
+    rerender(props);
+    await waitFor(() => expect(props.setSelectedMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'msg-1', body_text: 'Loaded body' }),
+    ));
+    await act(async () => {
+      finish({ id: 'msg-1', body_text: 'Obsolete' });
+      await previousRefresh;
+    });
+    expect(props.setSelectedMessage).toHaveBeenLastCalledWith(expect.objectContaining({ body_text: 'Loaded body' }));
+    expect(swr.peekSWRCache(['mail', 'mailbox-1', 'message-detail', 'msg-1']).data.body_text).toBe('Loaded body');
+    swr.clearSWRCache();
+    setSWRCache.mockReset();
+    detachSWRRead.mockReset();
   });
 
   it('returns fresh cached detail from revalidate without calling the API', async () => {

@@ -106,3 +106,23 @@ def test_site_manager_migration_preserves_history_and_active_uniqueness():
         with pytest.raises(RuntimeError, match="site_manager"):
             _run_revision(revision, operations, name="downgrade")
         assert conn.scalar(sa.select(sa.func.count()).select_from(table)) == 2
+
+
+def test_project_engineer_upgrade_preserves_site_roles_and_guards_downgrade():
+    import pytest
+    revision = REVISION_DIRECTION.with_name("20261231_0198_construction_project_engineer.py")
+    with sa.create_engine("sqlite+pysqlite:///:memory:").begin() as conn:
+        operations = Operations(MigrationContext.configure(conn))
+        for path in (REVISION_OBJECTS, REVISION_DIRECTION, revision):
+            _run_revision(path, operations, name="upgrade")
+        _run_revision(revision, operations, name="downgrade")
+        _run_revision(revision, operations, name="upgrade")
+        roles = sa.Table("construction_direction_role_assignments", sa.MetaData(), autoload_with=conn)
+        assignment = dict(role_key="chief_project_engineer", object_id="site", employee_code="E1",
+                          employee_name="Тест", assigned_by_user_id=1)
+        for ref in ("a", "b"):
+            conn.execute(roles.insert().values(group_ref=ref, **assignment))
+        with pytest.raises(sa.exc.IntegrityError):
+            conn.execute(roles.insert().values(group_ref="a", **assignment))
+        with pytest.raises(RuntimeError, match="chief_project_engineer"):
+            _run_revision(revision, operations, name="downgrade")

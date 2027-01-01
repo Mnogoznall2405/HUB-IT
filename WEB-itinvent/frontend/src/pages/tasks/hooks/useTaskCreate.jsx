@@ -12,6 +12,7 @@ import {
 } from '../../../lib/mobileIncomingShare';
 
 export default function useTaskCreate({
+  projectFilter,
   canCreateTasks,
   isMobile,
   setError,
@@ -19,7 +20,7 @@ export default function useTaskCreate({
   loadTasks,
   loadTaskMeta,
   loadTaskUserDirectories,
-  loadTaskUsers,
+  saveDirectoryEntry,
   controllers,
   departments,
   activeTaskProjects,
@@ -28,9 +29,7 @@ export default function useTaskCreate({
   getAssigneeById,
   resolveAssigneesByIds,
   mergeAssigneesIntoCache,
-  clearAssigneeSearchResults,
-  setAssigneeSearchInput,
-  setObserverSearchInput,
+  resetObservers,
   resetTaskUserSearchInputs,
   refreshTasksAndDetails,
   applyTaskUpdate,
@@ -54,13 +53,17 @@ export default function useTaskCreate({
     resetTaskUserSearchInputs();
   }, [controlledSetEditOpen, resetTaskUserSearchInputs]);
 
-  const taxonomy = useTaskTaxonomy({ loadTaskUsers, setError });
+  const taxonomy = useTaskTaxonomy({ saveDirectoryEntry, setError });
   const {
     taxonomyOpen, setTaxonomyOpen, taxonomySaving, editingProjectId, editingObjectId,
     projectDraft, setProjectDraft, objectDraft, setObjectDraft,
     handleCreateProject, handleCreateObject, handleEditProject, handleEditObject,
     resetProjectDraft, resetObjectDraft,
   } = taxonomy;
+
+  useEffect(() => {
+    if (taxonomyOpen) loadTaskMeta();
+  }, [taxonomyOpen, loadTaskMeta]);
 
   const editForm = useTaskEditForm({
     setError,
@@ -72,33 +75,30 @@ export default function useTaskCreate({
     getAssigneeById,
     resolveAssigneesByIds,
     mergeAssigneesIntoCache,
-    clearAssigneeSearchResults,
-    setAssigneeSearchInput,
-    setObserverSearchInput,
+    resetObservers,
     resetTaskUserSearchInputs,
     editOpen: controlledEditOpen,
     setEditOpen: controlledSetEditOpen,
   });
 
   const createForm = useTaskCreateForm({
+    projectFilter,
     isMobile,
     setError,
     setNotice,
     loadTasks,
     loadTaskMeta,
     loadTaskUserDirectories,
-    loadTaskUsers,
+    saveDirectoryEntry,
     controllers,
     departments,
     activeTaskProjects,
     taskEmailDeadlineDefaultHours,
     getAssigneeById,
     resolveAssigneesByIds,
-    setObserverSearchInput,
-    clearAssigneeSearchResults,
+    resetObservers,
     createOpen: controlledCreateOpen,
     setCreateOpen: controlledSetCreateOpen,
-    editData: editForm.editData,
   });
 
   const workflow = useTaskWorkflowActions({
@@ -114,7 +114,7 @@ export default function useTaskCreate({
     visibleTaskItems,
   });
 
-  const { setCreateOpen, setCreateData } = createForm;
+  const { setCreateOpen, setCreateData, setCreateOptionalSections } = createForm;
 
   const openCreateTaskWithPreset = useCallback((preset = {}) => {
     const hasDuePreset = Object.prototype.hasOwnProperty.call(preset, 'due_at');
@@ -136,6 +136,12 @@ export default function useTaskCreate({
     const hasCreateState = Boolean(location.state?.openCreate);
 
     if (!hasCreateQuery && !hasCreateState) return;
+
+    const preset = location.state?.constructionProjectId;
+    if (hasCreateState && typeof preset === 'string' && preset.startsWith('bsbf:')) {
+      setCreateData(prev => ({ ...prev, project_id: preset, object_id: '' }));
+      setCreateOptionalSections(prev => ({ ...prev, project: true }));
+    }
 
     if (createQuery === 'android-share') {
       const draft = buildTaskDraftFromMobileIncomingShare(consumeMobileIncomingShare('task'));
@@ -168,7 +174,7 @@ export default function useTaskCreate({
       return;
     }
 
-    const { openCreate, ...restState } = location.state || {};
+    const { openCreate, constructionProjectId, ...restState } = location.state || {};
     navigate(
       {
         pathname: location.pathname,
@@ -179,7 +185,7 @@ export default function useTaskCreate({
         state: restState,
       },
     );
-  }, [location.pathname, location.search, location.state, navigate, setCreateData]);
+  }, [location.pathname, location.search, location.state, navigate, setCreateData, setCreateOptionalSections]);
 
   useEffect(() => {
     if (!canCreateTasks) return;

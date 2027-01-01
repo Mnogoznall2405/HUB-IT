@@ -376,11 +376,13 @@ describe('EmployeeEquipmentDialog', () => {
       employeeName: 'Иванова Екатерина Юрьевна',
       warehouseRef: '',
       loadBalances: false,
+      signal: expect.any(AbortSignal),
     });
     expect(getEmployeeWarehouse).toHaveBeenNthCalledWith(2, {
       employeeName: 'Иванова Екатерина Юрьевна',
       warehouseRef: 'wh-1',
       loadBalances: true,
+      signal: expect.any(AbortSignal),
     });
 
     await act(async () => {
@@ -427,11 +429,13 @@ describe('EmployeeEquipmentDialog', () => {
       employeeName: 'Иванов И.И.',
       warehouseRef: 'wh-1',
       loadBalances: false,
+      signal: expect.any(AbortSignal),
     });
     expect(getEmployeeWarehouse).toHaveBeenNthCalledWith(2, {
       employeeName: 'Иванов И.И.',
       warehouseRef: 'wh-1',
       loadBalances: true,
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -752,6 +756,36 @@ describe('EmployeeEquipmentDialog', () => {
     const summary = onComparisonChange.mock.calls.at(-1)[0].summary;
     expect(summary.as_of).toBe('2026-05-27T12:00:00.000Z');
     expect(summary.counts.hub_items).toBe(2);
+  });
+
+  it('never publishes the prior comparison for a different employee while their warehouse is loading', async () => {
+    const onComparisonChange = vi.fn();
+    const pending = Promise.withResolvers();
+    const dialog = (ownerNo, employeeName) => (
+      <MemoryRouter>
+        <EmployeeEquipmentDialog open ownerNo={ownerNo} employeeName={employeeName} branchNo={28}
+          canViewWarehouse1C onClose={() => {}} onComparisonChange={onComparisonChange} />
+      </MemoryRouter>
+    );
+    getEmployeeEquipment.mockResolvedValueOnce({ equipment: [{ INV_NO: 'OLD', PART_NO: '10' }] })
+      .mockResolvedValueOnce({ equipment: [{ INV_NO: 'NEW', PART_NO: '20' }] });
+    getEmployeeWarehouse.mockResolvedValueOnce(matchedWarehouse)
+      .mockResolvedValueOnce(balancesPayload([{ nomenclature_code: '10', qty_balance: 1 }]))
+      .mockReturnValueOnce(pending.promise);
+    const { rerender, unmount } = render(dialog(42, 'Иванова Е.Ю.'));
+    await waitFor(() => expect(onComparisonChange).toHaveBeenCalledWith({
+      ownerNo: 42, summary: expect.objectContaining({ status: 'match' }),
+    }));
+    rerender(dialog(43, 'Петров А.А.'));
+    expect(await screen.findByText('NEW')).toBeInTheDocument();
+    expect(screen.queryByText('OLD')).not.toBeInTheDocument();
+    expect(onComparisonChange).not.toHaveBeenCalledWith({ ownerNo: 43, summary: expect.anything() });
+    expect(screen.getByRole('button', { name: 'Скопировать расхождения' })).toBeDisabled();
+    const { signal } = getEmployeeWarehouse.mock.calls.at(-1)[0];
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve({ status: 'not_found' }));
   });
 
   it('does not publish a current-DB summary from a cross-database dialog', async () => {

@@ -286,6 +286,8 @@ class AppConstructionObject(AppBase):
 class AppConstructionObject1CGroup(AppBase):
     """Stable 1C nomenclature-group link assigned to one HUB object."""
 
+    handed_over: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+
     __tablename__ = "construction_object_1c_groups"
     __table_args__ = _table_args(
         UniqueConstraint("group_ref", name="uq_app_construction_object_1c_group_ref"),
@@ -340,12 +342,12 @@ class AppConstructionObjectRoleAssignment(AppBase):
 
 
 class AppConstructionDirectionRoleAssignment(AppBase):
-    """Versioned direction-level role (site manager) for a linked 1C group."""
+    """Versioned project role for a linked 1C group."""
 
     __tablename__ = "construction_direction_role_assignments"
     __table_args__ = _table_args(
         CheckConstraint(
-            "role_key IN ('site_manager')",
+            "role_key IN ('site_manager', 'chief_project_engineer')",
             name="ck_app_construction_direction_role_key",
         ),
         Index(

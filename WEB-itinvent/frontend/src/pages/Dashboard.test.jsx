@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  userId: 1,
   hasPermission: vi.fn(() => true),
   getDashboard: vi.fn(),
+  getHubUnread: vi.fn(),
   getChatUnread: vi.fn(),
   getMailUnread: vi.fn(),
   getDocflowSummary: vi.fn(),
@@ -15,6 +17,10 @@ vi.mock('../api/hubDashboard', () => ({
   hubDashboardAPI: {
     getDashboard: (...args) => mocks.getDashboard(...args),
   },
+}));
+
+vi.mock('../api/hubNotifications', () => ({
+  hubNotificationsAPI: { getUnreadCounts: () => mocks.getHubUnread() },
 }));
 
 vi.mock('../api/chatNotifications', () => ({
@@ -38,7 +44,7 @@ vi.mock('../api/docflow', () => ({
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: {
-      id: 1,
+      id: mocks.userId,
       username: 'ivanov',
       full_name: 'Иван Иванов',
       role: 'operator',
@@ -191,6 +197,7 @@ describe('Dashboard greeting helpers', () => {
 describe('Dashboard today page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.userId = 1;
     preferences.dashboard_sections = ['attention', 'tasks', 'communication', 'news'];
     preferences.dashboard_mobile_sections = ['urgent', 'tasks', 'announcements'];
     mocks.hasPermission.mockReturnValue(true);
@@ -201,6 +208,7 @@ describe('Dashboard today page', () => {
       summary: {},
     });
     mocks.getChatUnread.mockResolvedValue({ messages_unread_total: 3 });
+    mocks.getHubUnread.mockResolvedValue({ notifications_unread_total: 0 });
     mocks.getMailUnread.mockResolvedValue({ unread_count: 4 });
     mocks.getDocflowSummary.mockResolvedValue({
       status: 'available',
@@ -234,6 +242,218 @@ describe('Dashboard today page', () => {
     expect(screen.queryByRole('tab')).toBeNull();
   });
 
+  it('shows the day and chat as soon as ready even if mail is still loading and then fails', async () => {
+    let rejectMail;
+    mocks.getMailUnread.mockImplementationOnce(() => new Promise((_, reject) => { rejectMail = reject; }));
+    renderDashboard();
+
+    expect(await screen.findByText('Обязательное сообщение')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Обновить главную' })).toBeEnabled();
+    expect(screen.getByLabelText('Чат: 3')).toBeInTheDocument();
+    expect(screen.queryByText('Новых писем нет')).toBeNull();
+    await act(async () => { rejectMail(new Error('mail unavailable')); });
+    expect(screen.getByLabelText('Почта: нет данных')).toBeInTheDocument();
+    expect(screen.getByText('Обязательное сообщение')).toBeInTheDocument();
+  });
+
+  it('distinguishes a missing mail snapshot from zero and marks the last known count on failure', async () => {
+    mocks.getMailUnread
+      .mockResolvedValueOnce({ state: 'unknown', unread_count: 0, as_of: null })
+      .mockResolvedValueOnce({ state: 'ok', unread_count: 5 })
+      .mockResolvedValueOnce({ state: 'error', unread_count: 0, as_of: null })
+      .mockResolvedValueOnce({ state: 'ok', unread_count: 0 });
+    renderDashboard();
+    await screen.findByLabelText('Почта: нет данных');
+    expect(screen.queryByText('Новых писем нет')).toBeNull();
+    const refresh = screen.getByRole('button', { name: 'Обновить главную' });
+    fireEvent.click(refresh);
+    await screen.findByLabelText('Почта: 5');
+    window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+    await screen.findByText('Данные устарели');
+    expect(screen.getByLabelText('Почта: 5')).toBeInTheDocument();
+    expect(screen.queryByText('Новых писем нет')).toBeNull();
+    fireEvent.click(refresh);
+    await screen.findByText('Новых писем нет');
+    expect(screen.queryByText('Данные устарели')).toBeNull();
+  });
+
+  it('waits for a slow mail request before replaying changes and never shows its obsolete count', async () => {
+    const first = Promise.withResolvers();
+    const latest = Promise.withResolvers();
+    // Forced reads share the same SWR promise until the first request settles.
+    let active = true;
+    mocks.getMailUnread.mockImplementation(() => active ? first.promise : latest.promise);
+    renderDashboard();
+    await screen.findByLabelText('Чат: 3');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+      await new Promise(resolve => setTimeout(resolve, 220));
+      window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+      active = false;
+      first.resolve({ unread_count: 77 });
+    });
+    expect(screen.queryByLabelText('Почта: 77')).toBeNull();
+    await act(async () => { latest.resolve({ unread_count: 6 }); });
+    await screen.findByLabelText('Почта: 6');
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(2);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps inbox counters independent of each other and the day across realtime updates', async () => {
+    let resolveChat;
+    mocks.getChatUnread.mockImplementationOnce(() => new Promise(resolve => { resolveChat = resolve; }));
+    renderDashboard();
+    await screen.findByLabelText('Почта: 4');
+    mocks.getMailUnread.mockResolvedValueOnce({ unread_count: 0 });
+    window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+    await screen.findByLabelText('Почта: 0');
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveChat({ messages_unread_total: 6 }); });
+    expect(screen.getByLabelText('Чат: 6')).toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 0 } }));
+    });
+    await screen.findByLabelText('Чат: 0');
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(2);
+  });
+
+  it('prefers the latest chat summary to a delayed request and checks the API for incomplete events', async () => {
+    const first = Promise.withResolvers();
+    mocks.getChatUnread.mockReturnValueOnce(first.promise);
+    renderDashboard();
+    await screen.findByLabelText('Почта: 4');
+    await act(async () => {
+      for (const count of [2, 9]) {
+        window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: count } }));
+      }
+      first.resolve({ messages_unread_total: 5 });
+    });
+    await screen.findByLabelText('Чат: 9');
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: {} }));
+    await screen.findByLabelText('Чат: 3');
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(2);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles cleared mentions when chat decreases without loading the entire day', async () => {
+    renderDashboard();
+    await screen.findByLabelText('Уведомления: 2');
+    await act(async () => {
+      for (const count of [2, 0]) {
+        window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: count } }));
+      }
+    });
+    expect(screen.getByLabelText('Чат: 0')).toBeInTheDocument();
+    await screen.findByLabelText('Уведомления: 0');
+    expect(mocks.getHubUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Обязательное сообщение')).toBeInTheDocument();
+  });
+
+  it('ignores a late mention count after a newer dashboard refresh', async () => {
+    const old = Promise.withResolvers();
+    mocks.getHubUnread.mockReturnValueOnce(old.promise);
+    renderDashboard();
+    await screen.findByLabelText('Уведомления: 2');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 1 } }));
+    });
+    await waitFor(() => expect(mocks.getHubUnread).toHaveBeenCalledTimes(1));
+    mocks.getDashboard.mockResolvedValueOnce({ unread_counts: { notifications_unread_total: 5 } });
+    fireEvent.click(screen.getByLabelText('Обновить главную'));
+    await screen.findByLabelText('Уведомления: 5');
+    await act(async () => { old.resolve({ notifications_unread_total: 0 }); });
+    expect(screen.getByLabelText('Уведомления: 5')).toBeInTheDocument();
+  });
+
+  it('reconciles mentions if the socket beats the initial chat response', async () => {
+    const first = Promise.withResolvers();
+    mocks.getChatUnread.mockReturnValueOnce(first.promise);
+    renderDashboard();
+    await screen.findByLabelText('Уведомления: 2');
+    expect(mocks.getHubUnread).not.toHaveBeenCalled();
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 0 } }));
+      first.resolve({ messages_unread_total: 3 });
+    });
+    await screen.findByLabelText('Уведомления: 0');
+    expect(screen.getByLabelText('Чат: 0')).toBeInTheDocument();
+    expect(mocks.getHubUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps newer counts and day cards when a late counter and a failed silent refresh follow', async () => {
+    let resolveOld;
+    mocks.getChatUnread.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    renderDashboard();
+    await screen.findByText('Обязательное сообщение');
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить главную' }));
+    await screen.findByLabelText('Чат: 3');
+    await act(async () => { resolveOld({ messages_unread_total: 77 }); });
+    expect(screen.getByLabelText('Чат: 3')).toBeInTheDocument();
+
+    mocks.getDashboard.mockRejectedValueOnce(new Error('hub down'));
+    mocks.getChatUnread.mockRejectedValueOnce(new Error('chat down'));
+    mocks.getMailUnread.mockResolvedValueOnce({ unread_count: 7 });
+    window.dispatchEvent(new CustomEvent('hub-realtime-dashboard-invalidated'));
+    await screen.findByLabelText('Почта: 7');
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(3);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(3);
+    expect(screen.getByLabelText('Чат: 3')).toBeInTheDocument();
+    expect(screen.getByText('Данные устарели')).toBeInTheDocument();
+    act(() => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 3 } }));
+    });
+    expect(screen.queryByText('Данные устарели')).toBeNull();
+    expect(screen.getByText('Обязательное сообщение')).toBeInTheDocument();
+    expect(screen.queryByText('hub down')).toBeNull();
+  });
+
+  it('offers retry instead of an empty day when realtime supersedes the first load and fails', async () => {
+    let resolveOld;
+    mocks.getDashboard
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockRejectedValueOnce(new Error('hub down'));
+    renderDashboard();
+    window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
+    expect(await screen.findByText('hub down')).toBeInTheDocument();
+    expect(screen.queryByText('Всё спокойно')).toBeNull();
+    expect(screen.queryByText('Открытых задач нет')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    await screen.findByText('Обязательное сообщение');
+    await act(async () => { resolveOld({ announcements: { items: [] } }); });
+    expect(screen.getByText('Обязательное сообщение')).toBeInTheDocument();
+    expect(screen.queryByText('hub down')).toBeNull();
+  });
+
+  it('discards the previous account data and pending counters when switching accounts', async () => {
+    let resolveOld;
+    mocks.getMailUnread.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+    const page = () => <MemoryRouter><Dashboard /></MemoryRouter>;
+    const view = render(page());
+    await screen.findByText('Обязательное сообщение');
+    window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+    mocks.userId = 2;
+    mocks.getDashboard.mockRejectedValueOnce(new Error('hub down'));
+    view.rerender(page());
+    expect(screen.queryByText('Обязательное сообщение')).toBeNull();
+    await screen.findByText('hub down');
+    await act(async () => { resolveOld({ unread_count: 77 }); });
+    expect(screen.getByLabelText('Почта: 4')).toBeInTheDocument();
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(2);
+  });
+
   it('silently reconciles dashboard and docflow counters after realtime invalidation', async () => {
     renderDashboard();
 
@@ -251,16 +471,26 @@ describe('Dashboard today page', () => {
     });
   });
 
-  it('refreshes the docflow summary when a docflow event follows another event inside one debounce window', async () => {
+  it('coalesces task, mail and docflow changes in one window without reloading chat', async () => {
     renderDashboard();
     await screen.findByTestId('dashboard-today-header');
     await waitFor(() => expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(1));
 
+    mocks.getDashboard.mockResolvedValueOnce({
+      my_tasks: { items: [{ ...tasks[0], title: 'Задача после обновления' }], total: 1 },
+    });
+    mocks.getMailUnread.mockResolvedValueOnce({ unread_count: 7 });
+    window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
     window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
     window.dispatchEvent(new CustomEvent('hub-realtime-docflow-changed'));
+    window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
 
-    await waitFor(() => expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(2));
+    await screen.findAllByText('Задача после обновления');
+    await screen.findByLabelText('Почта: 7');
+    expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(2);
     expect(mocks.getDashboard).toHaveBeenCalledTimes(2);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(2);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
   });
 
   it('does not duplicate requests when the realtime socket connects right after mount', async () => {
@@ -271,14 +501,40 @@ describe('Dashboard today page', () => {
       expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(1);
     });
 
-    window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
 
     expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
     expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
   });
 
-  it('does not let a slow older dashboard response overwrite a newer one', async () => {
+  it('reconciles older inbox counts on reconnect even just after a task update', async () => {
+    renderDashboard();
+    await screen.findByLabelText('Почта: 4');
+    const later = Date.now() + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      mocks.getDashboard.mockResolvedValueOnce({
+        my_tasks: { items: [{ ...tasks[0], title: 'Изменение перед подключением' }], total: 1 },
+      });
+      window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
+      await screen.findAllByText('Изменение перед подключением');
+      mocks.getMailUnread.mockResolvedValueOnce({ unread_count: 7 });
+      window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
+      await screen.findByLabelText('Почта: 7');
+      expect(mocks.getDashboard).toHaveBeenCalledTimes(2);
+      expect(mocks.getChatUnread).toHaveBeenCalledTimes(2);
+      expect(mocks.getMailUnread).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('refreshes tasks without requesting channels or letting an older dashboard overwrite them', async () => {
     let resolveOld;
     mocks.getDashboard.mockReset();
     mocks.getDashboard
@@ -294,6 +550,10 @@ describe('Dashboard today page', () => {
 
     window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
     expect((await screen.findAllByText('Новая задача')).length).toBeGreaterThan(0);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(2);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getDocflowSummary).toHaveBeenCalledTimes(1);
 
     resolveOld({
       announcements: { items: [], total: 0 },
@@ -397,6 +657,91 @@ describe('Dashboard today page', () => {
     const sections = await screen.findByTestId('dashboard-sections');
     expect(sections).toHaveAttribute('data-dashboard-order', 'attention,tasks,news,communication');
     expect(sections.firstElementChild).toHaveAttribute('data-testid', 'dashboard-section-tasks');
+  });
+
+  it('only loads mail and chat when the inbox is shown and never reloads day cards for that toggle', async () => {
+    const page = () => <MemoryRouter><Dashboard /></MemoryRouter>;
+    preferences.dashboard_sections = ['attention', 'tasks', 'news'];
+    const view = render(page());
+    await screen.findByText('Обязательное сообщение');
+    expect(screen.queryByTestId('dashboard-section-communication')).toBeNull();
+    expect(mocks.getMailUnread).not.toHaveBeenCalled();
+    expect(mocks.getChatUnread).not.toHaveBeenCalled();
+
+    preferences.dashboard_sections = ['attention', 'tasks', 'communication', 'news'];
+    view.rerender(page());
+    await screen.findByLabelText('Почта: 4');
+    expect(screen.getByLabelText('Чат: 3')).toBeInTheDocument();
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+    expect(mocks.getHubUnread).not.toHaveBeenCalled();
+
+    preferences.dashboard_sections = ['attention', 'tasks', 'news'];
+    view.rerender(page());
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить главную' }));
+    await waitFor(() => expect(mocks.getDashboard).toHaveBeenCalledTimes(2));
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks mentions on reopening only if a chat update arrived while the inbox was hidden', async () => {
+    const page = () => <MemoryRouter><Dashboard /></MemoryRouter>;
+    const view = render(page());
+    await screen.findByLabelText('Уведомления: 2');
+    preferences.dashboard_sections = ['attention', 'tasks', 'news'];
+    view.rerender(page());
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 0 } }));
+      await new Promise(resolve => setTimeout(resolve, 220));
+    });
+    expect(mocks.getHubUnread).not.toHaveBeenCalled();
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+    preferences.dashboard_sections = ['attention', 'tasks', 'communication', 'news'];
+    view.rerender(page());
+    await screen.findByLabelText('Уведомления: 0');
+    expect(mocks.getHubUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks mentions when hiding the inbox interrupted the previous read', async () => {
+    const stale = Promise.withResolvers();
+    mocks.getHubUnread.mockReturnValueOnce(stale.promise);
+    const page = () => <MemoryRouter><Dashboard /></MemoryRouter>;
+    const view = render(page());
+    await screen.findByLabelText('Уведомления: 2');
+    window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', { detail: { messages_unread_total: 0 } }));
+    await waitFor(() => expect(mocks.getHubUnread).toHaveBeenCalledTimes(1));
+
+    preferences.dashboard_sections = ['attention', 'tasks', 'news'];
+    view.rerender(page());
+    preferences.dashboard_sections = ['attention', 'tasks', 'communication', 'news'];
+    view.rerender(page());
+    await screen.findByLabelText('Почта: 4');
+    expect(mocks.getHubUnread).toHaveBeenCalledTimes(2);
+    await act(async () => { stale.resolve({ notifications_unread_total: 2 }); });
+    expect(screen.getByLabelText('Уведомления: 0')).toBeInTheDocument();
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a pending realtime update when the inbox is hidden during the debounce', async () => {
+    const page = () => <MemoryRouter><Dashboard /></MemoryRouter>;
+    const view = render(page());
+    await screen.findByLabelText('Почта: 4');
+    mocks.getDashboard.mockResolvedValueOnce({
+      my_tasks: { items: [{ ...tasks[0], title: 'Новый срок задачи' }], total: 1 },
+    });
+    window.dispatchEvent(new CustomEvent('hub-realtime-task-changed'));
+    window.dispatchEvent(new CustomEvent('hub-realtime-mail-changed'));
+    preferences.dashboard_sections = ['attention', 'tasks', 'news'];
+    view.rerender(page());
+    expect((await screen.findAllByText('Новый срок задачи')).length).toBeGreaterThan(0);
+    expect(mocks.getMailUnread).toHaveBeenCalledTimes(1);
+    expect(mocks.getChatUnread).toHaveBeenCalledTimes(1);
+
+    mocks.getMailUnread.mockResolvedValueOnce({ unread_count: 7 });
+    preferences.dashboard_sections = ['attention', 'tasks', 'communication', 'news'];
+    view.rerender(page());
+    await screen.findByLabelText('Почта: 7');
+    expect(mocks.getDashboard).toHaveBeenCalledTimes(2);
   });
 
   it('filters task and communication blocks by permissions', async () => {

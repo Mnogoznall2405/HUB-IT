@@ -11,7 +11,6 @@ ConstructionObjectRoleKey = Literal[
     "project_lead",
     "pto_manager",
     "umto_coordinator",
-    "chief_project_engineer",
     "site_manager",
 ]
 ConstructionRoleKey = ConstructionObjectRoleKey  # backward-compatible alias
@@ -31,6 +30,8 @@ class ConstructionTeamMember(BaseModel):
 
 class ConstructionObjectGroup(BaseModel):
     group_ref: str
+    chief_engineer: ConstructionTeamMember | None = None
+    handed_over: bool = False
     request_count: int | None = Field(default=None, ge=0)
     group_name: str = ""
     active_request_count: int | None = None
@@ -115,6 +116,9 @@ class ConstructionManagementResponse(BaseModel):
 
 
 class ConstructionObjectGroupInput(BaseModel):
+    # Omitted fields leave the existing project settings intact.
+    chief_engineer_code: str | None = Field(default=None, max_length=128)
+    handed_over: bool = False
     group_ref: str = Field(min_length=1, max_length=64)
     group_name: str = Field(default="", max_length=255)
 
@@ -128,7 +132,7 @@ class ConstructionRoleSelection(BaseModel):
 class ConstructionObjectSaveRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     groups: list[ConstructionObjectGroupInput] = Field(min_length=1, max_length=100)
-    roles: list[ConstructionRoleSelection] | None = Field(default=None, max_length=5)
+    roles: list[ConstructionRoleSelection] | None = Field(default=None, max_length=4)
     expected_updated_at: datetime | None = None
 
 
@@ -147,6 +151,8 @@ class ConstructionObjectDetail(BaseModel):
 
 
 class ConstructionDirectionDetail(BaseModel):
+    chief_engineer: ConstructionTeamMember | None = None
+    handed_over: bool = False
     object_id: str
     object_name: str = ""
     group_ref: str

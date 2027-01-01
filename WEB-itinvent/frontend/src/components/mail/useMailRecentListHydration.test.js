@@ -44,6 +44,34 @@ describe('useMailRecentListHydration', () => {
     expect(deps.writeListCache).not.toHaveBeenCalled();
   });
 
+  it('keeps fresh server rows through equivalent filter and hydration updates, then restores the next folder', () => {
+    const deps = createDeps({
+      recentHydratedScope: '',
+      getRecentHydration: ({ contextKey }) => ({
+        listData: { items: [{ id: 'cached-' + contextKey }], total: 1 },
+      }),
+    });
+    const { rerender } = renderHook(useMailRecentListHydration, { initialProps: deps });
+    expect(deps.listDataRef.current.items[0].id).toBe('cached-ctx-1');
+
+    deps.listDataRef.current = { items: [{ id: 'server' }], total: 1 };
+    rerender({ ...deps, recentHydratedScope: deps.mailCacheScope });
+    expect(deps.listDataRef.current.items[0].id).toBe('server');
+    rerender({
+      ...deps,
+      recentHydratedScope: deps.mailCacheScope,
+      currentListCacheKey: [...deps.currentListCacheKey],
+    });
+    expect(deps.listDataRef.current.items[0].id).toBe('server');
+
+    rerender({
+      ...deps,
+      currentListContextKey: 'ctx-2',
+      currentListCacheKey: ['mail', 'mb-1', 'sent'],
+    });
+    expect(deps.listDataRef.current.items[0].id).toBe('cached-ctx-2');
+  });
+
   it('clears stale rows when context changed and no cache exists', () => {
     const deps = createDeps();
 

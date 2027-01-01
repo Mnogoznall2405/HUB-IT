@@ -97,23 +97,23 @@ class ChatSerialization:
         *,
         users_override: Optional[dict[int, dict]] = None,
     ) -> dict:
+        members, users_by_id = self._load_conversation_members(session, conversation, users_override)
+        return self._summary_for_members(session, conversation, current_user_id, members, users_by_id)
+
+    def _load_conversation_members(
+        self,
+        session,
+        conversation: ChatConversation,
+        users_override: Optional[dict[int, dict]],
+    ) -> tuple[list[ChatMember], dict[int, dict]]:
         members = list(
             session.execute(
                 select(ChatMember).where(
                     ChatMember.conversation_id == conversation.id,
                     ChatMember.left_at.is_(None),
-                )
+                ).order_by(ChatMember.joined_at, ChatMember.user_id)
             ).scalars()
         )
-        state = session.execute(
-            select(ChatConversationUserState).where(
-                ChatConversationUserState.conversation_id == conversation.id,
-                ChatConversationUserState.user_id == int(current_user_id),
-            )
-        ).scalar_one_or_none()
-        last_message = None
-        if _normalize_text(conversation.last_message_id):
-            last_message = session.get(ChatMessage, conversation.last_message_id)
         member_ids = [
             int(item.user_id)
             for item in members
@@ -124,12 +124,41 @@ class ChatSerialization:
             presence_map=presence_map,
             user_ids=member_ids,
         )
+        return members, users_by_id
+
+    def _summary_for_members(
+        self,
+        session,
+        conversation: ChatConversation,
+        current_user_id: int,
+        members: list[ChatMember],
+        users_by_id: dict[int, dict],
+    ) -> dict:
+        last_message = None
+        if _normalize_text(conversation.last_message_id):
+            last_message = session.get(ChatMessage, conversation.last_message_id)
         last_message_attachments = self._service._list_attachments_by_message(
             session=session,
             message_ids=[last_message.id],
         ).get(last_message.id, []) if last_message is not None else []
         reads_by_message_id: dict[str, list[ChatMessageRead]] = {}
-        if last_message is not None:
+        # Only outgoing direct messages have a delivery indicator.
+        need_receipts = (
+            conversation.kind == "direct"
+            and last_message is not None
+            and not last_message.is_deleted
+            and int(last_message.sender_user_id) == int(current_user_id)
+        )
+        state_query = select(ChatConversationUserState).where(
+            ChatConversationUserState.conversation_id == conversation.id,
+        )
+        if not need_receipts:
+            state_query = state_query.where(ChatConversationUserState.user_id == int(current_user_id))
+        states_by_user_id = {
+            int(item.user_id): item for item in session.execute(state_query).scalars()
+        }
+        state = states_by_user_id.get(int(current_user_id))
+        if need_receipts:
             reads = list(
                 session.execute(
                     select(ChatMessageRead).where(ChatMessageRead.message_id == last_message.id)
@@ -137,15 +166,6 @@ class ChatSerialization:
             )
             if reads:
                 reads_by_message_id[last_message.id] = reads
-        states_by_user_id = {
-            int(item.user_id): item
-            for item in session.execute(
-                select(ChatConversationUserState).where(
-                    ChatConversationUserState.conversation_id == conversation.id,
-                )
-            ).scalars()
-            if int(getattr(item, "user_id", 0) or 0) > 0
-        }
         unread_count = max(0, int(getattr(state, "unread_count", 0) or 0))
         return self._service._serialize_conversation(
             session=session,
@@ -169,26 +189,8 @@ class ChatSerialization:
         *,
         users_override: Optional[dict[int, dict]] = None,
     ) -> dict:
-        summary_payload = self._service._build_conversation_summary_payload(
-            session=session,
-            conversation=conversation,
-            current_user_id=current_user_id,
-            users_override=users_override,
-        )
-        members = list(
-            session.execute(
-                select(ChatMember).where(
-                    ChatMember.conversation_id == conversation.id,
-                    ChatMember.left_at.is_(None),
-                )
-            ).scalars()
-        )
-        member_ids = [int(item.user_id) for item in members if int(item.user_id) > 0]
-        presence_map = self._service._get_presence_map(user_ids=member_ids)
-        users_by_id = users_override or self._service._get_users_map(
-            presence_map=presence_map,
-            user_ids=member_ids,
-        )
+        members, users_by_id = self._load_conversation_members(session, conversation, users_override)
+        summary_payload = self._summary_for_members(session, conversation, current_user_id, members, users_by_id)
         summary_payload["members"] = self._service._serialize_conversation_members(
             members=members,
             users_by_id=users_by_id,
@@ -347,11 +349,17 @@ class ChatSerialization:
         if not title:
             title = "Групповой чат"
 
+        # List pages share profiles across conversations. A sender who left
+        # this group may still be visible in a neighbouring conversation.
+        preview_users = users_by_id
+        if conversation.kind == "group" and last_message is not None:
+            if int(last_message.sender_user_id) not in overview.roles:
+                preview_users = {}
         last_message_preview = self._service._build_conversation_message_preview(
             session=session,
             last_message=last_message,
             current_user_id=int(current_user_id),
-            users_by_id=users_by_id,
+            users_by_id=preview_users,
             conversation_kind=conversation.kind,
             attachments=last_message_attachments,
         )

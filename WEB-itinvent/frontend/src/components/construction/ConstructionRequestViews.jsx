@@ -1,3 +1,4 @@
+import { formatConstructionDate } from './constructionShared';
 import { ApprovalRoute, ApprovalSummary, approvalTitle } from './ConstructionApproval';
 import {
   Box,
@@ -17,18 +18,6 @@ import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import Inventory2OutlinedIcon from '@mui/icons-material/Inventory2Outlined';
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded';
 
-
-export const REQUEST_STAGES = [
-  ['draft', 'Черновик'],
-  ['created', 'Заявка создана'],
-  ['assigned', 'Назначен закупщик'],
-  ['ordered', 'Заказано поставщику'],
-  ['reserved', 'Зарезервировано'],
-  ['movement_planned', 'Перемещение запланировано'],
-  ['fulfilled', 'Доставлено на склад'],
-  ['cancelled', 'Отменено'],
-  ['needs_review', 'Требует проверки'],
-];
 
 const JOURNEY_STEPS = [
   { key: 'created', label: 'Заявка' },
@@ -68,18 +57,8 @@ const JOURNEY_STEP_EXPLANATIONS = {
   fulfilled: 'Материал поступил на склад назначения. Доставка по заявке завершена.',
 };
 
-export const formatConstructionDate = (value, withTime = false) => {
-  if (!value) return '—';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return String(value);
-  return new Intl.DateTimeFormat('ru-RU', withTime
-    ? { dateStyle: 'short', timeStyle: 'short' }
-    : { day: '2-digit', month: '2-digit', year: 'numeric' }).format(parsed);
-};
-
-const formatQuantity = (value) => new Intl.NumberFormat('ru-RU', {
-  maximumFractionDigits: 3,
-}).format(Number(value) || 0);
+const quantityFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
+const formatQuantity = value => quantityFormat.format(Number(value) || 0);
 
 const formatOptionalQuantity = (value) => {
   if (value == null || value === '') return '—';

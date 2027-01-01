@@ -50,6 +50,7 @@ export default function TasksDetailPanel() {
       discussionMessageId={detail.discussionMessageId}
       reopeningTaskId={detail.reopeningTaskId}
       comments={detail.detailsComments}
+      onCommentsVisible={detail.markVisibleCommentsSeen}
       statusLog={detail.detailsStatusLog}
       activityLoading={detail.detailsActivityLoading}
       commentBody={detail.detailsCommentBody}

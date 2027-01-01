@@ -40,6 +40,51 @@ describe('useEmployeeEquipmentData warehouse movements', () => {
     }));
   });
 
+  it('never pairs a new employee with old candidate refs and stops the queue on a switch', async () => {
+    const late = deferred();
+    const candidates = ['old-1', 'old-2', 'old-3', 'old-4'].map(ref => ({ ref }));
+    getEmployeeWarehouse.mockImplementation(({ employeeName, warehouseRef }) => {
+      if (warehouseRef) return late.promise;
+      return Promise.resolve(employeeName === 'A' ? { status: 'ambiguous', candidates } : { status: 'not_found' });
+    });
+    const { result, rerender } = renderData('A');
+    await waitFor(() => expect(getEmployeeWarehouse).toHaveBeenCalledTimes(4));
+    rerender({ employeeName: 'B', branchNo: 10 });
+    await waitFor(() => expect(result.current.warehouseStatus).toBe('not_found'));
+    expect(getEmployeeWarehouse.mock.calls.map(([params]) => [params.employeeName, params.warehouseRef])).toEqual([
+      ['A', ''], ['A', 'old-1'], ['A', 'old-2'], ['A', 'old-3'], ['B', ''],
+    ]);
+    for (const [params] of getEmployeeWarehouse.mock.calls.slice(1, 4)) expect(params.signal.aborted).toBe(true);
+    await act(async () => late.resolve({ balances: [{ qty_balance: 9 }], balances_meta: { status: 'ok' } }));
+    expect(result.current.candidateBalances).toEqual({});
+    expect(getEmployeeWarehouse).toHaveBeenCalledTimes(5);
+  });
+
+  it('aborts the old lookup on branch change and the pending balance on loss of access', async () => {
+    const lookup = deferred();
+    const balances = deferred();
+    getEmployeeWarehouse.mockReturnValueOnce(lookup.promise)
+      .mockResolvedValueOnce({ status: 'matched', warehouse: { ref: 'wh-10' }, source_base: 'bsbf' })
+      .mockReturnValueOnce(balances.promise);
+    const { result, rerender } = renderData('A');
+    await waitFor(() => expect(getEmployeeWarehouse).toHaveBeenCalledTimes(1));
+    rerender({ employeeName: 'A', branchNo: 10 });
+    await waitFor(() => expect(result.current.warehouseBalancesLoading).toBe(true));
+    const [old, current, stock] = getEmployeeWarehouse.mock.calls.map(([params]) => params);
+    expect(old.signal?.aborted).toBe(true);
+    expect([current.branchNo, stock.branchNo]).toEqual([10, 10]);
+    expect(stock.signal.aborted).toBe(false);
+    rerender({ employeeName: 'A', branchNo: 10, canViewWarehouse1C: false });
+    expect(stock.signal.aborted).toBe(true);
+    await act(async () => {
+      lookup.resolve({ status: 'matched', warehouse: { ref: 'wrong' } });
+      balances.resolve({ balances: [{ qty_balance: 9 }] });
+    });
+    expect(result.current.warehouseInfo).toBeNull();
+    expect(result.current.warehouseBalances).toEqual([]);
+    expect(getEmployeeWarehouse).toHaveBeenCalledTimes(3);
+  });
+
   it('does not write the previous employee\'s late movements into the new employee view', async () => {
     const late = deferred();
     getWarehouseMovements.mockReturnValueOnce(late.promise);

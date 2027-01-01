@@ -180,29 +180,17 @@ export default function useTaskDetails({
         if (!stillCurrent()) return;
         // Merge, not replace: a comment added locally after this request
         // started must survive the (stale) server list.
+        const serverItems = Array.isArray(res?.items) ? res.items : [];
+        // The list can finish before the lazy panel mounts. Wait for this
+        // response to be rendered in the comments tab before acknowledging it.
+        ledger.unreadComment = options.hasUnread ? serverItems.at(-1) : null;
         setDetailsComments((prev) => {
-          const serverItems = Array.isArray(res?.items) ? res.items : [];
           const serverIds = new Set(serverItems.map((item) => String(item?.id || '')));
           const localOnly = (Array.isArray(prev) ? prev : []).filter(
             (item) => item?.id && !serverIds.has(String(item.id)),
           );
           return [...serverItems, ...localOnly];
         });
-        if (options.hasUnread) {
-          try {
-            await hubTaskActivityAPI.markTaskCommentsSeen(normalizedId);
-            if (!stillCurrent()) return;
-            patchTaskItem(normalizedId, { has_unread_comments: false });
-            setDetailsTask((prev) => (
-              prev && String(prev.id || '') === normalizedId
-                ? { ...prev, has_unread_comments: false }
-                : prev
-            ));
-            window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
-          } catch {
-            // ignore
-          }
-        }
       }
     } catch (err) {
       if (isHistory) ledger.history = false; else ledger.comments = false;
@@ -212,9 +200,40 @@ export default function useTaskDetails({
     } finally {
       if (stillCurrent()) setDetailsActivityLoading(false);
     }
-  }, [patchTaskItem, setError]);
+  }, [setError]);
 
-  const loadTaskDetails = useCallback(async (taskId) => {
+  const markVisibleCommentsSeen = useCallback(async () => {
+    const ledger = loadedActivityRef.current;
+    const unread = ledger.unreadComment;
+    if (!unread?.id || ledger.taskId !== selectedTaskId || !detailsResolved
+        || !detailsTask?.has_unread_comments || !detailsComments.includes(unread)) return;
+    ledger.unreadComment = null;
+    try {
+      const result = await hubTaskActivityAPI.markTaskCommentsSeen(selectedTaskId, unread.id);
+      if (loadedActivityRef.current !== ledger) return;
+      const patch = { has_unread_comments: Boolean(result?.has_unread_comments) };
+      // A newer comment arrived before the acknowledgement. Revalidate the
+      // next time the user switches back even if the realtime event was lost.
+      if (patch.has_unread_comments) ledger.comments = false;
+      patchTaskItem(selectedTaskId, patch);
+      setDetailsTask((prev) => (
+        prev && String(prev.id || '') === selectedTaskId ? { ...prev, ...patch } : prev
+      ));
+      window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
+    } catch {
+      // The next visit to the tab can retry a failed acknowledgement.
+      ledger.unreadComment = unread;
+    }
+  }, [detailsComments, detailsResolved, detailsTask?.has_unread_comments, patchTaskItem, selectedTaskId]);
+
+  // Reopening the same id or applying a local edit starts a new activity ledger.
+  // A read started against the previous one must not roll the card or list back.
+  const trackDetailsRead = useCallback(() => {
+    const ledger = loadedActivityRef.current;
+    return () => ledger === loadedActivityRef.current;
+  }, []);
+
+  const loadTaskDetails = useCallback(async (taskId, realtimeTask = null) => {
     const normalizedId = String(taskId || '').trim();
     if (!normalizedId) return;
     const requestId = loadTaskDetailsRequestRef.current + 1;
@@ -229,21 +248,14 @@ export default function useTaskDetails({
     setDetailsLoading(true);
     setDetailsActivityLoading(true);
     try {
-      const task = await hubTasksAPI.getTask(normalizedId);
+      // Realtime already fetched the full detail and reconciles list membership separately.
+      const task = realtimeTask || await hubTasksAPI.getTask(normalizedId);
       if (isStale()) return;
-      patchTaskItem(normalizedId, stripTaskDetailOnlyKeys(task || {}));
+      if (!realtimeTask) patchTaskItem(normalizedId, stripTaskDetailOnlyKeys(task || {}));
       setDetailsTask(task || null);
       setDetailsLoading(false);
       setDetailsLoadNonce((prev) => prev + 1);
       setResolvedTaskId(normalizedId);
-      if (typeof window !== 'undefined') {
-        const scheduleIdle = window.requestIdleCallback
-          ? (cb) => window.requestIdleCallback(cb, { timeout: 1000 })
-          : (cb) => window.setTimeout(cb, 400);
-        scheduleIdle(() => {
-          if (!isStale()) window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
-        });
-      }
     } catch (err) {
       if (isStale()) return;
       setDetailsTask(null);
@@ -286,7 +298,22 @@ export default function useTaskDetails({
       return;
     }
     void loadTaskDetails(selectedTaskId);
+    return () => {
+      loadTaskDetailsRequestRef.current += 1;
+      loadedActivityRef.current = { taskId: '', comments: false, history: false };
+    };
   }, [loadTaskDetails, selectedTaskId]);
+
+  useEffect(() => {
+    if (!detailsResolved) return undefined;
+    const refresh = () => window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
+    if (window.requestIdleCallback && window.cancelIdleCallback) {
+      const idleId = window.requestIdleCallback(refresh, { timeout: 1000 });
+      return () => window.cancelIdleCallback(idleId);
+    }
+    const timer = window.setTimeout(refresh, 400);
+    return () => window.clearTimeout(timer);
+  }, [detailsResolved, selectedTaskId]);
 
   useLayoutEffect(() => {
     if (!isMobile || !selectedTaskId || taskDetailHistorySeededRef.current || typeof window === 'undefined') return;
@@ -853,11 +880,13 @@ export default function useTaskDetails({
 
   return {
     detailsOpen,
+    detailsResolved,
     archiveComments,
     taskDiscussionChatEnabled,
     detailsLoading,
     detailsTask,
     detailsComments,
+    markVisibleCommentsSeen,
     detailsStatusLog,
     detailsActivityLoading,
     detailsCommentBody,
@@ -903,6 +932,7 @@ export default function useTaskDetails({
     canUpdateTaskChecklist,
     refreshTasksAndDetails,
     applyTaskUpdate,
+    trackDetailsRead,
     loadTaskDetails,
   };
 }

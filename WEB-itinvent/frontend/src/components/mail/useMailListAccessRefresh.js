@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 
 export default function useMailListAccessRefresh({
   mailAccessReady,
+  currentContextUsesBootstrapList = true,
   currentListContextKey,
   lastListRefreshContextKeyRef,
   skipNextListRefreshRef,
@@ -17,7 +18,7 @@ export default function useMailListAccessRefresh({
       skipNextListRefreshRef.current = false;
       // Skip only the duplicate pull for the already-painted context.
       // Folder/filter changes must still fetch immediately (skip must not swallow them).
-      if (!contextChanged || isFirstContext) {
+      if (currentContextUsesBootstrapList && (!contextChanged || isFirstContext)) {
         lastListRefreshContextKeyRef.current = nextContextKey;
         return;
       }
@@ -37,5 +38,5 @@ export default function useMailListAccessRefresh({
     // refreshList identity churn was re-firing full pulls and freezing mailbox switches,
     // but omitting the list context entirely broke Sent/Drafts/etc. folder changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailAccessReady, currentListContextKey]);
+  }, [mailAccessReady, currentListContextKey, currentContextUsesBootstrapList]);
 }

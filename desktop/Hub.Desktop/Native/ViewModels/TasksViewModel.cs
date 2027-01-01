@@ -43,6 +43,7 @@ public sealed class TasksViewModel : ObservableObject
     private bool _permissionsLoaded;
     private bool _canCreateTasks;
     private bool _createDirectoriesLoaded;
+    private bool _canReadConstruction;
     private List<HubTaskProject>? _createProjects;
     private List<HubTaskUserItem>? _createControllers;
     private List<HubTaskObject>? _createObjects;
@@ -498,6 +499,7 @@ public sealed class TasksViewModel : ObservableObject
         {
             var user = await _api.GetCurrentUserAsync(cancellationToken);
             var isAdmin = string.Equals(user.Role?.Trim(), "admin", StringComparison.OrdinalIgnoreCase);
+            _canReadConstruction = isAdmin || user.Permissions?.Contains("construction.read") == true;
             CanCreateTasks = isAdmin
                 || user.Permissions?.Contains("tasks.create") == true
                 || user.Permissions?.Contains("tasks.write") == true;
@@ -634,6 +636,7 @@ public sealed class TasksViewModel : ObservableObject
     /// <summary>Сброс содержимого при выходе из сессии.</summary>
     public void Reset()
     {
+        _canReadConstruction = false;
         _loadEpoch++;
         _realtimeRefreshQueued = false;
         _armedAttachmentDelete = null;
@@ -810,7 +813,19 @@ public sealed class TasksViewModel : ObservableObject
         var projects = await _api.GetTaskProjectsAsync(cancellationToken);
         var controllers = await _api.GetTaskControllersAsync(cancellationToken);
         var objects = await _api.GetTaskObjectsAsync(null, cancellationToken);
-        _createProjects = [.. projects.Items ?? []];
+        _createProjects = (projects.Items ?? []).Where(p => p.Id?.StartsWith("bsbf:", StringComparison.Ordinal) != true).ToList();
+        if (_canReadConstruction)
+        {
+            try
+            {
+                var sites = await _api.GetConstructionTaskProjectsAsync(cancellationToken);
+                _createProjects.AddRange((sites.Items ?? []).Where(p => p.SiteName is not null));
+            }
+            catch (Exception ex) when (ex is HubApiException or System.Net.Http.HttpRequestException)
+            {
+                // Ordinary projects are independent of 1C availability.
+            }
+        }
         _createControllers = [.. controllers.Items ?? []];
         _createObjects = [.. objects.Items ?? []];
         _createDirectoriesLoaded = true;

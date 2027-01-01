@@ -1,8 +1,12 @@
 import apiClient from './http';
+import { WAREHOUSE_1C_QUERY_TIMEOUT_MS } from './warehouse1c';
+
+export const constructionOptions = projectId => String(projectId || '').startsWith('bsbf:')
+  ? [{ timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS }] : [];
 
 export const hubTasksAPI = {
-  getTasks: async (params = {}) => {
-    const response = await apiClient.get('/hub/tasks', { params });
+  getTasks: async (params = {}, { signal } = {}) => {
+    const response = await apiClient.get('/hub/tasks', { params, signal });
     return response.data;
   },
 
@@ -17,12 +21,12 @@ export const hubTasksAPI = {
    * @param {number[]} [payload.observer_user_ids]
    */
   createTask: async (payload) => {
-    const response = await apiClient.post('/hub/tasks', payload);
+    const response = await apiClient.post('/hub/tasks', payload, ...constructionOptions(payload?.project_id));
     return response.data;
   },
 
   createTaskFromMessage: async (payload) => {
-    const response = await apiClient.post('/hub/tasks/from-message', payload);
+    const response = await apiClient.post('/hub/tasks/from-message', payload, ...constructionOptions(payload?.project_id));
     return response.data;
   },
 
@@ -32,7 +36,7 @@ export const hubTasksAPI = {
    * @param {number[]} [payload.observer_user_ids]
    */
   updateTask: async (taskId, payload) => {
-    const response = await apiClient.patch(`/hub/tasks/${encodeURIComponent(taskId)}`, payload);
+    const response = await apiClient.patch(`/hub/tasks/${encodeURIComponent(taskId)}`, payload, ...constructionOptions(payload?.project_id));
     return response.data;
   },
 

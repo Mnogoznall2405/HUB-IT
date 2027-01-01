@@ -75,10 +75,16 @@ class _FakeInspector:
 
 
 def _complete_hub_columns() -> dict[str, set[str]]:
-    return {
-        table_name: set(columns)
-        for table_name, columns in hub_service_module._HUB_REQUIRED_COLUMNS.items()
+    from backend.appdb.models import HubTaskDeadlineLog
+
+    columns = {
+        table_name: set(required)
+        for table_name, required in hub_service_module._HUB_REQUIRED_COLUMNS.items()
     }
+    # Migration 0193 added a required table with a table-only startup check.
+    log = HubTaskDeadlineLog.__table__
+    columns[log.name] = set(log.columns.keys())
+    return columns
 
 
 def _complete_hub_indexes() -> dict[str, set[str]]:
@@ -116,16 +122,21 @@ def test_hub_service_production_postgres_verifies_migrated_schema(monkeypatch):
     assert init_calls == ["postgresql://hub-prod"]
 
 
-def test_hub_service_production_postgres_rejects_incomplete_schema(monkeypatch):
+@pytest.mark.parametrize("missing", ["hub_tasks.visibility_scope", "hub_task_deadline_log"])
+def test_hub_service_production_postgres_rejects_incomplete_schema(monkeypatch, missing):
     columns_by_table = _complete_hub_columns()
-    columns_by_table["hub_tasks"].remove("visibility_scope")
+    table, _, column = missing.partition(".")
+    if column:
+        columns_by_table[table].remove(column)
+    else:
+        del columns_by_table[table]
     inspector = _FakeInspector(
         columns_by_table=columns_by_table,
         indexes_by_table=_complete_hub_indexes(),
     )
     _configure_production_hub_schema_guard(monkeypatch, inspector)
 
-    with pytest.raises(hub_service_module.HubSchemaConfigurationError, match="hub_tasks.visibility_scope"):
+    with pytest.raises(hub_service_module.HubSchemaConfigurationError, match=missing):
         hub_service_module.HubService(database_url="postgresql://hub-prod")
 
 

@@ -44,7 +44,8 @@ import { passwordsAPI } from '../api/passwords';
 import { settingsAPI } from '../api/settings';
 import { useAuth } from '../contexts/AuthContext';
 import { useConfirmDialog } from '../components/feedback/ConfirmDialogProvider';
-import { setBranchForDatabase } from './database/databaseBranchPreferences';
+import { captureBrowserAccountSession } from '../lib/browserAccountSession';
+import { schedulePersistBranchFilters, setBranchForDatabase } from './database/databaseBranchPreferences';
 import {
   LEVEL_LABELS,
   SECTION_LABELS,
@@ -732,16 +733,23 @@ function InventoryTab({ objectRef }) {
 
   // Полный «Инвентарь» открывается уже на базе и филиале этого объекта (тот же выбор, что делается руками).
   const openInInventory = useCallback(async () => {
+    const session = captureBrowserAccountSession();
     setOpening(true);
     setOpenError('');
     try {
       await databaseAPI.switchDatabase(state.databaseId);
+      if (!session.isCurrent()) return;
       localStorage.setItem('selected_database', state.databaseId);
       setBranchForDatabase(state.databaseId, state.branchName);
-      await settingsAPI.updateMySettings({ database_branch_filters: { [state.databaseId]: state.branchName } }).catch(() => {});
+      // The local selection is ready. Don't delay the switch event or navigation
+      // behind a slow preferences write for a previous catalogue.
+      void schedulePersistBranchFilters(
+        settingsAPI.updateMySettings, { [state.databaseId]: state.branchName }, { immediate: true },
+      );
       window.dispatchEvent(new CustomEvent('database-changed', { detail: { databaseId: state.databaseId } }));
       navigate('/database');
     } catch (requestError) {
+      if (!session.isCurrent()) return;
       setOpenError(getItObjectsErrorMessage(requestError, 'Не удалось открыть Инвентарь'));
       setOpening(false);
     }

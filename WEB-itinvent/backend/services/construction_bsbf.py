@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from itertools import count
+from time import perf_counter
 
 from backend.services.construction_approvals import approval_summary, load_approvals
+from backend.services.construction_management_service import normalize_construction_group_ref
 from backend.services.inventory_1c_serial import PROJECT_ROOTS
 from backend.services.warehouse_1c_bsbf import bsbf_service
 from backend.services.warehouse_1c_construction import (
@@ -88,7 +91,22 @@ def build_sites(rows, folders, *, window_from=None, history=()):
     return snapshot
 
 
-def load_sites(c):
+def _project_links(c):
+    # The annual summary window must never expire a project's work journal.
+    old = _execute_rows(c, """
+ВЫБРАТЬ РАЗЛИЧНЫЕ З.ЗСГП_Проект КАК Проект1,
+    З.ЗСГП_Проект.Наименование КАК ИмяПроекта, З.Склад.Родитель.Код КАК Род
+ИЗ Документ.бит_стр_ЗаявкаНаМПЗ КАК З
+ГДЕ НЕ З.ПометкаУдаления
+""", {})
+    history = []
+    while old.Next():
+        history.append({"group_ref": _ref_uuid(c, old.Проект1),
+                        "group_name": str(old.ИмяПроекта or "").strip(), "parent": str(old.Род or "").strip()})
+    return history
+
+
+def load_sites(c, *, projects_only=False):
     selection = _execute_rows(c, """
 ВЫБРАТЬ С.Код КАК КодС, С.Наименование КАК ИмяС, С.Родитель.Код КАК Род
 ИЗ Справочник.Склады КАК С ГДЕ НЕ С.ПометкаУдаления И С.ЭтоГруппа
@@ -96,6 +114,8 @@ def load_sites(c):
     folders = {}
     while selection.Next():
         folders[str(selection.КодС).strip()] = (str(selection.Род or "").strip(), str(selection.ИмяС).strip())
+    if projects_only:
+        return build_sites([], folders, history=_project_links(c))
     start = datetime.combine(datetime.now().date() - timedelta(days=CONSTRUCTION_WINDOW_DAYS), datetime.min.time())
     r = _execute_rows(c, f"""
 ВЫБРАТЬ ПЕРВЫЕ {CONSTRUCTION_SCAN_MAX}
@@ -126,18 +146,7 @@ def load_sites(c):
             "comment": _text(c, r.Комментарий), "incoming_date": _iso_datetime(r.ВхДата),
             "created_at": _iso_datetime(r.Создан),
         })
-    # The annual summary window must never expire a project's work journal.
-    old = _execute_rows(c, """
-ВЫБРАТЬ РАЗЛИЧНЫЕ З.ЗСГП_Проект КАК Проект1,
-    З.ЗСГП_Проект.Наименование КАК ИмяПроекта, З.Склад.Родитель.Код КАК Род
-ИЗ Документ.бит_стр_ЗаявкаНаМПЗ КАК З
-ГДЕ НЕ З.ПометкаУдаления
-""", {})
-    history = []
-    while old.Next():
-        history.append({"group_ref": _ref_uuid(c, old.Проект1),
-                        "group_name": str(old.ИмяПроекта or "").strip(), "parent": str(old.Род or "").strip()})
-    snapshot = build_sites(rows, folders, window_from=start.date(), history=history)
+    snapshot = build_sites(rows, folders, window_from=start.date(), history=_project_links(c))
     snapshot["rows"] = rows
     return snapshot
 
@@ -173,6 +182,10 @@ def _load_bsbf_reserves(connection, references):
 
 def read_bsbf(c, payload):
     if "headers" not in payload:
+        if payload.get("projects_only") is True:
+            started = perf_counter()
+            catalog = load_sites(c, projects_only=True)
+            return {"items": catalog["items"], "query_ms": (perf_counter() - started) * 1000}
         return load_sites(c)
     headers = payload["headers"]
     references = [bsbf_service._rebuild_document_ref(c, REQUEST_DOCUMENT, row["request_ref"])
@@ -215,24 +228,83 @@ def _load(_):
     return data
 
 
+def _load_task_catalog(_):
+    started = perf_counter()
+    catalog = _read({"projects_only": True})
+    logging.getLogger(__name__).info(
+        "bsbf_task_catalog query_ms=%.1f total_ms=%.1f",
+        catalog["query_ms"], (perf_counter() - started) * 1000,
+    )
+    return catalog
+
+
+# Keep the lightweight directory isolated from the request and approval cache.
+task_catalog = ConstructionSnapshotStore(loader=_load_task_catalog)
 portfolio = ConstructionSnapshotStore(loader=_load)
 _approval_reads = count(1)
 
 
-def current_sites():
-    data, _ = portfolio.get(None)
+def _task_sites():
+    data = portfolio.peek_fresh()
+    if data is not None:
+        return data
+    try:
+        data, cache = task_catalog.get(None)
+    except Warehouse1CQueryError:
+        # A first compact read can fail after the full snapshot has expired.
+        _, previous = portfolio.last_success()
+        if previous is None:
+            raise
+        return previous
+    if cache["state"] == "stale":
+        # Both views describe the same GUIDs. Falling back to an older compact
+        # list would undo renames or resurrect a project removed by a full refresh.
+        full_at, full = portfolio.last_success()
+        compact_at, compact = task_catalog.last_success()
+        return full if full_at >= compact_at else compact
+    return data
+
+
+def current_sites(*, projects_only=False):
+    data = _task_sites() if projects_only else portfolio.get(None)[0]
     return {i["object_ref"]: i for i in data["items"] if i["kind"] == "project"}
 
 
+class ConstructionScopeNotFound(LookupError):
+    """The requested site or project is not present in the BSBF portfolio."""
+
+
+def _request_groups(data, site_id, group_refs, whole_site):
+    site = next((item for item in data["items"]
+                 if item["kind"] == "project" and item["object_ref"] == site_id), None)
+    if not site:
+        raise ConstructionScopeNotFound("Площадка не найдена")
+    if whole_site:
+        return site["source_groups"]
+    try:
+        refs = {normalize_construction_group_ref(ref) for ref in group_refs}
+    except ValueError as exc:
+        raise Warehouse1CValidationError(str(exc)) from exc
+    groups = [group for group in site["source_groups"] if group["group_ref"] in refs]
+    if not refs or {group["group_ref"] for group in groups} != refs:
+        raise ConstructionScopeNotFound("Направление не найдено в объекте")
+    return groups
+
+
 def _requests(site_id, group_refs, refresh, filters, request_ref=None, whole_site=False):
+    # Only the selected snapshot may authorize rows. A previous in-memory
+    # version distinguishes a changed site on manual refresh from a bad URL.
+    previous = portfolio.peek_fresh() if refresh else None
     data, cache = portfolio.get(None, force_refresh=refresh)
-    site = next((i for i in data["items"] if i["object_ref"] == site_id), None)
-    if site and whole_site:
-        group_refs = [g["group_ref"] for g in site["source_groups"]]
-    if not site or not set(group_refs).issubset(g["group_ref"] for g in site["source_groups"]):
-        raise Warehouse1CValidationError("Состав площадки изменился. Обновите карточку.")
-    groups = [g for g in site["source_groups"] if g["group_ref"] in group_refs]
-    rows = [r for r in data["rows"] if r["group_ref"] in group_refs]
+    try:
+        groups = _request_groups(data, site_id, group_refs, whole_site)
+    except ConstructionScopeNotFound as exc:
+        if previous is None or previous is data:
+            raise
+        _request_groups(previous, site_id, group_refs, whole_site)
+        raise Warehouse1CValidationError("Состав площадки изменился. Обновите карточку.") from exc
+    owned = {group["group_ref"] for group in groups}
+    rows = [r for r in data["rows"] if r["group_ref"] in owned]
     if request_ref is not None:
         row = next((r for r in rows if r["request_ref"] == request_ref.lower()), None)
         if row is None:
@@ -272,17 +344,27 @@ def _requests(site_id, group_refs, refresh, filters, request_ref=None, whole_sit
     }, cache, **filters)
 
 
+def project_groups(source_groups, managed):
+    """Match HUB settings by project GUID, keeping fresh 1C names and counts."""
+    settings = {g["group_ref"]: g for g in managed.get("groups", [])}
+    return [{**group,
+             "chief_engineer": settings.get(group["group_ref"], {}).get("chief_engineer"),
+             "handed_over": settings.get(group["group_ref"], {}).get("handed_over", False)}
+            for group in source_groups]
+
+
 class ConstructionBSBF:
     async def get_construction_objects(self, *, managed_objects, **filters):
         try:
             page = await asyncio.to_thread(query_construction_objects, None, snapshot_store=portfolio, **filters)
         except ValueError as exc:
             raise Warehouse1CValidationError(str(exc)) from exc
-        teams = {m["id"]: m["team"] for m in managed_objects if m["id"].startswith("bsbf-")}
+        teams = {m["id"]: m for m in managed_objects if m["id"].startswith("bsbf-")}
         for item in page["items"]:
             ref = item["object_ref"]
             if ref in teams:
-                item.update(managed=True, managed_object_id=ref, team=teams[ref])
+                item.update(managed=True, managed_object_id=ref, team=teams[ref]["team"],
+                            source_groups=project_groups(item["source_groups"], teams[ref]))
         return page
 
     async def get_construction_object_requests(self, *, site_id, group_refs, refresh, whole_site=False, **filters):
@@ -291,8 +373,8 @@ class ConstructionBSBF:
         except ValueError as exc:
             raise Warehouse1CValidationError(str(exc)) from exc
 
-    async def get_construction_object_request_detail(self, *, site_id, group_refs, request_ref):
-        return await asyncio.to_thread(_requests, site_id, group_refs, False, {}, request_ref)
+    async def get_construction_object_request_detail(self, *, site_id, group_refs, request_ref, whole_site=False):
+        return await asyncio.to_thread(_requests, site_id, group_refs, False, {}, request_ref, whole_site=whole_site)
 
 
 construction_bsbf = ConstructionBSBF()

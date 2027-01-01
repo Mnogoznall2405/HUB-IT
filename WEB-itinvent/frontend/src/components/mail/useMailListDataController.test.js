@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearSWRCache, setSWRCache } from '../../lib/swrCache';
+import { clearSWRCache, peekSWRCache, setSWRCache } from '../../lib/swrCache';
 import {
   buildMailBootstrapCacheKey,
   buildMailFolderSummaryCacheKey,
@@ -98,7 +98,7 @@ const renderController = (options = {}) => {
     ...(options.initialState || {}),
   };
 
-  return renderHook(() => {
+  return renderHook((overrides) => {
     const [folderSummary, setFolderSummary] = useState(initialState.folderSummary);
     const [folderTree, setFolderTree] = useState(initialState.folderTree);
     const [listData, setListData] = useState(initialState.listData);
@@ -136,6 +136,7 @@ const renderController = (options = {}) => {
     const controller = useMailListDataController({
       ...props,
       mailCacheScope: cacheScope,
+      ...overrides,
       listData,
       loadingMore,
       refs: {
@@ -485,6 +486,52 @@ describe('useMailListDataController', () => {
     expect(result.current.state.folderTree).toEqual(initialFolderTree);
   });
 
+  it('does not let a previous mailbox action cancel the current bootstrap to refresh old counts', async () => {
+    let finishBootstrap;
+    const mailAPI = createMailAPI({
+      getBootstrap: vi.fn(() => new Promise(resolve => { finishBootstrap = resolve; })),
+    });
+    const { result, rerender } = renderController({ mailAPI });
+    const oldRefresh = result.current.controller.refreshFolderSummary;
+    rerender({ activeMailboxId: 'mailbox-2', mailCacheScope: 'mailbox-2' });
+    let bootstrap;
+    await act(async () => { bootstrap = result.current.controller.refreshBootstrap({ force: true }); });
+    const signal = mailAPI.getBootstrap.mock.calls[0][1].signal;
+    await act(async () => { await oldRefresh({ force: true }); });
+    expect(signal.aborted).toBe(false);
+    expect(mailAPI.getFolderSummary).not.toHaveBeenCalled();
+    await act(async () => {
+      finishBootstrap({ selected_mailbox: { id: 'mailbox-2' }, folder_summary: { inbox: { unread: 2 } } });
+      await bootstrap;
+    });
+    expect(result.current.state.folderSummary.inbox.unread).toBe(2);
+  });
+
+  it.each(['success', 'failure'])('ignores a late folder summary %s after a mailbox change', async (outcome) => {
+    let finishOld;
+    const mailAPI = createMailAPI({
+      getFolderSummary: vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finishOld = () => outcome === 'success'
+            ? resolve({ items: { inbox: { unread: 99 } } })
+            : reject({ response: { status: 401 } });
+        }))
+        .mockResolvedValueOnce({ items: { inbox: { unread: 2 } } }),
+    });
+    const { result, rerender } = renderController({ mailAPI });
+    let old;
+    await act(async () => { old = result.current.controller.refreshFolderSummary({ force: true }); });
+    rerender({
+      activeMailboxId: 'mailbox-2', mailCacheScope: 'mailbox-2',
+      currentFolderSummaryCacheKey: buildMailFolderSummaryCacheKey({ scope: 'mailbox-2' }),
+    });
+    await act(async () => { await result.current.controller.refreshFolderSummary({ force: true }); });
+    await act(async () => { finishOld(); await old; });
+    expect(result.current.state.folderSummary).toEqual({ inbox: { unread: 2 } });
+    expect(result.current.props.persistRecentBootstrapSnapshot).toHaveBeenCalledTimes(1);
+    expect(result.current.props.handleMailCredentialsRequired).not.toHaveBeenCalled();
+  });
+
   it('loads more messages with append offset and appends the response', async () => {
     const initialList = {
       items: [createMessage('msg-1')],
@@ -530,6 +577,143 @@ describe('useMailListDataController', () => {
       createMessage('msg-2'),
     ]);
     expect(result.current.state.loadingMore).toBe(false);
+  });
+
+  it.each([
+    ['mailbox-1', 'sent'],
+    ['mailbox-2', 'inbox'],
+  ])('discards late pagination and keeps the next page available after switching to %s/%s', async (scope, folder) => {
+    let finishOldPage;
+    const firstPage = (id) => ({
+      items: [createMessage(id)], total: 2, limit: 1, has_more: true, append_offset: 1,
+    });
+    const mailAPI = createMailAPI({
+      getMessages: vi.fn()
+        .mockImplementationOnce(() => new Promise((resolve) => { finishOldPage = resolve; }))
+        .mockResolvedValueOnce(firstPage('new-head'))
+        .mockResolvedValueOnce({ items: [createMessage('new-tail')], total: 2 }),
+    });
+    const { result, rerender } = renderController({
+      mailAPI,
+      initialState: { listData: firstPage('old-head') },
+    });
+    const oldKey = result.current.props.currentListCacheKey;
+    let pending;
+    await act(async () => { pending = result.current.controller.loadMoreMessages(); });
+    expect(result.current.state.loadingMore).toBe(true);
+
+    const next = buildMailListRequestContext({ scope, folder, viewMode: 'messages' });
+    rerender({
+      folder,
+      activeMailboxId: scope,
+      mailCacheScope: scope,
+      currentListCacheKey: next.cacheKey,
+      currentListContextKey: next.contextKey,
+      currentListParams: next.params,
+      withActiveMailboxParams: (params) => ({ ...params, mailbox_id: scope }),
+    });
+    await act(async () => { await result.current.controller.refreshList({ force: true }); });
+    await act(async () => {
+      finishOldPage({ items: [createMessage('old-tail')], total: 2 });
+      await pending;
+    });
+
+    expect(result.current.state.listData.items).toEqual([createMessage('new-head')]);
+    expect(result.current.state.loadingMore).toBe(false);
+    expect(mailAPI.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(peekSWRCache(oldKey)).toBeNull();
+    expect(result.current.props.persistRecentListSnapshot).toHaveBeenCalledTimes(1);
+    await act(async () => { await result.current.controller.loadMoreMessages(); });
+    expect(mailAPI.getMessages.mock.calls[2][0]).toMatchObject({ mailbox_id: scope, folder, offset: 1 });
+    expect(result.current.state.listData.items.map(({ id }) => id)).toEqual(['new-head', 'new-tail']);
+  });
+
+  it('ignores the captured inbox refresh after the active folder has changed', async () => {
+    const mailAPI = createMailAPI({
+      getMessages: vi.fn(async ({ folder }) => ({ items: [createMessage(folder)] })),
+    });
+    const { result, rerender } = renderController({ mailAPI });
+    const oldRefresh = result.current.controller.refreshList;
+    const sent = buildMailListRequestContext({ scope: 'mailbox-1', folder: 'sent' });
+    rerender({
+      folder: 'sent',
+      currentListCacheKey: sent.cacheKey,
+      currentListContextKey: sent.contextKey,
+      currentListParams: sent.params,
+    });
+    await act(async () => { await result.current.controller.refreshList({ force: true }); });
+    await act(async () => { await oldRefresh({ silent: true, force: true }); });
+    expect(result.current.state.listData.items.map(item => item.id)).toEqual(['sent']);
+    expect(mailAPI.getMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a late page failure while the next mailbox waits for access', async () => {
+    let failPage;
+    const mailAPI = createMailAPI({
+      getMessages: vi.fn(() => new Promise((_, reject) => { failPage = reject; })),
+    });
+    const { result, rerender } = renderController({
+      mailAPI,
+      initialState: { listData: { items: [createMessage('old-head')], has_more: true, append_offset: 1 } },
+    });
+    let pending;
+    await act(async () => { pending = result.current.controller.loadMoreMessages(); });
+    rerender({ mailCacheScope: 'mailbox-2', activeMailboxId: 'mailbox-2', mailAccessReady: false });
+    await act(async () => {
+      failPage(new Error('offline'));
+      await pending;
+    });
+
+    expect(result.current.props.handleMailCredentialsRequired).not.toHaveBeenCalled();
+    expect(result.current.props.setError).not.toHaveBeenCalled();
+    expect(mailAPI.getMessages.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(result.current.state.loadingMore).toBe(false);
+  });
+
+  it.each([1000, 46000])('preserves cache age and only revalidates stale lists at age %i ms', async (age) => {
+    let finishLive;
+    const mailAPI = createMailAPI({
+      getMessages: vi.fn(() => new Promise((resolve) => { finishLive = resolve; })),
+    });
+    const { result } = renderController({ mailAPI });
+    const { currentListCacheKey, persistRecentListSnapshot, resolveListDataReadStateOverrides } = result.current.props;
+    const savedAt = Date.now() - age;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(savedAt);
+    try {
+      setSWRCache(currentListCacheKey, { items: [createMessage('cached')], total: 1 });
+    } finally {
+      clock.mockRestore();
+    }
+
+    await act(async () => { await result.current.controller.refreshList(); });
+    expect(result.current.state.listData.items).toEqual([createMessage('cached')]);
+    expect(peekSWRCache(currentListCacheKey).updatedAt).toBe(savedAt);
+    expect(persistRecentListSnapshot).not.toHaveBeenCalled();
+    expect(resolveListDataReadStateOverrides).toHaveBeenCalledTimes(1);
+    if (age === 1000) {
+      expect(mailAPI.getMessages).not.toHaveBeenCalled();
+      return;
+    }
+    expect(mailAPI.getMessages).toHaveBeenCalledTimes(1);
+    await act(async () => { finishLive({ items: [createMessage('fresh')], total: 1 }); });
+    expect(result.current.state.listData.items).toEqual([createMessage('fresh')]);
+    expect(peekSWRCache(currentListCacheKey).data.items).toEqual([createMessage('fresh')]);
+    expect(persistRecentListSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps visible rows through an empty silent revalidation and the following cache read', async () => {
+    const listData = { items: [createMessage('visible')], total: 1 };
+    const { result } = renderController({
+      props: { mailSwrStaleTimeMs: -1 },
+      initialState: { listData },
+    });
+    setSWRCache(result.current.props.currentListCacheKey, listData);
+    await act(async () => { await result.current.controller.refreshList({ silent: true }); });
+    expect(result.current.props.mailAPI.getMessages).toHaveBeenCalledTimes(1);
+    expect(result.current.state.listData.items).toEqual(listData.items);
+    await act(async () => { await result.current.controller.refreshList({ silent: true }); });
+    expect(result.current.state.listData.items).toEqual(listData.items);
+    expect(result.current.props.persistRecentListSnapshot).not.toHaveBeenCalled();
   });
 
   it('replaces a hydrated expanded list before continuing pagination', async () => {

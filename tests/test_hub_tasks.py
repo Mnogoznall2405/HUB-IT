@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier, Event, local
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -1205,6 +1208,219 @@ def test_task_comment_summary_unread_seen_and_notifications(task_env):
 
     set_user(4)
     assert client.post(f"/hub/tasks/{task_id}/comments/mark-seen").status_code == 403
+
+
+def test_task_comment_acknowledgement_does_not_consume_a_newer_comment(task_env):
+    client = task_env["client"]
+    set_user = task_env["set_user"]
+    task_id = _create_task(client, title="Delayed comments panel")["id"]
+    path = f"/hub/tasks/{task_id}/comments"
+
+    set_user(2)
+    assert client.post(path, json={"body": "Shown"}).status_code == 200
+    set_user(1)
+    shown = client.get(path).json()["items"][-1]
+    set_user(2)
+    later = client.post(path, json={"body": "Arrived while opening"}).json()
+
+    def acknowledge(comment_id):
+        return client.post(f"{path}/mark-seen", params={"last_comment_id": comment_id})
+
+    def unread_notifications():
+        items = client.get("/hub/notifications/poll", params={"unread_only": True}).json()["items"]
+        return [row for row in items if row["entity_id"] == task_id and row["event_type"] == "task.comment_added"]
+
+    set_user(4)
+    assert acknowledge(shown["id"]).status_code == 403
+    set_user(1)
+    stale = acknowledge(shown["id"])
+    assert stale.status_code == 200
+    assert stale.json()["has_unread_comments"] is True
+    assert any("Arrived while opening" in row["body"] for row in unread_notifications())
+    assert client.get("/hub/notifications/unread-counts").json()["tasks_with_unread_comments"] == 1
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(acknowledge, [later["id"], shown["id"], later["id"]]))
+    assert all(result.status_code == 200 for result in results)
+    assert acknowledge(shown["id"]).json()["has_unread_comments"] is False
+    assert not unread_notifications()
+    assert client.get("/hub/notifications/unread-counts").json()["tasks_with_unread_comments"] == 0
+
+
+def test_notifications_parallel_cold_reads_share_counts(task_env, monkeypatch):
+    service, client = task_env["service"], task_env["client"]
+    _create_task(client)
+    task_env["set_user"](2)
+    sql = []
+    connect = service._connect
+
+    def traced_connection():
+        conn = connect()
+        conn.set_trace_callback(sql.append)
+        return conn
+
+    monkeypatch.setattr(service, "_connect", traced_connection)
+    paths = ["/hub/notifications/poll", "/hub/notifications/unread-counts"] * 4
+    ready = Barrier(len(paths), timeout=10)
+    original = service._unread_counts_cache_bucket
+    request = local()
+
+    def concurrent_start():
+        if not getattr(request, "started", False):
+            request.started = True
+            ready.wait()
+        return original()
+
+    monkeypatch.setattr(service, "_unread_counts_cache_bucket", concurrent_start)
+    with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+        responses = list(pool.map(client.get, paths))
+    for response in responses:
+        assert response.status_code == 200
+        payload = response.json()
+        counts = payload.get("unread_counts", payload)
+        assert counts["tasks_assignee_open"] == 1
+        assert counts["notifications_unread_total"] > 0
+    selects = [s.lower() for s in sql if s.lstrip().upper().startswith("SELECT")]
+    aggregates = [s for s in selects if "as tasks_open_total" in s]
+    assert len(aggregates) == 1, (len(aggregates), len(selects))
+    announcement_reads = [s for s in selects if "from hub_announcements" in s]
+    assert len(announcement_reads) == 1 and "body" not in announcement_reads[0]
+
+
+@pytest.mark.parametrize("endpoint", ["notifications/unread-counts", "notifications/poll", "dashboard"])
+def test_notifications_late_read_cannot_repopulate_invalidated_cache(task_env, monkeypatch, endpoint):
+    service, client = task_env["service"], task_env["client"]
+    _create_task(client)
+    task_env["set_user"](2)
+    if endpoint == "dashboard":
+        from backend.services.employee_absence_service import employee_absence_service
+        monkeypatch.setattr(employee_absence_service, "dashboard_embed", lambda **_: {"count": 0, "items": []})
+    ready, release = Event(), Event()
+    request = local()
+    metrics, db_conn = service._compute_task_hub_unread_metrics, service._db_conn
+
+    def track_metrics(*args, **kwargs):
+        request.counts = True
+        return metrics(*args, **kwargs)
+
+    @contextmanager
+    def pause_after_sql(**kwargs):
+        with db_conn(**kwargs) as conn:
+            yield conn
+        if getattr(request, "counts", False) and not ready.is_set():
+            ready.set()
+            assert release.wait(10)
+
+    monkeypatch.setattr(service, "_compute_task_hub_unread_metrics", track_metrics)
+    monkeypatch.setattr(service, "_db_conn", pause_after_sql)
+    path = "/hub/" + endpoint
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        old = pool.submit(client.get, path)
+        try:
+            assert ready.wait(10)
+            assert client.post("/hub/notifications/read-all").status_code == 200
+            assert client.get("/hub/notifications/unread-counts").json()["notifications_unread_total"] == 0
+        finally:
+            release.set()
+        assert old.result().status_code == 200
+    payload = client.get(path).json()
+    assert payload.get("unread_counts", payload)["notifications_unread_total"] == 0
+    if endpoint == "notifications/poll":
+        assert not any(row["unread"] for row in payload["items"])
+    assert client.get("/hub/notifications/unread-counts").json()["notifications_unread_total"] == 0
+
+
+def test_notifications_other_user_can_read_while_count_fails_then_retry(task_env, monkeypatch):
+    service = task_env["service"]
+    _create_task(task_env["client"])
+    ready, joined, release = Event(), Event(), Event()
+    db_conn = service._db_conn
+
+    class ObservedRead(hub_service_module.Future):
+        def result(self, timeout=None):
+            joined.set()
+            return super().result(timeout=timeout)
+
+    @contextmanager
+    def fail_first(**kwargs):
+        if not ready.is_set():
+            ready.set()
+            assert release.wait(10)
+            raise RuntimeError("count unavailable")
+        with db_conn(**kwargs) as conn:
+            yield conn
+
+    monkeypatch.setattr(hub_service_module, "Future", ObservedRead)
+    monkeypatch.setattr(service, "_db_conn", fail_first)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        failed = pool.submit(service.get_unread_counts, user_id=2)
+        try:
+            assert ready.wait(10)
+            waiting = pool.submit(service.poll_notifications, user_id=2)
+            assert joined.wait(5)
+            other = pool.submit(service.get_unread_counts, user_id=4)
+            assert other.result(timeout=5)["tasks_assignee_open"] == 0
+        finally:
+            release.set()
+        for read in (failed, waiting):
+            with pytest.raises(RuntimeError, match="count unavailable"):
+                read.result(timeout=5)
+    assert service.poll_notifications(user_id=2)["unread_counts"]["tasks_assignee_open"] == 1
+
+
+def test_notifications_flag_change_does_not_cache_hidden_chat_in_old_scope(task_env, monkeypatch):
+    from backend.chat import hub_bell_events
+    from backend.services.employee_absence_service import employee_absence_service
+
+    service, client = task_env["service"], task_env["client"]
+    monkeypatch.setattr(employee_absence_service, "dashboard_embed", lambda **_: {"count": 0, "items": []})
+    service.create_notifications_batch([
+        dict(recipient_user_id=1, title="Chat", event_type=event, entity_type="chat", entity_id="thread")
+        for event in ("chat.message_received", "chat.mention")
+    ])
+    visible = False
+    monkeypatch.setattr(hub_bell_events, "hub_ordinary_read_visible", lambda: visible)
+    db_conn = service._db_conn
+
+    @contextmanager
+    def switch_before_query(**kwargs):
+        nonlocal visible
+        visible = True
+        with db_conn(**kwargs) as conn:
+            yield conn
+
+    with monkeypatch.context() as change:
+        change.setattr(service, "_db_conn", switch_before_query)
+        client.get("/hub/notifications/poll").raise_for_status()
+    for visible, expected in [(True, 2), (False, 1)]:
+        poll = client.get("/hub/notifications/poll").json()
+        assert len(poll["items"]) == expected
+        assert poll["hub_chat_ordinary"]["ordinary_read_visible"] is visible
+        assert poll["unread_counts"]["notifications_unread_total"] == expected
+        assert client.get("/hub/dashboard").json()["unread_counts"]["notifications_unread_total"] == expected
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_notifications_committed_before_realtime_refresh(task_env, monkeypatch, batch):
+    from backend.realtime.hub import hub_realtime_publisher
+
+    service = task_env["service"]
+    observed = []
+    monkeypatch.setattr(service, "_build_notification_push_job", lambda **_: None)
+    monkeypatch.setattr(
+        hub_realtime_publisher, "publish_notification",
+        lambda _: observed.append(service.get_unread_counts(user_id=2)["notifications_unread_total"]),
+    )
+    row = dict(recipient_user_id=2, event_type="task.assigned", title="Committed", entity_type="task", entity_id="task")
+    with service._connect() as conn:
+        if batch:
+            service.create_notifications_batch([row], conn=conn, commit_external=False)
+        else:
+            service._create_notification(conn=conn, **row)
+        assert service.get_unread_counts(user_id=2)["notifications_unread_total"] == 0
+        assert observed == []
+        conn.commit()
+    assert observed == [1]
 
 
 def test_notifications_poll_unread_only_excludes_read_items(task_env):

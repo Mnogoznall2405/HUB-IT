@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PreferencesProvider } from '../contexts/PreferencesContext';
 import { clearSWRCache } from '../lib/swrCache';
 import {
   EMPLOYEE_COMPARE_MAX_AGE_MS,
@@ -104,6 +105,8 @@ vi.mock('../api/equipmentSearch', () => ({
   equipmentSearchAPI: mockApi.equipmentSearchAPI,
 }));
 
+vi.mock('../api/settings', () => ({ settingsAPI: mockApi.settingsAPI }));
+
 vi.mock('../api/json_client', () => ({
   default: {},
 }));
@@ -200,7 +203,9 @@ import {
 function renderDatabase(initialEntry = '/database') {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
-      <Database />
+      <PreferencesProvider>
+        <Database />
+      </PreferencesProvider>
     </MemoryRouter>,
   );
 }
@@ -268,6 +273,7 @@ beforeEach(() => {
   });
   mockApi.databaseAPI.getAvailableDatabases.mockResolvedValue([
     { id: 'main', name: 'Основная база' },
+    { id: 'archive', name: 'Archive' },
   ]);
   mockApi.databaseAPI.switchDatabase.mockImplementation(async (databaseId) => ({
     success: true,

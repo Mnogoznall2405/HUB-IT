@@ -71,6 +71,7 @@ def _dispatch_read(service, operation, payload):
                 text=str(payload.get("text") or ""),
                 limit=payload.get("limit"),
                 include_meta=bool(payload.get("include_meta")),
+                include_aggregates=payload.get("include_aggregates") is not False,
             )
         )
     if operation == "balances_batch":

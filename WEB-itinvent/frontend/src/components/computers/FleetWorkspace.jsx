@@ -72,6 +72,7 @@ function metricCount(summary, key) {
 
 export default function FleetWorkspace({
   computers,
+  lastUpdatedAt,
   summary,
   catalog,
   summaryLoading,
@@ -448,7 +449,7 @@ export default function FleetWorkspace({
             <>
               {viewMode === 'table' ? (
                 <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
-                  <FleetTable computers={computers} columns={columns} onOpen={onOpen} onOpenSection={onOpenSection} scope={scope} canReadScan={canReadScan} canManageComputers={canManageComputers} />
+                  <FleetTable computers={computers} lastUpdatedAt={lastUpdatedAt} columns={columns} onOpen={onOpen} onOpenSection={onOpenSection} scope={scope} canReadScan={canReadScan} canManageComputers={canManageComputers} />
                 </Paper>
               ) : tiles}
               {searchMeta.has_more ? (

@@ -217,6 +217,50 @@ def test_real_search_filters_counts_and_pagination(client):
     assert client.get("/equipment/search/employee?q=иван").json()["employees"][0]["equipment_count"] == 3
 
 
+def test_employee_pages_preserve_directory_and_count_only_visible_equipment(client, engine, monkeypatch):
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO pilot_import.owners (db_id,owner_no,owner_display_name,owner_dept) VALUES
+                ('C',3,'Иванова','Монтаж'), ('C',2,'Иванова','Монтаж'),
+                ('C',1,NULL,'Монтаж'), ('C',4,'Петров','Монтаж')
+        """))
+        conn.execute(text("""
+            INSERT INTO pilot_import.items (db_id,id,inv_no,ci_type,empl_no,branch_no) VALUES
+                ('C',1,11,1,1,1), ('C',2,NULL,1,1,1), ('C',3,13,4,1,1),
+                ('C',4,14,1,2,2), ('C',5,15,1,3,1), ('C',6,16,1,3,1)
+        """))
+    monkeypatch.setattr(database, "get_all_db_configs", lambda: [{"id": db} for db in ("A", "B", "C")])
+
+    def search(page, q="мОнТаЖ"):
+        response = client.get("/equipment/search/employee", headers={"X-Database-ID": "C"},
+                              params={"q": q, "limit": 2, "page": page})
+        assert response.status_code == 200
+        data = response.json()
+        return (data["total"], data["pages"], data["page"],
+                [(item["owner_no"], item["name"], item["equipment_count"]) for item in data["employees"]])
+
+    assert search(1) == (4, 2, 1, [(1, "", 1), (2, "Иванова", 1)])
+    monkeypatch.setattr(equipment.it_object_branch_scope, "branch_scope", lambda *_: frozenset({1}))
+    assert search(1) == (4, 2, 1, [(1, "", 1), (2, "Иванова", 0)])
+    assert search(2) == (4, 2, 2, [(3, "Иванова", 2), (4, "Петров", 0)])
+    assert search(3) == (4, 2, 3, [])
+    assert search(10**19) == (4, 2, 10**19, [])
+    assert search(1, "Нет совпадений") == (0, 0, 1, [])
+    monkeypatch.setattr(equipment.it_object_branch_scope, "branch_scope", lambda *_: frozenset())
+    assert search(1, "иван") == (2, 1, 1, [(2, "Иванова", 0), (3, "Иванова", 0)])
+
+    # Owner 1 also exists in A and B. An exact duplicate in C repeats only C's visible item.
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO pilot_import.owners (db_id,owner_no,owner_display_name,owner_dept)
+            VALUES ('C',1,NULL,'Монтаж')
+        """))
+    monkeypatch.setattr(equipment.it_object_branch_scope, "branch_scope", lambda *_: frozenset({1}))
+    assert search(1) == (4, 2, 1, [(1, "", 2), (2, "Иванова", 0)])
+    monkeypatch.setattr(equipment.it_object_branch_scope, "branch_scope", lambda *_: frozenset({2}))
+    assert search(1) == (4, 2, 1, [(1, "", 0), (2, "Иванова", 1)])
+
+
 def test_directories_and_legacy_field_names(client):
     assert client.get("/equipment/branches").json()[0]["name"] == "Центр"
     assert client.get("/equipment/branches-list").json()[0]["BRANCH_NAME"] == "Центр"

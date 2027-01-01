@@ -21,6 +21,8 @@ from backend.services.warehouse_1c_service import (
 
 class BsbfInventoryService(Warehouse1CService):
     source_base = "bsbf"
+    # The employee card uses serial-level rows and pagination, never reserve totals.
+    _employee_balance_aggregates = False
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

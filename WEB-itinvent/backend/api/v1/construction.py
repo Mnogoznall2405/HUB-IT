@@ -26,7 +26,7 @@ from backend.services.authorization_service import PERM_CONSTRUCTION_READ, PERM_
 from backend.services.company_structure_service import get_company_structure_service
 from backend.services.construction_management_service import (
     ConstructionObjectConflict,
-    OBJECT_ROLE_KEYS,
+    SITE_ROLE_KEYS,
     get_construction_management_service,
     normalize_construction_group_ref,
 )
@@ -35,7 +35,7 @@ from backend.services.warehouse_1c_service import (
     Warehouse1CQueryError,
     Warehouse1CValidationError,
 )
-from backend.services.construction_bsbf import construction_bsbf, current_sites
+from backend.services.construction_bsbf import ConstructionScopeNotFound, construction_bsbf, current_sites, project_groups
 
 
 router = APIRouter()
@@ -83,13 +83,9 @@ def _resolve_object_detail(object_id: str) -> ConstructionObjectDetail:
         managed = {}
     return ConstructionObjectDetail.model_validate({
         **managed, "id": object_id, "name": site["name"], "managed": bool(managed),
-        "groups": site["source_groups"],
+        "groups": project_groups(site["source_groups"], managed),
         "work_group_refs": [g["group_ref"] for g in managed.get("groups", [])],
     })
-
-
-def _group_refs(detail: ConstructionObjectDetail) -> list[str]:
-    return [item.group_ref for item in detail.groups]
 
 
 def _resolve_direction(object_id: str, group_ref: str) -> tuple[ConstructionObjectDetail, str]:
@@ -106,7 +102,10 @@ def _resolve_direction(object_id: str, group_ref: str) -> tuple[ConstructionObje
 
 def _direction_detail(detail: ConstructionObjectDetail, group_ref: str) -> ConstructionDirectionDetail:
     group = next(item for item in detail.groups if item.group_ref == group_ref)
-    object_history = [item for item in detail.role_history if not item.group_ref]
+    history = [
+        item for item in detail.role_history
+        if item.group_ref == group_ref or (not item.group_ref and item.role_key in SITE_ROLE_KEYS)
+    ]
     return ConstructionDirectionDetail(
         object_id=detail.id,
         object_name=detail.name,
@@ -114,7 +113,9 @@ def _direction_detail(detail: ConstructionObjectDetail, group_ref: str) -> Const
         group_name=group.group_name,
         managed=detail.managed and group_ref in detail.work_group_refs,
         object_team=detail.team,
-        role_history=object_history,
+        role_history=history,
+        chief_engineer=group.chief_engineer,
+        handed_over=group.handed_over,
     )
 
 
@@ -143,7 +144,7 @@ async def _resolve_role_candidates(
     for item in payload.roles:
         if item.role_key in requested:
             raise HTTPException(status_code=400, detail="Одна роль не может быть указана дважды")
-        if item.role_key not in OBJECT_ROLE_KEYS:
+        if item.role_key not in SITE_ROLE_KEYS:
             raise HTTPException(status_code=400, detail=f"Недопустимая роль: {item.role_key}")
         code = str(item.employee_code or "").strip()
         requested[item.role_key] = code or None
@@ -173,6 +174,7 @@ async def _fetch_object_requests(
     cursor: str,
     refresh: bool,
 ) -> ConstructionObjectRequestsResponse:
+    _only_bsbf(site_id)
     try:
         result = await construction_bsbf.get_construction_object_requests(
             whole_site=whole_site,
@@ -190,6 +192,8 @@ async def _fetch_object_requests(
             refresh=refresh,
         )
         return ConstructionObjectRequestsResponse.model_validate(result)
+    except ConstructionScopeNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Warehouse1CCatalogUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Warehouse1CValidationError as exc:
@@ -273,11 +277,10 @@ async def list_construction_object_requests(
     refresh: bool = Query(False),
     _current_user: User = Depends(require_permission(PERM_CONSTRUCTION_READ)),
 ) -> ConstructionObjectRequestsResponse:
-    detail = await run_in_threadpool(_resolve_object_detail, object_id)
     return await _fetch_object_requests(
         whole_site=True,
         site_id=object_id,
-        group_refs=_group_refs(detail),
+        group_refs=[],
         view=view,
         q=q,
         stage=stage,
@@ -310,11 +313,10 @@ async def list_construction_direction_requests(
     refresh: bool = Query(False),
     _current_user: User = Depends(require_permission(PERM_CONSTRUCTION_READ)),
 ) -> ConstructionObjectRequestsResponse:
-    _detail, normalized_group = await run_in_threadpool(_resolve_direction, object_id, group_ref)
     return await _fetch_object_requests(
         whole_site=False,
         site_id=object_id,
-        group_refs=[normalized_group],
+        group_refs=[group_ref],
         view=view,
         q=q,
         stage=stage,
@@ -328,19 +330,17 @@ async def list_construction_direction_requests(
     )
 
 
-@router.get("/objects/{object_id}/requests/{request_ref}", response_model=dict[str, Any])
-async def get_construction_object_request(
-    object_id: str,
-    request_ref: str,
-    _current_user: User = Depends(require_permission(PERM_CONSTRUCTION_READ)),
-) -> dict[str, Any]:
-    detail = await run_in_threadpool(_resolve_object_detail, object_id)
+async def _fetch_request_detail(object_id: str, request_ref: str, group_ref: str | None = None) -> dict[str, Any]:
+    _only_bsbf(object_id)
     try:
         result = await construction_bsbf.get_construction_object_request_detail(
             site_id=object_id,
-            group_refs=_group_refs(detail),
+            group_refs=[] if group_ref is None else [group_ref],
+            whole_site=group_ref is None,
             request_ref=request_ref,
         )
+    except ConstructionScopeNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Warehouse1CCatalogUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Warehouse1CValidationError as exc:
@@ -348,8 +348,18 @@ async def get_construction_object_request(
     except Warehouse1CQueryError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if result is None:
-        raise HTTPException(status_code=404, detail="Заявка объекта не найдена")
+        message = "Заявка объекта не найдена" if group_ref is None else "Заявка направления не найдена"
+        raise HTTPException(status_code=404, detail=message)
     return result
+
+
+@router.get("/objects/{object_id}/requests/{request_ref}", response_model=dict[str, Any])
+async def get_construction_object_request(
+    object_id: str,
+    request_ref: str,
+    _current_user: User = Depends(require_permission(PERM_CONSTRUCTION_READ)),
+) -> dict[str, Any]:
+    return await _fetch_request_detail(object_id, request_ref)
 
 
 @router.get(
@@ -362,22 +372,7 @@ async def get_construction_direction_request(
     request_ref: str,
     _current_user: User = Depends(require_permission(PERM_CONSTRUCTION_READ)),
 ) -> dict[str, Any]:
-    _detail, normalized_group = await run_in_threadpool(_resolve_direction, object_id, group_ref)
-    try:
-        result = await construction_bsbf.get_construction_object_request_detail(
-            site_id=object_id,
-            group_refs=[normalized_group],
-            request_ref=request_ref,
-        )
-    except Warehouse1CCatalogUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except Warehouse1CValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Warehouse1CQueryError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    if result is None:
-        raise HTTPException(status_code=404, detail="Заявка направления не найдена")
-    return result
+    return await _fetch_request_detail(object_id, request_ref, group_ref)
 
 
 @router.get("/employee-candidates", response_model=CompanyStructureLeaderCandidatesResponse)
@@ -408,7 +403,7 @@ async def get_construction_management_context(
     for obj in objects:
         site = sites.get(obj["id"])
         if site:
-            managed.append({**obj, "name": site["name"], "groups": site["source_groups"]})
+            managed.append({**obj, "name": site["name"], "groups": project_groups(site["source_groups"], obj)})
     return ConstructionManagementResponse.model_validate({
         "objects": managed,
         "available_groups": [group for site in sites.values() for group in site["source_groups"]],
@@ -430,6 +425,19 @@ async def _save_managed_object(
         raise HTTPException(409, "Название и проекты задаёт 1С 3.0. Обновите площадку.")
     site = matches[0]
     role_candidates = await _resolve_role_candidates(payload)
+    project_updates = {}
+    people = {}
+    for group in payload.groups:
+        update = {}
+        if "handed_over" in group.model_fields_set:
+            update["handed_over"] = group.handed_over
+        if "chief_engineer_code" in group.model_fields_set:
+            code = (group.chief_engineer_code or "").strip()
+            if code and code not in people:
+                people[code] = await _resolve_person(code)
+            update["chief_engineer"] = people.get(code)
+        if update:
+            project_updates[group.group_ref] = update
     try:
         result = await run_in_threadpool(
             service.save_object,
@@ -438,6 +446,7 @@ async def _save_managed_object(
             name=site["name"],
             groups=site["source_groups"],
             role_candidates=role_candidates,
+            project_updates=project_updates,
             actor_user_id=current_user.id,
             expected_updated_at=payload.expected_updated_at,
         )

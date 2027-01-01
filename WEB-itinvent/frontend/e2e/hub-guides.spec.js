@@ -107,6 +107,28 @@ test('Маленький экран — все шаги помещаются, с
   }
 });
 
+test('Урок загружается по запросу, после сбоя его можно открыть без потери выбранной вкладки', async ({ page }) => {
+  let requests = 0;
+  await page.route(/\/tourLessons(?:-[\w-]+)?\.json(?:\?.*)?$/, route => {
+    if (route.request().resourceType() !== 'fetch') return route.continue();
+    requests += 1;
+    return requests === 1 ? route.fulfill({ status: 503 }) : route.continue();
+  });
+  await page.goto('/statistics');
+  const tab = page.getByRole('tab', { name: 'Батареи' });
+  await tab.click();
+  expect(requests).toBe(0);
+  await launch(page, 'Статистика').click();
+  await expect(page.getByText('Не удалось загрузить урок.')).toBeVisible();
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click();
+  await expect(dialog(page).getByText(/Шаг 1 из/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  await launch(page, 'Статистика').click();
+  await expect(dialog(page).getByText(/Шаг 1 из/)).toBeVisible();
+  expect(requests).toBe(2);
+});
+
 test('Обычные вкладки и возвращение из урока не теряют контекст', async ({ page }) => {
   await page.goto('/statistics');
   const tab = page.getByRole('tab', { name: 'Батареи' });

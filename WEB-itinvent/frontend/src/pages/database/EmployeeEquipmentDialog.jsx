@@ -61,7 +61,18 @@ import useDiscrepanciesCopy from './useDiscrepanciesCopy';
 import useMissingWarehouseTaskText from './useMissingWarehouseTaskText';
 import { comparisonPanelSx, comparisonTabsSx } from './employeeComparisonStyles';
 
-export default function EmployeeEquipmentDialog({
+export default function EmployeeEquipmentDialog(props) {
+  if (!props.open) return null;
+  // Reset the whole comparison before rendering a new owner or warehouse. An effect
+  // would run too late to prevent publishing the previous summary under the new owner.
+  const key = JSON.stringify([
+    props.ownerNo, props.employeeName, props.warehouseRef || '', props.branchNo,
+    Boolean(props.resolveInventoryBranch), Boolean(props.canViewWarehouse1C), Boolean(props.allowCrossDatabase),
+  ]);
+  return <EmployeeEquipmentSession key={key} {...props} />;
+}
+
+function EmployeeEquipmentSession({
   open,
   ownerNo,
   employeeName,
@@ -93,7 +104,6 @@ export default function EmployeeEquipmentDialog({
 
   const [mobilePanel, setMobilePanel] = useState('hub');
   const [employeeTab, setEmployeeTab] = useState('equipment');
-  useEffect(() => { setEmployeeTab('equipment'); }, [open, ownerNo, warehouseRef]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [hubMatchOpen, setHubMatchOpen] = useState(false);
   const [hubMatchRow, setHubMatchRow] = useState(null);

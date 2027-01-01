@@ -1,4 +1,5 @@
 import apiClient from './http';
+import { WAREHOUSE_1C_QUERY_TIMEOUT_MS } from './warehouse1c';
 
 export const hubTaskSupportAPI = {
   getAssignees: async (params = {}) => {
@@ -12,7 +13,11 @@ export const hubTaskSupportAPI = {
   },
 
   getTaskProjects: async (params = {}) => {
-    const response = await apiClient.get('/hub/task-projects', { params });
+    const response = await apiClient.get('/hub/task-projects', {
+      params,
+      ...(params?.include_inactive ? { headers: { 'Cache-Control': 'no-cache' } } : {}),
+      ...(params?.construction_only ? { timeout: WAREHOUSE_1C_QUERY_TIMEOUT_MS } : {}),
+    });
     return response.data;
   },
 
@@ -27,7 +32,10 @@ export const hubTaskSupportAPI = {
   },
 
   getTaskObjects: async (params = {}) => {
-    const response = await apiClient.get('/hub/task-objects', { params });
+    const response = await apiClient.get('/hub/task-objects', {
+      params,
+      ...(params?.include_inactive ? { headers: { 'Cache-Control': 'no-cache' } } : {}),
+    });
     return response.data;
   },
 

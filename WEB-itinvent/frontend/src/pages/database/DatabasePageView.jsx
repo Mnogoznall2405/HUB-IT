@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useState, lazy, Suspense } from 'react
 import MainLayout from '../../components/layout/MainLayout';
 import PageShell from '../../components/layout/PageShell';
 import { LoadingSpinner } from '../../components/common';
-import DatabaseAdSyncDialog from './DatabaseAdSyncDialog';
-import DatabaseDbTransferDialog from './DatabaseDbTransferDialog';
 import DatabaseDataSections from './DatabaseDataSections';
 import { EmployeeCompareProvider } from './employeeCompareContext';
 import { buildOneCStats, filterGroupedByOneC } from './databaseListModel';
@@ -15,7 +13,6 @@ import {
   normalizeOneCMarkKey,
   useEquipmentOneCMarks,
 } from './oneCMarksContext';
-import OneCMismatchDialog from './OneCMismatchDialog';
 import { useMissingPartNos } from './partNoCheck';
 import { toInvNo } from './equipmentModel';
 import { useAuth } from '../../contexts/AuthContext';
@@ -32,6 +29,9 @@ import { MOBILE_BAR_GAP, MOBILE_BAR_HEIGHT } from './databaseMobileLayout';
 import { formatDetailDate as formatDate } from './detailModel';
 import { buildDialogsLayerProps } from './dialogsLayerProps';
 
+const OneCMismatchDialog = lazy(() => import('./OneCMismatchDialog'));
+const DatabaseAdSyncDialog = lazy(() => import('./DatabaseAdSyncDialog'));
+const DatabaseDbTransferDialog = lazy(() => import('./DatabaseDbTransferDialog'));
 const DatabaseEmployeeSearchFallback = lazy(() => import('./DatabaseEmployeeSearchFallback'));
 const DatabaseEmployeeSearchResults = lazy(() => import('./DatabaseEmployeeSearchResults'));
 const EquipmentPhotoReviewDialog = lazy(() => import('./EquipmentPhotoReviewDialog'));
@@ -201,6 +201,7 @@ export default function DatabasePageView({ vm }) {
     handleDataModeChange,
     handleDatabaseSelectChange,
     handleDetailCancel,
+    handleDetailClose,
     handleDetailEditKeyDown,
     handleDetailSave,
     handleEditConsumableQtySubmit,
@@ -418,7 +419,7 @@ export default function DatabasePageView({ vm }) {
   // Проверка PART_NO по номенклатуре 1С (локальный снимок): строки с несуществующим кодом подсвечиваются.
   const missingPartNos = useMissingPartNos({
     dbKey: photoReviewDbId,
-    enabled: !isConsumablesMode,
+    enabled: canViewWarehouse1C && !isConsumablesMode,
     groupedData: baseDisplayData,
   });
   const oneCValue = useMemo(
@@ -489,9 +490,9 @@ export default function DatabasePageView({ vm }) {
 
   const handleBackToList = useCallback(() => {
     setOpenedFromList(false);
-    vm.handleDetailClose?.();
+    handleDetailClose?.();
     setListReloadToken((token) => token + 1);
-  }, [vm.handleDetailClose]);
+  }, [handleDetailClose]);
 
   // Карточку закрыли иным путём (удаление и т. п.): список обновляем, режим «поверх списка» снимаем.
   const detailIsOpen = Boolean(detailModal?.open);
@@ -515,9 +516,9 @@ export default function DatabasePageView({ vm }) {
   );
 
   const dbTransferItems = useMemo(
-    () => (Array.isArray(selectedItems) ? selectedItems : [])
+    () => (dbTransferOpen && Array.isArray(selectedItems) ? selectedItems : [])
       .map((invNo) => findEquipmentByInvNo?.(invNo) || { inv_no: invNo }),
-    [selectedItems, findEquipmentByInvNo],
+    [dbTransferOpen, selectedItems, findEquipmentByInvNo],
   );
 
   const handleDbTransferDataChanged = () => {
@@ -779,13 +780,17 @@ export default function DatabasePageView({ vm }) {
         <DatabaseDialogsLayer {...dialogsLayerProps} />
         </EmployeeCompareProvider>
 
-        <OneCMismatchDialog
-          open={Boolean(mismatchTarget)}
-          invNo={mismatchTarget?.invNo || ''}
-          initialNote={mismatchTarget?.note || ''}
-          onClose={() => setMismatchTarget(null)}
-          onSave={(note) => oneCMarks.saveMismatch(mismatchTarget?.invNo, note)}
-        />
+        {mismatchTarget ? (
+          <Suspense fallback={null}>
+            <OneCMismatchDialog
+              open
+              invNo={mismatchTarget?.invNo || ''}
+              initialNote={mismatchTarget?.note || ''}
+              onClose={() => setMismatchTarget(null)}
+              onSave={(note) => oneCMarks.saveMismatch(mismatchTarget?.invNo, note)}
+            />
+          </Suspense>
+        ) : null}
 
         {qualityOpen ? (
           <Suspense fallback={null}>
@@ -814,28 +819,36 @@ export default function DatabasePageView({ vm }) {
           </Suspense>
         ) : null}
 
-        <DatabaseAdSyncDialog
-          open={adSyncOpen}
-          running={adSyncRunning}
-          result={adSyncResult}
-          error={adSyncError}
-          databases={databases}
-          onClose={closeAdSync}
-          onConfirm={confirmAdSync}
-        />
+        {adSyncOpen ? (
+          <Suspense fallback={null}>
+            <DatabaseAdSyncDialog
+              open
+              running={adSyncRunning}
+              result={adSyncResult}
+              error={adSyncError}
+              databases={databases}
+              onClose={closeAdSync}
+              onConfirm={confirmAdSync}
+            />
+          </Suspense>
+        ) : null}
 
-        <DatabaseDbTransferDialog
-          open={dbTransferOpen}
-          running={dbTransferRunning}
-          result={dbTransferResult}
-          error={dbTransferError}
-          items={dbTransferItems}
-          databases={databases}
-          currentDb={db_name || String(currentDb?.id || '')}
-          onClose={closeDbTransfer}
-          onSubmit={submitDbTransfer}
-          onDataChanged={handleDbTransferDataChanged}
-        />
+        {dbTransferOpen ? (
+          <Suspense fallback={null}>
+            <DatabaseDbTransferDialog
+              open
+              running={dbTransferRunning}
+              result={dbTransferResult}
+              error={dbTransferError}
+              items={dbTransferItems}
+              databases={databases}
+              currentDb={db_name || String(currentDb?.id || '')}
+              onClose={closeDbTransfer}
+              onSubmit={submitDbTransfer}
+              onDataChanged={handleDbTransferDataChanged}
+            />
+          </Suspense>
+        ) : null}
       </PageShell>
     </MainLayout>
   );

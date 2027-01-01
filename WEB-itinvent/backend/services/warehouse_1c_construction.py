@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from concurrent.futures import Future
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
 import hashlib
 import json
@@ -411,19 +412,32 @@ class ConstructionSnapshotStore:
         self._force_refresh_cooldown_seconds = max(0, int(force_refresh_cooldown_seconds))
         self._clock = clock
         self._loader = loader
-        self._condition = threading.Condition()
+        self._lock = threading.Lock()
         self._snapshot: dict[str, Any] | None = None
-        self._loaded_at = 0.0
+        self._loaded_at = float("-inf")
         self._last_forced_at = float("-inf")
-        self._loading = False
+        self._pending: Future | None = None
+
+    def peek_fresh(self) -> dict[str, Any] | None:
+        """Reuse a current snapshot without triggering or waiting for a full read."""
+        with self._lock:
+            if self._snapshot is not None and self._clock() - self._loaded_at < self._ttl_seconds:
+                return self._snapshot
+            return None
+
+    def last_success(self) -> tuple[float, dict[str, Any] | None]:
+        """Return the load time and corresponding snapshot together, even after expiry."""
+        with self._lock:
+            return self._loaded_at, self._snapshot
 
     def get(self, connection: Any, *, force_refresh: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
-        now = self._clock()
-        with self._condition:
-            age = max(0.0, now - self._loaded_at) if self._snapshot is not None else 0.0
+        with self._lock:
+            now = self._clock()
+            age = max(0.0, now - self._loaded_at)
             refresh_suppressed = bool(
                 force_refresh
                 and self._snapshot is not None
+                and self._pending is None
                 and now - self._last_forced_at < self._force_refresh_cooldown_seconds
             )
             if self._snapshot is not None and (
@@ -436,52 +450,43 @@ class ConstructionSnapshotStore:
                     "coalesced": False,
                     "refresh_suppressed": refresh_suppressed,
                 }
-            if self._loading:
-                while self._loading:
-                    self._condition.wait()
-                if self._snapshot is not None:
-                    age = max(0.0, self._clock() - self._loaded_at)
-                    return self._snapshot, {
-                        "state": "cached",
-                        "age_seconds": int(age),
-                        "last_error": "",
-                        "coalesced": True,
-                        "refresh_suppressed": False,
-                    }
-            self._loading = True
-            if force_refresh:
-                self._last_forced_at = now
+            pending = self._pending
+            leader = pending is None
+            if leader:
+                pending = self._pending = Future()
+                if force_refresh:
+                    self._last_forced_at = now
+
+        if not leader:
+            # Join this attempt, including a failure with no fallback. Never queue
+            # one new 1C session per waiter when the upstream is unavailable.
+            snapshot, meta = pending.result()
+            return snapshot, {**meta, "state": "cached" if meta["state"] == "fresh" else meta["state"],
+                              "coalesced": True}
 
         try:
             snapshot = self._loader(connection)
-        except Exception as exc:
-            with self._condition:
-                stale = self._snapshot
-                age = max(0.0, self._clock() - self._loaded_at) if stale is not None else 0.0
-                self._loading = False
-                self._condition.notify_all()
-            if stale is None:
-                raise
-            return stale, {
-                "state": "stale",
-                "age_seconds": int(age),
-                "last_error": str(exc),
-                "coalesced": False,
-                "refresh_suppressed": False,
-            }
+        except BaseException as exc:
+            with self._lock:
+                snapshot = self._snapshot
+                if snapshot is None or not isinstance(exc, Exception):
+                    self._pending = None
+                    pending.set_exception(exc)
+                    raise
+                age = max(0.0, self._clock() - self._loaded_at)
+                meta = {"state": "stale", "age_seconds": int(age), "last_error": str(exc),
+                        "coalesced": False, "refresh_suppressed": False}
+        else:
+            with self._lock:
+                self._snapshot = snapshot
+                self._loaded_at = self._clock()
+            meta = {"state": "fresh", "age_seconds": 0, "last_error": "",
+                    "coalesced": False, "refresh_suppressed": False}
 
-        with self._condition:
-            self._snapshot = snapshot
-            self._loaded_at = self._clock()
-            self._loading = False
-            self._condition.notify_all()
-        return snapshot, {
-            "state": "fresh",
-            "age_seconds": 0,
-            "last_error": "",
-            "coalesced": False,
-            "refresh_suppressed": False,
-        }
+        with self._lock:
+            self._pending = None
+            pending.set_result((snapshot, meta))
+        return snapshot, meta
 
 
 construction_snapshot_store = ConstructionSnapshotStore()

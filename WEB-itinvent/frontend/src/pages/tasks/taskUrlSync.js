@@ -26,6 +26,7 @@ export const applyTaskListFiltersToSearchParams = (params, filters, { canManageA
     assigneeFilter = '',
     controllerFilter = '',
     departmentFilter = '',
+    projectFilter = '',
     hasAttachments = false,
     unreadCommentsOnly = false,
     focusMode = 'all',
@@ -52,6 +53,9 @@ export const applyTaskListFiltersToSearchParams = (params, filters, { canManageA
 
   if (controllerFilter) nextParams.set('task_controller', controllerFilter);
   else nextParams.delete('task_controller');
+
+  if (projectFilter) nextParams.set('task_project', projectFilter);
+  else nextParams.delete('task_project');
 
   if (departmentFilter) nextParams.set('task_department', departmentFilter);
   else nextParams.delete('task_department');

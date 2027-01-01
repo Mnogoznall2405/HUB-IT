@@ -1,4 +1,9 @@
+import { useAuth } from '../contexts/AuthContext';
+import ConstructionTasks from '../components/construction/ConstructionTasks';
+import { useConstructionTasks } from '../components/construction/useConstructionTasks';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -40,19 +45,13 @@ import TuneRoundedIcon from '@mui/icons-material/TuneRounded';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
-import {
-  ConstructionRequestCard,
-  ConstructionRequestDetail,
-  REQUEST_STAGES,
-  formatConstructionDate,
-} from '../components/construction/ConstructionRequestViews';
 import { ConstructionDirectionOverviewCharts } from '../components/construction/ConstructionDirectionOverview';
-import { ConstructionCompactTeam, ConstructionTeamStructure } from '../components/construction/ConstructionTeamPanels';
+import { ConstructionCompactTeam, ConstructionTeamStructure, ProjectEngineer } from '../components/construction/ConstructionTeamPanels';
 import { ConstructionMetric } from '../components/construction/ConstructionUiBits';
-import ConstructionWorkPanel from '../components/construction/ConstructionWorkWorkspace';
-import ConstructionWorkCharts from '../components/construction/ConstructionWorkCharts';
 import {
   DIRECTION_PAGE_TABS,
+  REQUEST_STAGES,
+  formatConstructionDate,
   EMPTY_FILTER_VALUE,
   SCROLL_PANE_SX,
   constructionDirectionPath,
@@ -64,6 +63,11 @@ import {
 import { constructionAPI } from '../api/construction';
 
 
+const ConstructionWorkCharts = lazy(() => import('../components/construction/ConstructionWorkCharts'));
+const loadRequestViews = () => import('../components/construction/ConstructionRequestViews');
+const ConstructionRequestCard = lazy(() => loadRequestViews().then(module => ({ default: module.ConstructionRequestCard })));
+const ConstructionRequestDetail = lazy(() => loadRequestViews().then(module => ({ default: module.ConstructionRequestDetail })));
+const ConstructionWorkPanel = lazy(() => import('../components/construction/ConstructionWorkWorkspace'));
 const AUTO_REFRESH_MS = 5 * 60 * 1000;
 const SEARCH_DEBOUNCE_MS = 350;
 
@@ -221,19 +225,38 @@ function readListParams(searchParams) {
 
 
 export default function ConstructionDirectionDetail() {
+  const { objectId = '', groupRef = '' } = useParams();
+  const { user } = useAuth();
+  return <ProjectDetail key={JSON.stringify([user?.id, objectId, groupRef])} objectId={objectId} groupRef={groupRef} />;
+}
+
+function ProjectDetail({ objectId, groupRef }) {
   const theme = useTheme();
   const isWide = useMediaQuery(theme.breakpoints.up('lg'));
   const isPhone = useMediaQuery(theme.breakpoints.down('sm'), { defaultMatches: false });
   const navigate = useNavigate();
-  const { objectId = '', groupRef = '', requestRef = '' } = useParams();
+  const { requestRef = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = DIRECTION_PAGE_TABS.some(([value]) => value === searchParams.get('tab'))
+  const { hasPermission } = useAuth();
+  const canReadTasks = hasPermission('tasks.read');
+  const tabs = DIRECTION_PAGE_TABS.filter(([value]) => value !== 'tasks' || canReadTasks);
+  const activeTab = tabs.some(([value]) => value === searchParams.get('tab'))
     ? searchParams.get('tab')
     : (requestRef ? 'requests' : 'overview');
+  const showOverview = activeTab === 'overview' || activeTab === 'supply';
+  const showRequests = activeTab === 'requests';
+  const [workOpened, setWorkOpened] = useState(activeTab === 'work');
+  useEffect(() => {
+    // The work editor owns unsaved changes and must survive subsequent tab switches.
+    if (activeTab === 'work') setWorkOpened(true);
+  }, [activeTab]);
   const listParams = readListParams(searchParams);
-  const advancedFilterCount = [listParams.warehouse, listParams.buyer, listParams.responsible, listParams.overdue].filter(Boolean).length;
+  const { view, q, stage, overdue, warehouse, buyer, responsible } = listParams;
+  const advancedFilterCount = [warehouse, buyer, responsible, overdue].filter(Boolean).length;
   const [filtersOpen, setFiltersOpen] = useState(advancedFilterCount > 0);
-  useEffect(() => { if (advancedFilterCount) setFiltersOpen(true); }, [listParams.warehouse, listParams.buyer, listParams.responsible, listParams.overdue]);
+  useEffect(() => {
+    if (warehouse || buyer || responsible || overdue) setFiltersOpen(true);
+  }, [warehouse, buyer, responsible, overdue]);
   const basePath = constructionDirectionPath(objectId, groupRef);
 
   const [direction, setDirection] = useState(null);
@@ -250,14 +273,17 @@ export default function ConstructionDirectionDetail() {
   const [buyerFacets, setBuyerFacets] = useState([]);
   const [responsibleFacets, setResponsibleFacets] = useState([]);
   const [supplyFacets, setSupplyFacets] = useState([]);
+  const selectedWarehouse = warehouseFacets.find(item => item.ref === warehouse);
+  const selectedWarehouseName = selectedWarehouse?.name
+    || supplyFacets.find(item => item.ref === warehouse)?.name || 'Выбранный склад';
   const [hasMore, setHasMore] = useState(false);
   const [asOf, setAsOf] = useState('');
   const [windowFrom, setWindowFrom] = useState('');
   const [truncated, setTruncated] = useState(false);
   const [cache, setCache] = useState(null);
   const [directionLoading, setDirectionLoading] = useState(true);
-  const [listLoading, setListLoading] = useState(true);
-  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [listLoading, setListLoading] = useState(showRequests);
+  const [overviewLoading, setOverviewLoading] = useState(showOverview);
   const [refreshing, setRefreshing] = useState(false);
   const [directionError, setDirectionError] = useState('');
   const [listError, setListError] = useState('');
@@ -275,11 +301,7 @@ export default function ConstructionDirectionDetail() {
   const nextCursorRef = useRef('');
   const refreshRef = useRef(null);
   const lastSuccessAtRef = useRef(0);
-  const requestContextRef = useRef({ objectId, groupRef });
-
-  useEffect(() => {
-    requestContextRef.current = { objectId, groupRef };
-  }, [objectId, groupRef]);
+  const busy = directionLoading || (showOverview && overviewLoading) || (showRequests && (listLoading || refreshing));
 
   const applyFilters = useCallback((next, replace = true) => {
     if (requestRef) {
@@ -326,13 +348,11 @@ export default function ConstructionDirectionDetail() {
     try {
       const response = await constructionAPI.getDirection(objectId, groupRef, { signal: controller.signal });
       if (controller.signal.aborted || directionAbortRef.current !== controller) return null;
-      if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
-        return null;
-      }
       setDirection(response || null);
+      lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
-      if (!isConstructionRequestCancelled(error)) {
+      if (!controller.signal.aborted && !isConstructionRequestCancelled(error)) {
         setDirectionError(getConstructionErrorMessage(error, 'Не удалось загрузить проект'));
       }
       return null;
@@ -355,9 +375,6 @@ export default function ConstructionDirectionDetail() {
         refresh: forceRefresh,
         signal: controller.signal,
       });
-      if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
-        return null;
-      }
       if (controller.signal.aborted || overviewAbortRef.current !== controller) return null;
       setOverview(response?.overview || { departments: [], warehouses: [], stages: [] });
       setOverviewSummary(response?.summary || { total: 0, active: 0, history: 0, overdue: 0 });
@@ -369,7 +386,7 @@ export default function ConstructionDirectionDetail() {
       lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
-      if (!isConstructionRequestCancelled(error)) {
+      if (!controller.signal.aborted && !isConstructionRequestCancelled(error)) {
         setOverviewError(getConstructionErrorMessage(error, 'Не удалось загрузить обзор проекта'));
       }
       return null;
@@ -393,24 +410,20 @@ export default function ConstructionDirectionDetail() {
     setListError('');
     if (silent) setRefreshing(true);
     else setListLoading(true);
-    const currentParams = readListParams(searchParams);
     try {
       const response = await constructionAPI.getDirectionRequests(objectId, groupRef, {
-        view: currentParams.view,
-        search: currentParams.q,
-        stage: currentParams.stage,
-        overdue: currentParams.overdue ? true : undefined,
-        warehouseRef: currentParams.warehouse,
-        buyer: currentParams.buyer,
-        responsible: currentParams.responsible,
+        view,
+        search: q,
+        stage,
+        overdue: overdue ? true : undefined,
+        warehouseRef: warehouse,
+        buyer,
+        responsible,
         limit: 25,
         cursor: append ? nextCursorRef.current : '',
         refresh: forceRefresh,
         signal: controller.signal,
       });
-      if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
-        return null;
-      }
       if (controller.signal.aborted) return null;
       setLoadedKey(listKey);
       // A direct link loads both panes in parallel. Keep decisions already read from the detail.
@@ -438,7 +451,7 @@ export default function ConstructionDirectionDetail() {
       lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
-      if (!isConstructionRequestCancelled(error)) {
+      if (!controller.signal.aborted && !isConstructionRequestCancelled(error)) {
         setListError(getConstructionErrorMessage(error, 'Не удалось загрузить заявки проекта'));
       }
       return null;
@@ -449,7 +462,7 @@ export default function ConstructionDirectionDetail() {
         setRefreshing(false);
       }
     }
-  }, [groupRef, listKey, objectId, searchParams]);
+  }, [groupRef, listKey, objectId, view, q, stage, overdue, warehouse, buyer, responsible]);
 
   const loadDetail = useCallback(async (ref, { silent = false, cancelPrevious = false } = {}) => {
     if (!ref || (detailBusyRef.current && !cancelPrevious)) return null;
@@ -461,9 +474,6 @@ export default function ConstructionDirectionDetail() {
     if (!silent) setDetailLoading(true);
     try {
       const response = await constructionAPI.getDirectionRequest(objectId, groupRef, ref, { signal: controller.signal });
-      if (requestContextRef.current.objectId !== objectId || requestContextRef.current.groupRef !== groupRef) {
-        return null;
-      }
       if (controller.signal.aborted || detailAbortRef.current !== controller) return null;
       setDetail(response || null);
       if (response?.approval && response.approval.status !== 'unavailable') {
@@ -475,7 +485,7 @@ export default function ConstructionDirectionDetail() {
       }
       return response;
     } catch (error) {
-      if (!isConstructionRequestCancelled(error)) {
+      if (!controller.signal.aborted && !isConstructionRequestCancelled(error)) {
         setDetailError(getConstructionErrorMessage(error, 'Не удалось загрузить заявку'));
       }
       return null;
@@ -488,19 +498,25 @@ export default function ConstructionDirectionDetail() {
   }, [groupRef, objectId]);
 
   useEffect(() => {
-    setDirection(null);
-    setItems([]);
-    setDetail(null);
-    setOverview({ departments: [], warehouses: [], stages: [] });
-    nextCursorRef.current = '';
     void loadDirection();
-    void loadOverview();
-  }, [loadDirection, loadOverview]);
+  }, [loadDirection]);
 
   useEffect(() => {
+    if (!showOverview) return undefined;
+    void loadOverview();
+    return () => overviewAbortRef.current?.abort();
+  }, [showOverview, loadOverview]);
+
+  useEffect(() => {
+    if (!showRequests) {
+      // A reopened list must not select from a previous visit before the new page arrives.
+      setLoadedKey('');
+      return undefined;
+    }
     nextCursorRef.current = '';
     void loadRequests({ cancelPrevious: true });
-  }, [loadRequests]);
+    return () => listAbortRef.current?.abort();
+  }, [showRequests, loadRequests]);
 
   useEffect(() => {
     if (!requestRef) {
@@ -509,7 +525,10 @@ export default function ConstructionDirectionDetail() {
       setDetailError('');
       return;
     }
-    if (activeTab !== 'requests') patchParams({ tab: 'requests' });
+    if (activeTab !== 'requests') {
+      patchParams({ tab: 'requests' });
+      return;
+    }
     setDetail((current) => (current?.request_ref === requestRef ? current : null));
     void loadDetail(requestRef, { cancelPrevious: true });
   }, [activeTab, loadDetail, patchParams, requestRef]);
@@ -526,13 +545,15 @@ export default function ConstructionDirectionDetail() {
     // A user can change the warehouse or open another request during a slow 1C read.
     await loadDirection();
     if (refreshRef.current !== refreshAll) return;
-    await loadOverview({ silent: true, forceRefresh });
-    if (refreshRef.current !== refreshAll) return;
-    const response = await loadRequests({ silent: true, cancelPrevious: true });
-    if (refreshRef.current === refreshAll && requestRef && response) {
-      await loadDetail(requestRef, { silent: true });
+    if (showOverview) {
+      await loadOverview({ silent: true, forceRefresh });
+    } else if (showRequests) {
+      const response = await loadRequests({ silent: true, forceRefresh, cancelPrevious: true });
+      if (refreshRef.current === refreshAll && requestRef && response) {
+        await loadDetail(requestRef, { silent: true });
+      }
     }
-  }, [loadDetail, loadDirection, loadOverview, loadRequests, requestRef]);
+  }, [loadDetail, loadDirection, loadOverview, loadRequests, requestRef, showOverview, showRequests]);
 
   useEffect(() => {
     refreshRef.current = refreshAll;
@@ -561,6 +582,8 @@ export default function ConstructionDirectionDetail() {
   }, []);
 
   const objectName = direction?.object_name || 'Площадка';
+  const groups = direction?.group_ref === groupRef ? [direction] : [];
+  const taskFeed = useConstructionTasks(groups, activeTab === 'tasks');
   const directionName = direction?.group_name?.replace(/^Проект "(.+)"$/u, '$1') || groupRef;
   const pageTitle = `${objectName} / ${directionName}`;
   const currentDetail = detail?.request_ref === requestRef ? detail : null;
@@ -607,8 +630,8 @@ export default function ConstructionDirectionDetail() {
         <IconButton
           size="small"
           aria-label="Обновить проект"
-          onClick={() => void refreshAll({ forceRefresh: true })}
-          disabled={listLoading || refreshing || overviewLoading || directionLoading}
+          onClick={() => { taskFeed.refresh(); void refreshAll({ forceRefresh: true }); }}
+          disabled={busy}
           sx={{ width: 36, height: 36 }}
         >
           <RefreshRoundedIcon fontSize="small" />
@@ -631,7 +654,7 @@ export default function ConstructionDirectionDetail() {
           allowScrollButtonsMobile
           sx={{ minWidth: 0, maxWidth: '100%', minHeight: 36, '& .MuiTab-root': { minHeight: 36, py: 0.5, px: 1.5 } }}
         >
-          {DIRECTION_PAGE_TABS.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
+          {tabs.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
         </Tabs>
       )}
       actions={(
@@ -702,8 +725,8 @@ export default function ConstructionDirectionDetail() {
                   <span>
                     <IconButton
                       aria-label="Обновить проект"
-                      onClick={() => void refreshAll({ forceRefresh: true })}
-                      disabled={listLoading || refreshing || overviewLoading || directionLoading}
+                      onClick={() => { taskFeed.refresh(); void refreshAll({ forceRefresh: true }); }}
+                      disabled={busy}
                       sx={{ width: 44, height: 44 }}
                     >
                       <RefreshRoundedIcon />
@@ -719,22 +742,23 @@ export default function ConstructionDirectionDetail() {
                 allowScrollButtonsMobile
                 sx={{ minHeight: { xs: 44, sm: 36 }, '& .MuiTab-root': { minHeight: { xs: 44, sm: 36 }, py: 0.5, px: 1.5 } }}
               >
-                {DIRECTION_PAGE_TABS.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
+                {tabs.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
               </Tabs>
             </Box>
           ) : null}
 
+          {direction && !showMobileDetail && <ProjectEngineer group={direction} />}
           {directionError ? <Alert severity="warning" action={<Button disabled={directionLoading} onClick={() => void loadDirection()}>Повторить</Button>}>{directionError}</Alert> : null}
-          {listLoading || refreshing || overviewLoading || directionLoading ? (
+          {busy ? (
             <LinearProgress aria-label="Загрузка проекта" />
           ) : null}
           {listError && !showMobileDetail && activeTab === 'requests' ? (
             <Alert severity="warning">{listError}</Alert>
           ) : null}
-          {cache?.stale && !showMobileDetail ? (
+          {(showRequests || showOverview) && cache?.stale && !showMobileDetail ? (
             <Alert severity="warning">1С временно недоступна. Показан сохранённый снимок возрастом {cache.age_seconds || 0} сек.</Alert>
           ) : null}
-          {truncated && !showMobileDetail ? (
+          {(showRequests || showOverview) && truncated && !showMobileDetail ? (
             <Alert severity="info">Срез проекта достиг защитного лимита. Используйте поиск и фильтры.</Alert>
           ) : null}
 
@@ -750,22 +774,32 @@ export default function ConstructionDirectionDetail() {
                   error={overviewError}
                   onSelectStage={openStageFromChart}
                 />
-                {direction?.managed ? <ConstructionWorkCharts objectId={objectId} groupRef={groupRef}
-                  onOpenWork={(_, section) => setSearchParams({ tab: 'work', section }, { replace: true })} /> : null}
+                {direction?.managed ? (
+                  <Suspense fallback={<LinearProgress aria-label="Загрузка хода работ" />}>
+                    <ConstructionWorkCharts objectId={objectId} groupRef={groupRef}
+                      onOpenWork={(_, section) => setSearchParams({ tab: 'work', section }, { replace: true })} />
+                  </Suspense>
+                ) : null}
                 <ConstructionCompactTeam objectTeam={direction?.object_team || []} />
               </Stack>
             </Box>
           ) : null}
 
-          {direction?.managed ? (
+          {direction?.managed && (workOpened || activeTab === 'work') ? (
             <Box hidden={activeTab !== 'work'} sx={{ ...SCROLL_PANE_SX, pb: 1, display: activeTab === 'work' ? 'block' : 'none' }}>
-              <ConstructionWorkPanel key={`${objectId}:${groupRef}`} objectId={objectId} groupRef={groupRef} active={activeTab === 'work'} initialSection={searchParams.get('section') || ''} />
+              <Suspense fallback={<LinearProgress aria-label="Загрузка журнала работ" />}>
+                <ConstructionWorkPanel objectId={objectId} groupRef={groupRef} active={activeTab === 'work'} initialSection={searchParams.get('section') || ''} />
+              </Suspense>
             </Box>
           ) : activeTab === 'work' && !directionLoading ? <Alert severity="info">Для ведения работ сохраните настройки команды площадки с этим проектом.</Alert> : null}
+          {activeTab === 'tasks' && groups.length > 0 ? (
+            <ConstructionTasks key={groupRef} groups={groups} feed={taskFeed} />
+          ) : null}
           {activeTab === 'structure' && !showMobileDetail ? (
             <Box component="section" aria-label="Структура проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
               <ConstructionTeamStructure
                 team={direction?.object_team || []}
+                projects={direction ? [direction] : []}
                 history={direction?.role_history || []}
                 detailed
               />
@@ -857,11 +891,14 @@ export default function ConstructionDirectionDetail() {
                       InputLabelProps={{ shrink: true }}
                       SelectProps={{
                         displayEmpty: true,
-                        renderValue: (selected) => warehouseFacets.find((item) => item.ref === selected)?.name || 'Все склады',
+                        renderValue: selected => selected ? selectedWarehouseName : 'Все склады',
                       }}
                       sx={{ '& .MuiInputBase-root': { minHeight: { xs: 44, sm: 36 }, borderRadius: 1.5 }, '& .MuiInputBase-input': { py: { xs: 1, sm: 0.75 } } }}
                     >
                       <MenuItem value="">Все склады</MenuItem>
+                      {warehouse && !selectedWarehouse && (
+                        <MenuItem value={warehouse} disabled>{selectedWarehouseName}</MenuItem>
+                      )}
                       {warehouseFacets.map((warehouse) => (
                         <MenuItem key={warehouse.ref} value={warehouse.ref}>{warehouse.name} · {warehouse.count}</MenuItem>
                       ))}
@@ -905,17 +942,48 @@ export default function ConstructionDirectionDetail() {
                 </Box>
               ) : null}
 
-              {isWide ? (
-                <Box
-                  sx={{
-                    flex: 1,
-                    minHeight: 0,
-                    display: 'grid',
-                    gridTemplateColumns: 'minmax(320px, 0.88fr) minmax(470px, 1.35fr)',
-                    gap: 1,
-                  }}
-                >
-                  <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
+              <Suspense fallback={<LinearProgress aria-label="Загрузка заявок" />}>
+                {isWide ? (
+                  <Box
+                    sx={{
+                      flex: 1,
+                      minHeight: 0,
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(320px, 0.88fr) minmax(470px, 1.35fr)',
+                      gap: 1,
+                    }}
+                  >
+                    <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
+                      <RequestList
+                        items={items}
+                        selectedRef={requestRef}
+                        loading={listLoading}
+                        hasMore={hasMore}
+                        onOpen={openRequest}
+                        onLoadMore={() => void loadRequests({ append: true })}
+                        facets={warehouseFacets}
+                      />
+                    </Box>
+                    <Box component="section" aria-label="Карточка заявки" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
+                      <ConstructionRequestDetail
+                        request={currentDetail || (detailLoading ? null : selectedSummary)}
+                        loading={detailLoading}
+                        error={detailError}
+                      />
+                    </Box>
+                  </Box>
+                ) : showMobileDetail ? (
+                  <Box component="section" aria-label="Карточка заявки" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
+                    <ConstructionRequestDetail
+                      request={currentDetail}
+                      loading={detailLoading}
+                      error={detailError}
+                      showBack
+                      onBack={() => navigate(`${basePath}${searchParams.toString() ? `?${searchParams.toString()}` : '?tab=requests'}`)}
+                    />
+                  </Box>
+                ) : (
+                  <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
                     <RequestList
                       items={items}
                       selectedRef={requestRef}
@@ -926,41 +994,12 @@ export default function ConstructionDirectionDetail() {
                       facets={warehouseFacets}
                     />
                   </Box>
-                  <Box component="section" aria-label="Карточка заявки" tabIndex={0} sx={{ ...SCROLL_PANE_SX, pr: 0.5 }}>
-                    <ConstructionRequestDetail
-                      request={currentDetail || (detailLoading ? null : selectedSummary)}
-                      loading={detailLoading}
-                      error={detailError}
-                    />
-                  </Box>
-                </Box>
-              ) : showMobileDetail ? (
-                <Box component="section" aria-label="Карточка заявки" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
-                  <ConstructionRequestDetail
-                    request={currentDetail}
-                    loading={detailLoading}
-                    error={detailError}
-                    showBack
-                    onBack={() => navigate(`${basePath}${searchParams.toString() ? `?${searchParams.toString()}` : '?tab=requests'}`)}
-                  />
-                </Box>
-              ) : (
-                <Box component="section" aria-label="Заявки проекта" tabIndex={0} sx={{ ...SCROLL_PANE_SX, flex: 1 }}>
-                  <RequestList
-                    items={items}
-                    selectedRef={requestRef}
-                    loading={listLoading}
-                    hasMore={hasMore}
-                    onOpen={openRequest}
-                    onLoadMore={() => void loadRequests({ append: true })}
-                    facets={warehouseFacets}
-                  />
-                </Box>
-              )}
+                )}
+              </Suspense>
             </Stack>
           ) : null}
 
-          {!showMobileDetail ? (
+          {!showMobileDetail && (showRequests || showOverview) ? (
             <Typography variant="caption" color="text.secondary" textAlign="center" sx={{ flexShrink: 0 }}>
               Данные заявок — из 1С только для чтения
               {windowFrom ? `, срез с ${formatConstructionDate(windowFrom)}` : ''}.

@@ -390,6 +390,10 @@
                                         <TextBlock FontSize="14"
                                                    FontWeight="SemiBold"
                                                    Text="Проекты 1С 3.0" />
+                                        <Button Style="{StaticResource HubGhostButtonStyle}" Content="Задачи площадки"
+                                                HorizontalAlignment="Left" Command="{Binding ShowTasksCommand}"
+                                                CommandParameter="{Binding Detail.TasksRoute}"
+                                                Visibility="{Binding Detail.HasTasksRoute, Converter={StaticResource BoolToVisibility}}" />
                                         <ItemsControl Margin="0,8,-10,0"
                                                       ItemsSource="{Binding Detail.Directions}"
                                                       AutomationProperties.Name="Проекты 1С 3.0">
@@ -412,6 +416,14 @@
                                                                        FontWeight="SemiBold"
                                                                        Text="{Binding Title}"
                                                                        TextWrapping="Wrap" />
+                                                            <TextBlock Margin="0,4,0,0" TextWrapping="Wrap"
+                                                                       Text="{Binding EngineerText}" />
+                                                            <Button Style="{StaticResource HubGhostButtonStyle}" Margin="0,6,0,0"
+                                                                    HorizontalAlignment="Left" CommandParameter="{Binding TasksRoute}"
+                                                                    Command="{Binding DataContext.ShowTasksCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                    Visibility="{Binding HasTasksRoute, Converter={StaticResource BoolToVisibility}}">
+                                                                <TextBlock Text="{Binding TasksText}" TextWrapping="Wrap" />
+                                                            </Button>
                                                             <StackPanel Margin="0,6,0,0"
                                                                         Orientation="Horizontal"
                                                                         Visibility="{Binding HasCounts, Converter={StaticResource BoolToVisibility}}">

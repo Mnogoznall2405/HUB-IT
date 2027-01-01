@@ -167,6 +167,8 @@ def _install_application_logger_bridge() -> None:
     _bridge_loggers(error_handlers or list(logging.getLogger("uvicorn").handlers), (
         "backend.api.v1.my_files_office",
         "backend.services.my_files_collab_service",
+        "backend.services.construction_task_projects",
+        "backend.services.construction_bsbf",
         "backend.assistant_gateway.router",
         "backend.assistant_gateway.mcp",
         "backend.ai_chat.tools.registry",
@@ -226,6 +228,7 @@ async def _application_lifespan(app: FastAPI):
     ad_groups_access_sync_task: asyncio.Task | None = None
     address_book_sync_task: asyncio.Task | None = None
     warehouse_1c_catalog_sync_task: asyncio.Task | None = None
+    bsbf_warmup_task: asyncio.Task | None = None
     task_due_notification_task: asyncio.Task | None = None
     onlyoffice_monitor_task: asyncio.Task | None = None
     announcement_publish_task: asyncio.Task | None = None
@@ -248,6 +251,10 @@ async def _application_lifespan(app: FastAPI):
         address_book_sync_task = asyncio.create_task(background_address_book_sync_loop())
     if WAREHOUSE_1C_CATALOG_SYNC_ENABLED:
         warehouse_1c_catalog_sync_task = asyncio.create_task(background_warehouse_1c_catalog_sync_loop())
+        if os.getenv("BSBF_1C_USER") and os.getenv("BSBF_1C_PASSWORD"):
+            from backend.services.construction_task_projects import warm_task_projects
+
+            bsbf_warmup_task = asyncio.create_task(warm_task_projects())
     if TASK_DUE_NOTIFICATION_BACKGROUND_ENABLED and task_due_notification_background_enabled():
         task_due_notification_task = asyncio.create_task(background_task_due_notification_loop())
     onlyoffice_monitor_task = asyncio.create_task(_onlyoffice_monitor_silence_loop())
@@ -430,6 +437,9 @@ async def _application_lifespan(app: FastAPI):
         address_book_sync_task.cancel()
     if warehouse_1c_catalog_sync_task is not None:
         warehouse_1c_catalog_sync_task.cancel()
+    if bsbf_warmup_task is not None:
+        bsbf_warmup_task.cancel()
+        await asyncio.gather(bsbf_warmup_task, return_exceptions=True)
     if task_due_notification_task is not None:
         task_due_notification_task.cancel()
     if onlyoffice_monitor_task is not None:

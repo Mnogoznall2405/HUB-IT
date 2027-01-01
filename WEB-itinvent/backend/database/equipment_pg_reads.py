@@ -291,16 +291,37 @@ class PostgresEquipmentReads:
         """)
 
     def employees(self, term, page, limit):
-        return self._page(
-            "o.owner_no, coalesce(o.owner_display_name, '') AS name, o.owner_dept AS department, "
-            "count(i.inv_no) AS equipment_count",
-            f"""FROM pilot_import.owners o
+        # Page the directory before counting equipment. Branch access limits the counts only.
+        # Preserve the old join's multiplicity for duplicate owner records in imports.
+        offset = (page - 1) * limit
+        rows = self._rows(f"""
+            WITH matches AS (
+                SELECT db_id, owner_no, owner_display_name, owner_dept, count(*) AS copies
+                FROM pilot_import.owners
+                WHERE db_id=:db AND (owner_display_name ILIKE :q OR owner_dept ILIKE :q)
+                GROUP BY db_id, owner_no, owner_display_name, owner_dept
+            ), selected AS (
+                SELECT * FROM matches
+                ORDER BY owner_display_name NULLS FIRST, owner_no, owner_dept NULLS FIRST
+                LIMIT :limit OFFSET :offset
+            ), cards AS (
+                SELECT o.owner_no, o.owner_display_name, o.owner_dept, o.copies * count(i.inv_no) AS equipment_count
+                FROM selected o
                 LEFT JOIN pilot_import.items i ON i.db_id=o.db_id AND i.empl_no=o.owner_no
-                    AND i.ci_type=1 {self._scope()}
-                WHERE o.db_id=:db AND (o.owner_display_name ILIKE :q OR o.owner_dept ILIKE :q)
-                GROUP BY o.owner_no, o.owner_display_name, o.owner_dept""",
-            "o.owner_display_name NULLS FIRST, o.owner_no", page, limit, {"q": f"%{term}%"}, "employees",
-        )
+                    AND i.db_id=:db AND i.ci_type=1 {self._scope()}
+                GROUP BY o.owner_no, o.owner_display_name, o.owner_dept, o.copies
+            )
+            SELECT c.owner_no, coalesce(c.owner_display_name, '') AS name, c.owner_dept AS department,
+                   c.equipment_count, totals.row_count
+            FROM (SELECT count(*) AS row_count FROM matches) totals
+            LEFT JOIN cards c ON true
+            ORDER BY c.owner_display_name NULLS FIRST, c.owner_no, c.owner_dept NULLS FIRST
+        """, q=f"%{term}%", limit=limit, offset=min(offset, 2**63 - 1))
+        total = rows[0]["row_count"]
+        for row in rows:
+            del row["row_count"]
+        employees = rows if offset < total else []
+        return {"employees": employees, "total": total, "page": page, "pages": (total + limit - 1) // limit}
 
     def owners(self, term, limit):
         return self._rows("""

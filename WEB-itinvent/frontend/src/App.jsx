@@ -8,7 +8,7 @@ import './components/construction/useConstructionWorkLeaveGuard';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 import { canOpenAssistant } from './lib/assistantAccess';
-import { ChatCallsContext, DISABLED_CHAT_CALLS } from './components/chat/calls/ChatCallsContext';
+import { CHAT_CALLS_VISIBLE, ChatCallsContext, DISABLED_CHAT_CALLS } from './components/chat/calls/ChatCallsContext';
 import BrandedRouteLoader from './components/layout/BrandedRouteLoader';
 import ScrollToTop from './components/layout/ScrollToTop';
 import { canAccessAdminArea } from './components/account/accountNavigationConfig';
@@ -521,15 +521,15 @@ const LazyChatCallsProvider = lazy(() => import('./components/chat/calls/ChatCal
 const PostAuthChatCallsProvider = ({ children }) => {
   const { isAuthenticated } = useAuth();
   const [callsValue, setCallsValue] = useState(null);
-  const authed = isAuthenticated();
+  const mountCalls = CHAT_CALLS_VISIBLE && isAuthenticated();
   // The Provider must wrap children unconditionally: returning bare children
   // before login swaps the element type at this position and React remounts the
   // entire route subtree — destroying Login's post-auth state machine and
   // releasing postAuthUiHold mid-flow.
   return (
-    <ChatCallsContext.Provider value={(authed && callsValue) || DISABLED_CHAT_CALLS}>
+    <ChatCallsContext.Provider value={(mountCalls && callsValue) || DISABLED_CHAT_CALLS}>
       {children}
-      {authed ? (
+      {mountCalls ? (
         <Suspense fallback={null}>
           <LazyChatCallsProvider bare onContextValue={setCallsValue} />
         </Suspense>

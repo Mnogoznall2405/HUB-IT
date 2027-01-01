@@ -179,10 +179,24 @@ def chat_env(temp_dir, monkeypatch, request):
         drain_background,
     )
 
-    bg_loop.call_soon_threadsafe(bg_loop.stop)
-    bg_thread.join(timeout=5)
-    chat_db_module._engine = None
-    chat_db_module._session_factory = None
+    async def finish_invalidation():
+        # A debounced flush belongs to the loop that scheduled it. Leaving
+        # it pending on a stopped loop prevents later tests scheduling a flush.
+        hub = importlib.import_module("backend.chat.realtime").chat_realtime
+        task = hub._cache_invalidation_task
+        if task is not None and not task.done() and task.get_loop() is bg_loop:
+            await task
+
+    try:
+        drain_background()
+        asyncio.run_coroutine_threadsafe(finish_invalidation(), bg_loop).result(timeout=5)
+    finally:
+        bg_loop.call_soon_threadsafe(bg_loop.stop)
+        bg_thread.join(timeout=5)
+        if not bg_thread.is_alive():
+            bg_loop.close()
+        chat_db_module._engine = None
+        chat_db_module._session_factory = None
 
 
 def test_employee_link_resolves_exact_unique_email_and_reuses_dialog(chat_env, monkeypatch):
@@ -252,8 +266,11 @@ def test_chat_send_read_and_access_denial_flow(chat_env):
     # Unread counters move through the durable delivery-state outbox; the send
     # ACK schedules the enqueue+apply as a post-response background task.
     drain_background()
+    card_url = f"/chat/conversations/{conversation_id}"
+    assert client.get(card_url).json()["last_message_delivery_status"] == "sent"
 
     set_user(2)
+    assert client.get(card_url).json()["last_message_delivery_status"] is None
     conversations = client.get("/chat/conversations")
     assert conversations.status_code == 200, conversations.text
     summary = next(
@@ -289,6 +306,13 @@ def test_chat_send_read_and_access_denial_flow(chat_env):
             break
         time.sleep(0.3)
     assert summary_after is None or int(summary_after.get("unread_count") or 0) == 0, summary_after
+
+    # The sender's warmed card must reflect the peer's read receipt.
+    set_user(1)
+    deadline = time.monotonic() + 4
+    while client.get(card_url).json()["last_message_delivery_status"] != "read":
+        assert time.monotonic() < deadline, "sender card still shows sent"
+        time.sleep(0.1)
 
     # A user who is not a member must not read the conversation.
     set_user(3)
@@ -363,6 +387,89 @@ def test_new_conversation_is_immediately_visible_in_warmed_lists(chat_env, kind,
             listed = client.get('/chat/conversations', params={'limit': limit})
             assert listed.status_code == 200, listed.text
             assert conversation_id in {row['id'] for row in listed.json()['items']}
+
+
+@pytest.mark.parametrize("chat_env", [(4, 5, 6, 7)], indirect=True)
+def test_conversation_cursor_keeps_empty_chats_in_each_pin_group(chat_env):
+    client, _, drain = chat_env
+    path = "/chat/conversations"
+    expected = []
+    for pinned, peers in ((True, (2, 3, 4)), (False, (5, 6, 7))):
+        ids = []
+        for peer in peers:
+            created = client.post(f"{path}/direct", json={"peer_user_id": peer})
+            assert created.status_code == 200, created.text
+            cid = created.json()["id"]
+            ids.append(cid)
+            if pinned:
+                updated = client.patch(f"{path}/{cid}/settings", json={"is_pinned": True})
+                assert updated.status_code == 200, updated.text
+        sent = client.post(f"{path}/{ids[0]}/messages", json={"body": "Hello"})
+        assert sent.status_code == 200, sent.text
+        drain()
+        expected.extend([ids[0], *sorted(ids[1:], reverse=True)])
+
+    full = client.get(path)
+    assert full.status_code == 200, full.text
+    assert [row["id"] for row in full.json()["items"]] == expected
+
+    # Each dated row ends a page, then two empty chats must follow in descending ID order.
+    cursor = ""
+    for index, cid in enumerate(expected):
+        response = client.get(path, params={"limit": 1, "cursor": cursor})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert [row["id"] for row in page["items"]] == [cid]
+        more = index + 1 < len(expected)
+        assert page["has_more"] is more
+        cursor = page["next_cursor"]
+        assert bool(cursor) is more
+
+
+@pytest.mark.parametrize("chat_env", [(4, 5)], indirect=True)
+def test_incoming_message_moves_empty_chat_above_warmed_cursor(chat_env):
+    client, set_user, drain = chat_env
+    path = "/chat/conversations"
+    peers = {}
+    for peer in (2, 4, 5):
+        created = client.post(f"{path}/direct", json={"peer_user_id": peer})
+        assert created.status_code == 200, created.text
+        peers[created.json()["id"]] = peer
+    drain()
+
+    def fetch(**params):
+        response = client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def send(cid, body):
+        sent = client.post(f"{path}/{cid}/messages", json={"body": body})
+        assert sent.status_code == 200, sent.text
+        drain()
+
+    first, remaining, moved = sorted(peers, reverse=True)
+    send(first, "Original")
+    head = fetch(limit=1)
+    assert head["items"][0]["id"] == first and head["next_cursor"]
+    set_user(peers[moved])
+    send(moved, "Latest")
+    set_user(1)
+
+    # The moved dialog is ahead of the old cursor. The other empty dialog
+    # must still be reachable without refreshing the first page.
+    tail = fetch(limit=1, cursor=head["next_cursor"])
+    assert [row["id"] for row in tail["items"]] == [remaining]
+    assert not tail["has_more"]
+    # Allow the normal 2.5s soft invalidation window after delivery.
+    deadline = time.monotonic() + 4
+    while True:
+        row = fetch(limit=1)["items"][0]
+        if row["id"] == moved and row["unread_count"] == 1:
+            break
+        assert time.monotonic() < deadline, "warmed list did not reflect the incoming message"
+        time.sleep(0.1)
+    assert row["last_message_preview"] == "Latest"
+    assert [row["id"] for row in fetch()["items"]] == [moved, first, remaining]
 
 
 def _png_bytes(size=(300, 200), color=(200, 30, 30)) -> bytes:

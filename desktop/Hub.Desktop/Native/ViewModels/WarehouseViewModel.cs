@@ -24,6 +24,7 @@ public sealed class WarehouseViewModel : ObservableObject
     private const int SuggestLimit = 20;
 
     private readonly IHubApiClient _api;
+    private int _catalogRequestVersion;
     private CancellationTokenSource? _balancesCancellation;
     private CancellationTokenSource? _movementsCancellation;
     private CancellationTokenSource? _detailCancellation;
@@ -114,11 +115,7 @@ public sealed class WarehouseViewModel : ObservableObject
                 : Task.CompletedTask,
             ex => MovementDetailErrorText = TasksViewModel.DescribeError(ex));
         CloseMovementDetailCommand = new NativeRelayCommand(() => SelectedMovement = null);
-        ClearSeriesCommand = new NativeRelayCommand(() =>
-        {
-            _seriesFilterRef = null;
-            SeriesFilterText = string.Empty;
-        });
+        ClearSeriesCommand = new NativeRelayCommand(() => InvalidateMovements(clearSeries: true));
         ShowMovementsCommand = new NativeRelayCommand(parameter =>
         {
             if (parameter is WarehouseBalanceRowViewModel row)
@@ -135,6 +132,21 @@ public sealed class WarehouseViewModel : ObservableObject
         Balances.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasBalances));
         Movements.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasMovements));
         DismissedItems.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasDismissed));
+        ObserveSelection(BalNomenclature, InvalidateBalances);
+        ObserveSelection(BalWarehouse, InvalidateBalances);
+        ObserveSelection(MovNomenclature, () => InvalidateMovements(clearSeries: true));
+        ObserveSelection(MovWarehouse, () => InvalidateMovements());
+    }
+
+    private static void ObserveSelection(WarehouseSuggestFieldViewModel field, Action changed)
+    {
+        field.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(WarehouseSuggestFieldViewModel.SelectedRef))
+            {
+                changed();
+            }
+        };
     }
 
     /// <summary>Тестовый шов дебаунса подсказок (как у ItObjects/Construction).</summary>
@@ -200,8 +212,7 @@ public sealed class WarehouseViewModel : ObservableObject
         {
             if (SetProperty(ref _balancesText, value ?? string.Empty))
             {
-                OnPropertyChanged(nameof(CanSearchBalances));
-                ((NativeAsyncCommand)SearchBalancesCommand).RaiseCanExecuteChanged();
+                InvalidateBalances();
             }
         }
     }
@@ -222,6 +233,7 @@ public sealed class WarehouseViewModel : ObservableObject
         {
             if (SetProperty(ref _isBalancesLoading, value))
             {
+                OnPropertyChanged(nameof(ShowBalancesEmpty));
                 ((NativeAsyncCommand)SearchBalancesCommand).RaiseCanExecuteChanged();
             }
         }
@@ -239,7 +251,8 @@ public sealed class WarehouseViewModel : ObservableObject
         }
     }
 
-    public bool ShowBalancesEmpty => BalancesSearched && !IsBalancesLoading && Balances.Count == 0;
+    public bool ShowBalancesEmpty => BalancesSearched && !IsBalancesLoading && Balances.Count == 0
+        && BalancesErrorText is null && BalancesNoticeText is null;
 
     public string? BalancesErrorText
     {
@@ -281,14 +294,20 @@ public sealed class WarehouseViewModel : ObservableObject
     public DateTime? MovementsDateFrom
     {
         get => _movementsDateFrom;
-        set => SetProperty(ref _movementsDateFrom, value);
+        set
+        {
+            if (SetProperty(ref _movementsDateFrom, value)) InvalidateMovements();
+        }
     }
 
     /// <summary>Конец периода ведомости (date_to).</summary>
     public DateTime? MovementsDateTo
     {
         get => _movementsDateTo;
-        set => SetProperty(ref _movementsDateTo, value);
+        set
+        {
+            if (SetProperty(ref _movementsDateTo, value)) InvalidateMovements();
+        }
     }
 
     /// <summary>Подпись активного фильтра серии (выставляется из строки остатков).</summary>
@@ -319,6 +338,7 @@ public sealed class WarehouseViewModel : ObservableObject
         {
             if (SetProperty(ref _isMovementsLoading, value))
             {
+                OnPropertyChanged(nameof(ShowMovementsEmpty));
                 ((NativeAsyncCommand)SearchMovementsCommand).RaiseCanExecuteChanged();
             }
         }
@@ -354,7 +374,8 @@ public sealed class WarehouseViewModel : ObservableObject
         }
     }
 
-    public bool ShowMovementsEmpty => MovementsSearched && !IsMovementsLoading && Movements.Count == 0;
+    public bool ShowMovementsEmpty => MovementsSearched && !IsMovementsLoading && Movements.Count == 0
+        && MovementsErrorText is null && MovementsNoticeText is null;
 
     public string? MovementsErrorText
     {
@@ -382,6 +403,7 @@ public sealed class WarehouseViewModel : ObservableObject
         {
             if (SetProperty(ref _selectedMovement, value))
             {
+                OnPropertyChanged(nameof(IsMovementDetailOpen));
                 if (value is null)
                 {
                     CancelDetailLoad();
@@ -400,13 +422,7 @@ public sealed class WarehouseViewModel : ObservableObject
     public WarehouseMovementDetailViewModel? MovementDetail
     {
         get => _movementDetail;
-        private set
-        {
-            if (SetProperty(ref _movementDetail, value))
-            {
-                OnPropertyChanged(nameof(IsMovementDetailOpen));
-            }
-        }
+        private set => SetProperty(ref _movementDetail, value);
     }
 
     /// <summary>Панель карточки открыта, когда выбрана строка (даже во время загрузки).</summary>
@@ -460,7 +476,8 @@ public sealed class WarehouseViewModel : ObservableObject
         }
     }
 
-    public bool ShowDismissedEmpty => DismissedSearched && !IsDismissedLoading && DismissedItems.Count == 0;
+    public bool ShowDismissedEmpty => DismissedSearched && !IsDismissedLoading && DismissedItems.Count == 0
+        && DismissedErrorText is null && DismissedNoticeText is null;
 
     public string? DismissedErrorText
     {
@@ -490,11 +507,17 @@ public sealed class WarehouseViewModel : ObservableObject
 
     private async Task LoadAsync(CancellationToken cancellationToken, bool refresh)
     {
+        var version = ++_catalogRequestVersion;
         BannerErrorText = null;
         try
         {
             var status = await _api.GetWarehouse1cCatalogStatusAsync(cancellationToken);
+            if (version != _catalogRequestVersion) return;
             CatalogStatusText = FormatCatalogStatus(status);
+        }
+        catch (Exception) when (version != _catalogRequestVersion)
+        {
+            return;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -520,6 +543,20 @@ public sealed class WarehouseViewModel : ObservableObject
         {
             await LoadDismissedSafelyAsync();
         }
+    }
+
+    private void InvalidateBalances()
+    {
+        CancelBalancesLoad();
+        BalancesSearched = false;
+        IsBalancesLoading = false;
+        if (Balances.Count > 0) Balances.Clear();
+        BalancesErrorText = null;
+        BalancesNoticeText = null;
+        BalancesResultText = string.Empty;
+        BalancesTotalsText = string.Empty;
+        OnPropertyChanged(nameof(CanSearchBalances));
+        ((NativeAsyncCommand)SearchBalancesCommand).RaiseCanExecuteChanged();
     }
 
     private async Task LoadBalancesSafelyAsync()
@@ -579,14 +616,38 @@ public sealed class WarehouseViewModel : ObservableObject
         }
     }
 
+    private void InvalidateMovements(bool clearSeries = false)
+    {
+        CancelMovementsLoad();
+        MovementsSearched = false;
+        IsMovementsLoading = false;
+        IsLoadingMoreMovements = false;
+        _movementsCursor = null;
+        HasMoreMovements = false;
+        SelectedMovement = null;
+        if (Movements.Count > 0) Movements.Clear();
+        MovementsErrorText = null;
+        MovementsNoticeText = null;
+        MovementsResultText = string.Empty;
+        if (clearSeries)
+        {
+            _seriesFilterRef = null;
+            SeriesFilterText = string.Empty;
+        }
+        OnPropertyChanged(nameof(CanSearchMovements));
+        ((NativeAsyncCommand)SearchMovementsCommand).RaiseCanExecuteChanged();
+    }
+
     private async Task LoadMovementsSafelyAsync(bool append)
     {
         CancelMovementsLoad();
         var cancellation = _movementsCancellation = new CancellationTokenSource();
+        MovementsErrorText = null;
         if (!append)
         {
             IsMovementsLoading = true;
-            MovementsErrorText = null;
+            IsLoadingMoreMovements = false;
+            HasMoreMovements = false;
             _movementsCursor = null;
         }
         else
@@ -615,8 +676,8 @@ public sealed class WarehouseViewModel : ObservableObject
 
             if (!append)
             {
+                SelectedMovement = null;
                 Movements.Clear();
-                MovementDetail = null;
             }
 
             foreach (var row in response.Items ?? [])
@@ -655,6 +716,7 @@ public sealed class WarehouseViewModel : ObservableObject
     {
         CancelDetailLoad();
         var cancellation = _detailCancellation = new CancellationTokenSource();
+        MovementDetail = null;
         IsMovementDetailLoading = true;
         MovementDetailErrorText = null;
         try
@@ -753,6 +815,7 @@ public sealed class WarehouseViewModel : ObservableObject
     {
         MovNomenclature.SelectExternally(row.NomenclatureRef, row.NomenclatureTitle);
         MovWarehouse.SelectExternally(row.WarehouseRef, row.WarehouseName);
+        if (_seriesFilterRef != row.SeriesRef) InvalidateMovements();
         _seriesFilterRef = string.IsNullOrWhiteSpace(row.SeriesRef) ? null : row.SeriesRef;
         SeriesFilterText = string.IsNullOrWhiteSpace(row.SeriesLabel) ? string.Empty : row.SeriesLabel;
         SelectedTab = TabMovements;
@@ -838,6 +901,7 @@ public sealed class WarehouseViewModel : ObservableObject
     /// <summary>Выход из сессии: отмена всех загрузок и сброс состояния страницы.</summary>
     public void Reset()
     {
+        _catalogRequestVersion++;
         CancelBalancesLoad();
         CancelMovementsLoad();
         CancelDetailLoad();
@@ -857,8 +921,7 @@ public sealed class WarehouseViewModel : ObservableObject
         OnPropertyChanged(nameof(IsBalancesTab));
         OnPropertyChanged(nameof(IsMovementsTab));
         OnPropertyChanged(nameof(IsDismissedTab));
-        _balancesText = string.Empty;
-        OnPropertyChanged(nameof(BalancesText));
+        BalancesText = string.Empty;
         _seriesFilterRef = null;
         SeriesFilterText = string.Empty;
         _movementsDateFrom = null;
@@ -960,6 +1023,7 @@ public sealed class WarehouseSuggestFieldViewModel : ObservableObject
             OnPropertyChanged(nameof(SelectedRef));
             if (value is not null)
             {
+                CancelSuggestions();
                 _suppressText = true;
                 try
                 {
@@ -1000,11 +1064,8 @@ public sealed class WarehouseSuggestFieldViewModel : ObservableObject
 
     public void Clear()
     {
-        _suggestCancellation?.Cancel();
-        _suggestCancellation?.Dispose();
-        _suggestCancellation = null;
+        CancelSuggestions();
         Options.Clear();
-        IsSearching = false;
         _selected = null;
         OnPropertyChanged(nameof(SelectedOption));
         OnPropertyChanged(nameof(SelectedRef));
@@ -1019,11 +1080,17 @@ public sealed class WarehouseSuggestFieldViewModel : ObservableObject
         }
     }
 
-    private async Task SuggestSafelyAsync()
+    private void CancelSuggestions()
     {
         _suggestCancellation?.Cancel();
         _suggestCancellation?.Dispose();
-        var cancellation = _suggestCancellation = new CancellationTokenSource();
+        _suggestCancellation = null;
+        IsSearching = false;
+    }
+
+    private async Task SuggestSafelyAsync()
+    {
+        CancelSuggestions();
         var query = _text.Trim();
         if (query.Length < MinQueryLength)
         {
@@ -1031,10 +1098,12 @@ public sealed class WarehouseSuggestFieldViewModel : ObservableObject
             return;
         }
 
+        var cancellation = _suggestCancellation = new CancellationTokenSource();
         IsSearching = true;
         try
         {
             await _delay(Debounce, cancellation.Token);
+            if (cancellation.IsCancellationRequested) return;
             var items = await _search(query, cancellation.Token);
             if (cancellation.IsCancellationRequested)
             {

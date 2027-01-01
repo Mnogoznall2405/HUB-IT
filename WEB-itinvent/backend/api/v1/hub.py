@@ -30,6 +30,7 @@ from backend.services.authorization_service import (
     PERM_DATABASE_WRITE,
     PERM_HUB_ABSENCES_MANAGE,
     PERM_MAIL_ACCESS,
+    PERM_CONSTRUCTION_READ,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
     PERM_TASKS_MANAGE_ALL,
@@ -1341,8 +1342,17 @@ async def get_controller_users(
 async def get_task_projects(
     response: Response,
     include_inactive: bool = Query(False),
-    _: User = Depends(require_permission(PERM_TASKS_READ)),
+    construction_only: bool = Query(False),
+    current_user: User = Depends(require_permission(PERM_TASKS_READ)),
 ):
+    if construction_only:
+        ensure_user_permission(current_user, PERM_CONSTRUCTION_READ)
+        from backend.services.construction_task_projects import construction_projects
+        response.headers["Cache-Control"] = "private, no-store"
+        try:
+            return {"items": await run_in_threadpool(construction_projects)}
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
     items = await run_in_threadpool(
         hub_service.list_task_projects,
         include_inactive=bool(include_inactive),
@@ -1495,6 +1505,7 @@ async def get_tasks(
     offset: int = Query(0, ge=0),
     parent_task_id: str = Query("", min_length=0),
     top_level_only: bool = Query(False),
+    project_id: list[str] = Query(default=[], max_length=100),
     current_user: User = Depends(require_permission(PERM_TASKS_READ)),
 ):
     allow_all = _can_manage_all_tasks(current_user)
@@ -1521,6 +1532,7 @@ async def get_tasks(
         allow_all_scope=allow_all,
         parent_task_id=_normalize_text(parent_task_id) or None,
         top_level_only=bool(top_level_only),
+        project_filters=project_id,
     )
     return await run_in_threadpool(_enrich_task_collection, payload, current_user)
 
@@ -2441,12 +2453,14 @@ async def create_task_comment(
 @router.post("/tasks/{task_id}/comments/mark-seen")
 async def mark_task_comments_seen(
     task_id: str,
+    last_comment_id: Optional[str] = Query(None, min_length=1, max_length=128),
     current_user: User = Depends(require_permission(PERM_TASKS_READ)),
 ):
     try:
         result = await run_in_threadpool(
             hub_service.mark_task_comments_seen,
             task_id=task_id,
+            last_comment_id=last_comment_id,
             user=_actor_dict(current_user),
             is_admin=_is_admin_user(current_user),
         )
@@ -2455,6 +2469,7 @@ async def mark_task_comments_seen(
             task_id=task_id,
             user_id=int(current_user.id),
             event_types=["task.comment_added"],
+            last_comment_id=last_comment_id,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

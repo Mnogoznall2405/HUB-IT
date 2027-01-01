@@ -73,8 +73,9 @@ export function useDatabaseEquipmentData({
     [DATA_MODE_EQUIPMENT]: null,
     [DATA_MODE_CONSUMABLES]: null,
   });
-  // ITEMS.ID set already sent to /equipment/current-acts (lazy act column).
-  const currentActsFetchedRef = useRef(new Set());
+  // During a list load reserve each ID once. When restoring a tab, only
+  // trust act statuses already committed to the snapshot's actual rows.
+  const currentActsRequestedRef = useRef(new Set());
   // Last server data_version observed per db scope; a newer version on any
   // subsequent response means someone else mutated the data meanwhile.
   const seenDataVersionRef = useRef({});
@@ -260,47 +261,50 @@ export function useDatabaseEquipmentData({
       ),
       { staleTimeMs, force }
     );
-    handleListDataVersion(data?.data_version, { clearStale: force, scope: requestScope });
     return {
       ...(data || {}),
       grouped: normalizeGroupedDatabaseData(data?.grouped || {}),
     };
-  }, [getDbCacheScope, pageLimit, staleTimeMs, handleListDataVersion]);
+  }, [getDbCacheScope, pageLimit, staleTimeMs]);
 
   // Lazy batch for the "current act" column: the list endpoint no longer runs
   // the heavy enrich CTE; visible rows fetch acts in one call and merge in.
-  const loadCurrentActsForGrouped = useCallback((groupedData, isCurrent) => {
+  const loadCurrentActsForGrouped = useCallback((groupedData, isCurrent, { restoring = false } = {}) => {
     if (!groupedData || typeof equipmentAPI.getCurrentActs !== 'function') return;
 
+    const requested = currentActsRequestedRef.current;
     const freshIds = [];
     Object.values(groupedData).forEach((locations) => {
       Object.values(locations || {}).forEach((items) => {
         (items || []).forEach((item) => {
           const id = Number(item?.ID ?? item?.id);
-          if (Number.isFinite(id) && !currentActsFetchedRef.current.has(id)) {
-            currentActsFetchedRef.current.add(id);
-            freshIds.push(id);
-          }
+          if (!Number.isFinite(id) || requested.has(id)) return;
+          requested.add(id);
+          if (!restoring || item.current_act_available == null) freshIds.push(id);
         });
       });
     });
     if (!freshIds.length) return;
 
-    (async () => {
-      try {
-        const response = await equipmentAPI.getCurrentActs(freshIds);
-        const actsByItemId = {};
-        (response?.items || []).forEach((entry) => {
-          if (entry && entry.item_id != null) actsByItemId[entry.item_id] = entry;
-        });
-        if (typeof isCurrent === 'function' && !isCurrent()) return;
-        const merge = (prev) => mergeCurrentActsIntoGrouped(prev, actsByItemId);
-        setAllEquipment((prev) => merge(prev));
-        setFilteredData?.((prev) => (prev == null ? prev : merge(prev)));
-        // equipment is derived from allEquipment by the selectedBranch effect.
-      } catch (error) {
-        freshIds.forEach((id) => currentActsFetchedRef.current.delete(id));
-        console.error('Error fetching current acts:', error);
+    void (async () => {
+      for (let start = 0; start < freshIds.length; start += DATABASE_EQUIPMENT_PAGE_LIMIT) {
+        if (!isCurrent()) return;
+        const batch = freshIds.slice(start, start + DATABASE_EQUIPMENT_PAGE_LIMIT);
+        try {
+          const response = await equipmentAPI.getCurrentActs(batch);
+          if (!isCurrent()) return;
+          const actsByItemId = {};
+          (response?.items || []).forEach((entry) => {
+            if (entry?.item_id != null) actsByItemId[entry.item_id] = entry;
+          });
+          if (!Object.keys(actsByItemId).length) continue;
+          const merge = (prev) => (isCurrent() ? mergeCurrentActsIntoGrouped(prev, actsByItemId) : prev);
+          setAllEquipment(merge);
+          setFilteredData?.((prev) => (prev == null ? prev : merge(prev)));
+        } catch (error) {
+          batch.forEach(id => requested.delete(id));
+          if (isCurrent()) console.error('Error fetching current acts:', error);
+        }
       }
     })();
   }, [setFilteredData]);
@@ -332,6 +336,7 @@ export function useDatabaseEquipmentData({
       while (cursor <= resolvedTotalPages && loadedPagesInRun < Math.max(1, maxPages)) {
         const pageResult = await fetchEquipmentGroupedPage(cursor, { force, mode });
         if (!isCurrent()) return;
+        handleListDataVersion(pageResult.data_version, { scope });
         mergedChunk = mergeGroupedEquipment(mergedChunk, pageResult.grouped || {});
         latestServerTotal = Number(pageResult.total || latestServerTotal || 0);
         cursor += 1;
@@ -367,6 +372,7 @@ export function useDatabaseEquipmentData({
     getDbCacheScope,
     serverTotal,
     fetchEquipmentGroupedPage,
+    handleListDataVersion,
     loadCurrentActsForGrouped,
   ]);
 
@@ -384,6 +390,7 @@ export function useDatabaseEquipmentData({
     try {
       const firstPageResult = await fetchEquipmentGroupedPage(1, { force, mode });
       if (!isCurrent()) return;
+      handleListDataVersion(firstPageResult.data_version, { clearStale: force, scope });
       const firstGrouped = firstPageResult.grouped || {};
       const firstLoadedCount = countGroupedItems(firstGrouped);
       const totalFromServer = Number(firstPageResult.total || firstLoadedCount || 0);
@@ -404,6 +411,7 @@ export function useDatabaseEquipmentData({
       setInitialLoadDone(true);
       if (force) bumpComparisonRevision();
       if (mode === DATA_MODE_EQUIPMENT) {
+        currentActsRequestedRef.current = new Set();
         loadCurrentActsForGrouped(firstGrouped, isCurrent);
       }
 
@@ -434,10 +442,13 @@ export function useDatabaseEquipmentData({
           error?.response?.data?.detail || 'Не удалось загрузить данные базы. Повторите попытку.'
         );
       }
+    } finally {
+      if (isCurrent()) setModeLoading(false);
     }
   }, [
     notifyDatabaseError,
     fetchEquipmentGroupedPage,
+    handleListDataVersion,
     loadMoreEquipmentPages,
     loadCurrentActsForGrouped,
     pageLimit,
@@ -463,7 +474,8 @@ export function useDatabaseEquipmentData({
   const resetEquipmentData = useCallback(() => {
     generationRef.current += 1;
     loadingMoreRef.current = null;
-    currentActsFetchedRef.current.clear();
+    currentActsRequestedRef.current = new Set();
+    loadMoreRetryAtRef.current = 0;
     setInitialLoadDone(false);
     setEquipment({});
     setAllEquipment({});
@@ -496,20 +508,26 @@ export function useDatabaseEquipmentData({
     loadingMoreRef.current = null;
     setLoadingMoreEquipment(false);
 
+    currentActsRequestedRef.current = new Set();
+    loadMoreRetryAtRef.current = 0;
     const cachedSnapshot = modeSnapshotsRef.current[nextMode];
     if (cachedSnapshot?.initialLoadDone) {
       applyModeSnapshot(cachedSnapshot);
+      if (nextMode === DATA_MODE_EQUIPMENT) {
+        const generation = generationRef.current;
+        const scope = getDbCacheScope();
+        loadCurrentActsForGrouped(cachedSnapshot.allEquipment, () => (
+          generation === generationRef.current && scope === currentScopeRef.current()
+        ), { restoring: true });
+      }
       setModeLoading(false);
       return;
     }
 
     setModeLoading(true);
     applyModeSnapshot(createEmptyModeSnapshot());
-    const pending = fetchAllEquipment({ force: false, mode: nextMode });
-    const generation = generationRef.current;
-    await pending;
-    if (generation === generationRef.current) setModeLoading(false);
-  }, [applyModeSnapshot, fetchAllEquipment, persistCurrentModeSnapshot]);
+    await fetchAllEquipment({ force: false, mode: nextMode });
+  }, [applyModeSnapshot, fetchAllEquipment, getDbCacheScope, loadCurrentActsForGrouped, persistCurrentModeSnapshot]);
 
   useEffect(() => {
     if (!initialLoadDone) return;

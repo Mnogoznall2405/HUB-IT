@@ -105,7 +105,6 @@ describe('ConstructionObjectSettingsDialog', () => {
           { role_key: 'project_lead', employee_code: null },
           { role_key: 'pto_manager', employee_code: null },
           { role_key: 'umto_coordinator', employee_code: null },
-          { role_key: 'chief_project_engineer', employee_code: null },
           { role_key: 'site_manager', employee_code: 'E12' },
         ],
       });
@@ -117,8 +116,12 @@ describe('ConstructionObjectSettingsDialog', () => {
     const second = { group_ref: '22222222-2222-2222-2222-222222222222', group_name: 'Второй проект' };
     renderDialog({ item: { object_ref: 'bsbf-10', kind: 'project', name: 'Вологда', source_groups: [group, second] } });
     await screen.findByText('Второй проект');
+    mockSearchEmployees.mockResolvedValue({ items: [{ employee_code: 'E9', full_name: 'Тестов Сергей' }] });
+    fireEvent.change(screen.getByRole('combobox', { name: 'ГИП · ЕАСИ' }), { target: { value: 'Тестов' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Тестов Сергей/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Сдан · Второй проект' }));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить команду' }));
-    await waitFor(() => expect(mockCreateManagedObject).toHaveBeenCalledWith(expect.objectContaining({ groups: [group, second] })));
+    await waitFor(() => expect(mockCreateManagedObject).toHaveBeenCalledWith(expect.objectContaining({ groups: [{ ...group, chief_engineer_code: 'E9' }, { ...second, handed_over: true }] })));
   });
 
   it('shows role history for an existing managed object', async () => {

@@ -104,9 +104,10 @@ export const equipmentComputersAPI = {
     return payload;
   },
 
-  getAgentComputerChanges: async (limit = 50) => {
+  getAgentComputerChanges: async (limit = 50, { signal } = {}) => {
     const response = await apiClient.get('/inventory/changes', {
       params: { limit },
+      ...(signal ? { signal } : {}),
     });
     return response.data;
   },

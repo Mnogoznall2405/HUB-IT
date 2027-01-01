@@ -10,6 +10,7 @@ from sqlalchemy import select
 from backend.appdb.db import app_session, initialize_app_schema, is_app_database_configured
 from backend.appdb.models import (
     AppConstructionObject,
+    AppConstructionDirectionRoleAssignment,
     AppConstructionObject1CGroup,
     AppConstructionObjectRoleAssignment,
     AppConstructionWorkItem,
@@ -23,7 +24,10 @@ OBJECT_ROLE_KEYS = (
     "chief_project_engineer",
     "site_manager",
 )
-CONSTRUCTION_ROLE_KEYS = OBJECT_ROLE_KEYS  # backward-compatible alias
+ENGINEER = "chief_project_engineer"
+# IT objects use their own team contract, including an object-level engineer.
+SITE_ROLE_KEYS = tuple(key for key in OBJECT_ROLE_KEYS if key != ENGINEER)
+CONSTRUCTION_ROLE_KEYS = SITE_ROLE_KEYS
 
 
 class ConstructionObjectConflict(ValueError):
@@ -109,6 +113,7 @@ def _serialize_group(row: AppConstructionObject1CGroup) -> dict[str, Any]:
     return {
         "group_ref": str(row.group_ref),
         "group_name": str(row.group_name or ""),
+        "handed_over": bool(row.handed_over),
     }
 
 
@@ -186,19 +191,32 @@ class ConstructionManagementService:
         include_inactive: bool = False,
         include_history: bool = False,
     ) -> list[dict[str, Any]]:
+        return self._load_objects(include_inactive=include_inactive, include_history=include_history)
+
+    def _load_objects(
+        self,
+        *,
+        include_inactive: bool,
+        include_history: bool,
+        object_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         with app_session(self._database_url) as session:
             object_query = select(AppConstructionObject)
+            if object_id is not None:
+                object_query = object_query.where(AppConstructionObject.id == object_id)
             if not include_inactive:
                 object_query = object_query.where(AppConstructionObject.is_active.is_(True))
             object_rows = session.scalars(
                 object_query.order_by(AppConstructionObject.name, AppConstructionObject.id)
             ).all()
+            if not object_rows:
+                return []
             object_ids = [str(row.id) for row in object_rows]
             group_rows = session.scalars(
                 select(AppConstructionObject1CGroup)
                 .where(AppConstructionObject1CGroup.object_id.in_(object_ids))
                 .order_by(AppConstructionObject1CGroup.group_name, AppConstructionObject1CGroup.group_ref)
-            ).all() if object_ids else []
+            ).all()
             role_query = (
                 select(AppConstructionObjectRoleAssignment)
                 .where(AppConstructionObjectRoleAssignment.object_id.in_(object_ids))
@@ -211,7 +229,12 @@ class ConstructionManagementService:
             )
             if not include_history:
                 role_query = role_query.where(AppConstructionObjectRoleAssignment.valid_to.is_(None))
-            role_rows = session.scalars(role_query).all() if object_ids else []
+            role_rows = session.scalars(role_query).all()
+            model = AppConstructionDirectionRoleAssignment
+            projects = select(model).where(model.object_id.in_(object_ids), model.role_key == ENGINEER)
+            if not include_history:
+                projects = projects.where(model.valid_to.is_(None))
+            project_rows = session.scalars(projects.order_by(model.valid_from.desc())).all()
 
         groups_by_object: dict[str, list[AppConstructionObject1CGroup]] = {
             object_id: [] for object_id in object_ids
@@ -223,10 +246,18 @@ class ConstructionManagementService:
         history_by_object: dict[str, list[dict[str, Any]]] = {object_id: [] for object_id in object_ids}
         for row in role_rows:
             serialized = _serialize_role(row)
-            if row.valid_to is None:
+            if row.valid_to is None and row.role_key != ENGINEER:
                 team_by_object.setdefault(str(row.object_id), []).append(serialized)
             if include_history:
                 history_by_object.setdefault(str(row.object_id), []).append(serialized)
+
+        engineers = {}
+        for role in project_rows:
+            member = {**_serialize_role(role), "group_ref": role.group_ref}
+            if role.valid_to is None:
+                engineers[(role.object_id, role.group_ref)] = member
+            if include_history:
+                history_by_object[role.object_id].append(member)
 
         return [
             {
@@ -234,7 +265,7 @@ class ConstructionManagementService:
                 "name": str(row.name),
                 "is_active": bool(row.is_active),
                 "groups": [
-                    _serialize_group(group_row)
+                    {**_serialize_group(group_row), "chief_engineer": engineers.get((row.id, group_row.group_ref))}
                     for group_row in groups_by_object.get(str(row.id), [])
                 ],
                 "team": team_by_object.get(str(row.id), []),
@@ -246,11 +277,12 @@ class ConstructionManagementService:
         ]
 
     def get_object(self, object_id: str, *, include_history: bool = True) -> dict[str, Any]:
-        normalized_id = _text(object_id, max_length=64)
-        for item in self.list_objects(include_inactive=True, include_history=include_history):
-            if item["id"] == normalized_id:
-                return item
-        raise ValueError("Объект не найден")
+        objects = self._load_objects(
+            object_id=_text(object_id, max_length=64), include_inactive=True, include_history=include_history,
+        )
+        if not objects:
+            raise ValueError("Объект не найден")
+        return objects[0]
 
     def get_snapshot_definitions(self) -> list[dict[str, Any]]:
         return self.list_objects(include_inactive=False, include_history=False)
@@ -273,12 +305,16 @@ class ConstructionManagementService:
         actor_user_id: int,
         expected_updated_at: datetime | None = None,
         create_id: str | None = None,
+        project_updates: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         normalized_name = _text(name)
         if not normalized_name:
             raise ValueError("Укажите название объекта")
         normalized_groups = _normalize_groups(groups)
-        role_updates = _normalize_role_updates(role_candidates, allowed_keys=OBJECT_ROLE_KEYS)
+        role_updates = _normalize_role_updates(role_candidates, allowed_keys=SITE_ROLE_KEYS)
+        project_updates = project_updates or {}
+        if set(project_updates) - {group["group_ref"] for group in normalized_groups}:
+            raise ValueError("Проект не относится к площадке")
         normalized_object_id = _text(object_id, max_length=64) or create_id or f"construction-{uuid.uuid4().hex[:20]}"
         actor_id = int(actor_user_id)
 
@@ -330,6 +366,12 @@ class ConstructionManagementService:
             }
             desired = {item["group_ref"]: item for item in normalized_groups}
             removed = set(existing_groups) - set(desired)
+            direction = AppConstructionDirectionRoleAssignment
+            if removed and (any(existing_groups[key].handed_over for key in removed) or session.scalar(
+                select(direction.id).where(direction.object_id == normalized_object_id,
+                                           direction.group_ref.in_(removed), direction.role_key == ENGINEER).limit(1)
+            ) is not None):
+                raise ValueError("Нельзя отвязать проект со статусом сдачи или историей ГИПа")
             if removed and session.scalar(select(AppConstructionWorkItem.id).where(
                 AppConstructionWorkItem.object_id == normalized_object_id,
                 AppConstructionWorkItem.group_ref.in_(removed),
@@ -341,17 +383,24 @@ class ConstructionManagementService:
             for group_ref, item in desired.items():
                 existing = existing_groups.get(group_ref)
                 if existing is None:
-                    session.add(
-                        AppConstructionObject1CGroup(
-                            object_id=normalized_object_id,
-                            group_ref=group_ref,
-                            group_name=item["group_name"],
-                            created_by_user_id=actor_id,
-                            created_at=now,
-                        )
+                    existing = AppConstructionObject1CGroup(
+                        object_id=normalized_object_id, group_ref=group_ref,
+                        group_name=item["group_name"], created_by_user_id=actor_id, created_at=now,
                     )
+                    session.add(existing)
                 else:
                     existing.group_name = item["group_name"]
+                update = project_updates.get(group_ref, {})
+                if "handed_over" in update:
+                    existing.handed_over = update["handed_over"]
+                if "chief_engineer" in update:
+                    _apply_role_updates(
+                        session=session, model=direction,
+                        scope_filter=(direction.object_id == normalized_object_id, direction.group_ref == group_ref),
+                        role_updates={ENGINEER: _normalize_employee_candidate(update["chief_engineer"])},
+                        actor_id=actor_id, now=now,
+                        extra_fields={"object_id": normalized_object_id, "group_ref": group_ref},
+                    )
 
             _apply_role_updates(
                 session=session,

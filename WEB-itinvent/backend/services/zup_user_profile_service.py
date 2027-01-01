@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 from collections import defaultdict
+from functools import lru_cache
 from typing import Any
 
 from backend.services.address_book_service import (
@@ -106,11 +107,23 @@ class ZupUserProfileService:
                 if login:
                     login_index[login].append(candidate)
 
-        return {
-            "email": dict(email_index),
-            "login": dict(login_index),
-            "name": dict(name_index),
-        }
+        # Entries belong to this exact directory version. Replacing the index
+        # also discards negative matches and profiles from the old version.
+        @lru_cache(maxsize=8192)
+        def resolve(username, email, mailbox_login, mailbox_email, full_name):
+            accounts = (username, email, mailbox_login, mailbox_email)
+            emails = {normalize_email(value) for value in accounts if "@" in value}
+            profile = self._unique_profile(email_index, emails)
+            if profile is not None:
+                return profile
+            logins = {login for value in accounts if (login := self._account_login(value))}
+            profile = self._unique_profile(login_index, logins)
+            if profile is not None:
+                return profile
+            name = normalize_search_text(full_name)
+            return self._unique_profile(name_index, {name}) if name else None
+
+        return {"resolve": resolve}
 
     def _load_source(self) -> dict[str, Any]:
         cache = self._source_service.load_cache()
@@ -172,30 +185,13 @@ class ZupUserProfileService:
     def resolve_user(self, user: dict[str, Any] | None) -> dict[str, Any] | None:
         if not isinstance(user, dict):
             return None
-        index = self._get_index()
-
-        emails = {
-            normalize_email(user.get(field))
-            for field in ("email", "mailbox_email", "mailbox_login", "username")
-            if "@" in normalize_email(user.get(field))
-        }
-        profile = self._unique_profile(index["email"], emails)
-        if profile is not None:
-            return profile
-
-        logins = {
-            self._account_login(user.get(field))
-            for field in ("username", "mailbox_login", "email", "mailbox_email")
-            if self._account_login(user.get(field))
-        }
-        profile = self._unique_profile(index["login"], logins)
-        if profile is not None:
-            return profile
-
-        full_name = normalize_search_text(user.get("full_name"))
-        if not full_name:
-            return None
-        return self._unique_profile(index["name"], {full_name})
+        lookup = self._get_index()["resolve"]
+        profile = lookup(
+            normalize_text(user.get("username")), normalize_text(user.get("email")),
+            normalize_text(user.get("mailbox_login")), normalize_text(user.get("mailbox_email")),
+            normalize_text(user.get("full_name")),
+        )
+        return dict(profile) if profile is not None else None
 
 
 zup_user_profile_service = ZupUserProfileService()

@@ -44,14 +44,8 @@ import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
 import { equipmentAPI } from '../api/client';
-import ComputerSecurityPanel from '../components/computers/ComputerSecurityPanel';
-import AccountPolicyPanel from '../components/computers/AccountPolicyPanel';
-import ComputerDiagnostics, { HardwareCopyButton, HardwareSection } from '../components/computers/ComputerDiagnostics';
 import { diskFacts, hasUncorrectedErrors, monitorDescription } from '../components/computers/hardwareFacts';
 import { SmartHistory, WindowsStability } from '../components/computers/ComputerStability';
-import ComputerUpdates from '../components/computers/ComputerUpdates';
-import ComputerSoftwareList from '../components/computers/ComputerSoftwareList';
-import ComputerUsbList from '../components/computers/ComputerUsbList';
 import ComputerDrawer, { DetailCard, DrawerSectionButton } from '../components/computers/ComputerDrawer';
 import HardwareChanges from '../components/computers/HardwareChanges';
 import ComputerStatus, { statusLabel } from '../components/computers/ComputerStatus';
@@ -68,13 +62,23 @@ import {
   number,
   rows as objectRows,
 } from '../components/computers/DiagnosticSections';
-import SoftwareFleetSearchDialog from '../components/computers/SoftwareFleetSearchDialog';
-import UsbFleetSearchDialog from '../components/computers/UsbFleetSearchDialog';
-import FleetHealthDialog from '../components/computers/FleetHealthDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { useTheme } from '@mui/material/styles';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../theme/officeUiTokens';
+
+const ComputerSecurityPanel = React.lazy(() => import('../components/computers/ComputerSecurityPanel'));
+const AccountPolicyPanel = React.lazy(() => import('../components/computers/AccountPolicyPanel'));
+const ComputerUpdates = React.lazy(() => import('../components/computers/ComputerUpdates'));
+const ComputerSoftwareList = React.lazy(() => import('../components/computers/ComputerSoftwareList'));
+const ComputerUsbList = React.lazy(() => import('../components/computers/ComputerUsbList'));
+const SoftwareFleetSearchDialog = React.lazy(() => import('../components/computers/SoftwareFleetSearchDialog'));
+const UsbFleetSearchDialog = React.lazy(() => import('../components/computers/UsbFleetSearchDialog'));
+const FleetHealthDialog = React.lazy(() => import('../components/computers/FleetHealthDialog'));
+const loadDiagnostics = () => import('../components/computers/ComputerDiagnostics');
+const ComputerDiagnostics = React.lazy(loadDiagnostics);
+const HardwareCopyButton = React.lazy(() => loadDiagnostics().then(m => ({ default: m.HardwareCopyButton })));
+const HardwareSection = React.lazy(() => loadDiagnostics().then(m => ({ default: m.HardwareSection })));
 
 const SEEN_CHANGES_STORAGE_KEY = 'computers_seen_changes_by_pc_v1';
 const USER_PROFILE_HIDE_SYSTEM_FOLDERS_STORAGE_KEY = 'computers_hide_system_user_profile_folders_v1';
@@ -654,6 +658,10 @@ function resolveUserProfileSizes(pc) {
   };
 }
 
+function normalizeMac(value) {
+  return String(value || '').trim().replace(/[:-]/g, '').toUpperCase();
+}
+
 function pcChangeKey(pc) {
   const mac = String(pc?.mac_address || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
   if (mac) return `mac:${mac}`;
@@ -937,9 +945,10 @@ function ComputersWorkspace() {
   const [hideActionLoading, setHideActionLoading] = useState(false);
   const [selected, setSelected] = useState(null);
   const [open, setOpen] = useState(false);
-  const [softwareSearchOpen, setSoftwareSearchOpen] = useState(false);
-  const [usbSearchOpen, setUsbSearchOpen] = useState(false);
-  const [fleetHealthOpen, setFleetHealthOpen] = useState(false);
+  // null — инструмент ещё не загружали. После закрытия сохраняем введённые фильтры.
+  const [softwareSearchOpen, setSoftwareSearchOpen] = useState(null);
+  const [usbSearchOpen, setUsbSearchOpen] = useState(null);
+  const [fleetHealthOpen, setFleetHealthOpen] = useState(null);
 
   const [searchParams] = useSearchParams();
   // Ссылка из карточки объекта ИТ: ?open=<MAC> сразу открывает карточку ПК, ?back=<путь> даёт кнопку «Назад».
@@ -1078,17 +1087,23 @@ function ComputersWorkspace() {
     debouncedQueryRef.current = debouncedQuery;
   }, [debouncedQuery]);
 
-  const loadChangesDeferred = useCallback(() => {
-    equipmentAPI.getAgentComputerChanges(50)
+  // Changes cover the accessible fleet, independent of the current list filters.
+  useEffect(() => {
+    if (loading) return undefined;
+    const controller = new AbortController();
+    equipmentAPI.getAgentComputerChanges(50, { signal: controller.signal })
       .then((changeData) => {
-        if (changeData && typeof changeData === 'object') {
+        if (!controller.signal.aborted && changeData && typeof changeData === 'object') {
           setChanges(changeData);
         }
       })
       .catch((err) => {
-        console.error('Computers changes load failed', err);
+        if (!controller.signal.aborted && !isRequestAbortedError(err)) {
+          console.error('Computers changes load failed', err);
+        }
       });
-  }, []);
+    return () => controller.abort();
+  }, [loading, scope, summaryRevision]);
 
   useEffect(() => {
     const normalized = normalizeComputersSearchInput(q);
@@ -1147,6 +1162,8 @@ function ComputersWorkspace() {
     limit = COMPUTERS_PAGE_SIZE,
     silent = false,
   } = {}) => {
+    const scopeKey = JSON.stringify({ ...searchFilterParams, sortBy: 'hostname', sortDir: 'asc' });
+    if (append && loadedScopeKeyRef.current !== scopeKey) return false;
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     if (abortControllerRef.current) {
@@ -1177,7 +1194,7 @@ function ComputersWorkspace() {
         requestId: `cmp-${requestId}`,
         signal: controller.signal,
       });
-      if (requestId !== requestIdRef.current) return false;
+      if (controller.signal.aborted || requestId !== requestIdRef.current) return false;
       if (pcPayload?.notModified) {
         lastLoadOkAtRef.current = Date.now();
         setLastUpdatedAt(lastLoadOkAtRef.current);
@@ -1189,7 +1206,6 @@ function ComputersWorkspace() {
       headRef.current = !append && pcPayload?.etag ? { key, etag: pcPayload.etag } : null;
       const items = Array.isArray(pcPayload?.items) ? pcPayload.items : (Array.isArray(pcPayload) ? pcPayload : []);
       const prevList = computersRef.current;
-      const scopeKey = JSON.stringify({ ...searchFilterParams, sortBy: 'hostname', sortDir: 'asc' });
       const total = Number(pcPayload?.total ?? items.length) || 0;
       // Фоновое/ручное обновление запрашивает только голову списка. Если пользователь уже подгрузил
       // больше строк того же запроса, заменяем голову и сохраняем загруженный хвост: список не обрезается.
@@ -1246,10 +1262,16 @@ function ComputersWorkspace() {
       setStaleError(false);
       return true;
     } catch (err) {
-      if (isRequestAbortedError(err) || requestId !== requestIdRef.current) {
+      if (controller.signal.aborted || isRequestAbortedError(err) || requestId !== requestIdRef.current) {
         return false;
       }
       console.error('Computers load failed', err);
+      if (loadedScopeKeyRef.current !== scopeKey) {
+        // Old rows may remain visible with a warning, but their cursor belongs to another filter.
+        // Returning to it must also reload its cursor rather than accepting a 304.
+        headRef.current = null;
+        setSearchMeta((prev) => ({ ...prev, has_more: false, next_offset: null }));
+      }
       if (computersRef.current.length > 0) {
         setStaleError(true);
       } else {
@@ -1258,14 +1280,16 @@ function ComputersWorkspace() {
       retryDelaySecRef.current = Math.min(retryDelaySecRef.current + AUTO_REFRESH_STEP_SEC, AUTO_REFRESH_MAX_SEC);
       return false;
     } finally {
-      if (requestId === requestIdRef.current) {
+      if (!controller.signal.aborted && requestId === requestIdRef.current) {
         if (showFullLoader) setLoading(false);
         if (showRefreshOverlay) setRefreshing(false);
         if (append) setLoadingMore(false);
         inFlightRef.current = false;
         if (loadMorePendingRef.current) {
           loadMorePendingRef.current = false;
-          setTimeout(() => { void handleLoadMoreRef.current?.(); }, 0);
+          setTimeout(() => {
+            if (!controller.signal.aborted) void handleLoadMoreRef.current?.();
+          }, 0);
         }
       }
     }
@@ -1278,39 +1302,8 @@ function ComputersWorkspace() {
 
   const searchParamsKey = JSON.stringify(searchFilterParams);
 
-  const scheduleNextPoll = useCallback((delaySec) => {
-    clearPollTimer();
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-    const nextDelaySec = Number.isFinite(Number(delaySec)) ? Number(delaySec) : retryDelaySecRef.current;
-    pollTimerRef.current = setTimeout(async () => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-        clearPollTimer();
-        return;
-      }
-      const queryPending = normalizeComputersSearchInput(qRef.current) !== normalizeComputersSearchInput(debouncedQueryRef.current);
-      if (queryPending || inFlightRef.current) {
-        scheduleNextPoll(Math.min(5, retryDelaySecRef.current));
-        return;
-      }
-      bumpSummaryRevision();
-      await loadRef.current({
-        withLoader: false,
-        silent: true,
-        append: false,
-        offset: 0,
-        limit: getBackgroundRefreshLimit(),
-      });
-      loadChangesDeferred();
-      scheduleNextPoll(retryDelaySecRef.current);
-    }, Math.max(1, nextDelaySec) * 1000);
-  }, [clearPollTimer, getBackgroundRefreshLimit, loadChangesDeferred]);
-
-  const handleManualRefresh = useCallback(async () => {
-    bumpSummaryRevision();
-    await load({ withLoader: true, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
-    loadChangesDeferred();
-    scheduleNextPoll(retryDelaySecRef.current);
-  }, [getBackgroundRefreshLimit, load, loadChangesDeferred, scheduleNextPoll]);
+  const manualRefreshRef = useRef(null);
+  const handleManualRefresh = useCallback(() => manualRefreshRef.current?.(), []);
 
   const handleLoadMore = useCallback(async () => {
     if (loadingMore || !searchMeta.has_more) return;
@@ -1326,6 +1319,14 @@ function ComputersWorkspace() {
   useEffect(() => {
     handleLoadMoreRef.current = handleLoadMore;
   }, [handleLoadMore]);
+
+  const detailRefreshRef = useRef(null);
+  const cancelReportRequests = useCallback(() => {
+    detailRequestIdRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailRefreshRef.current?.abort();
+  }, []);
+  useEffect(() => cancelReportRequests, [cancelReportRequests]);
 
   const closeDetail = useCallback(() => {
     const mac = String(selectedRef.current?.mac_address || '').trim();
@@ -1346,12 +1347,26 @@ function ComputersWorkspace() {
     setDetailError(false);
     setActiveSection('overview');
     pinnedKeyRef.current = '';
-    if (detailAbortRef.current) {
-      detailAbortRef.current.abort();
-    }
-  }, []);
+    cancelReportRequests();
+  }, [cancelReportRequests]);
 
-  const detailCacheKey = useCallback((mac) => `${scope}:${String(mac || '').trim().toLowerCase()}`, [scope]);
+  const detailCacheKey = useCallback((mac) => `${scope}:${normalizeMac(mac)}`, [scope]);
+  const clearReport = useCallback((mac) => {
+    const key = detailCacheKey(mac);
+    detailCacheRef.current.delete(key);
+    overviewCacheRef.current.delete(key);
+  }, [detailCacheKey]);
+  const handleUnavailableReport = useCallback((mac, error) => {
+    if (![401, 403, 404].includes(error?.response?.status)) return false;
+    // Параллельный ответ опроса или обзора не должен восстановить закрытый отчёт.
+    cancelReportRequests();
+    clearReport(mac);
+    setDetailLoading(false);
+    setSelected(old => (old && normalizeMac(old.mac_address) === normalizeMac(mac)
+      ? { mac_address: old.mac_address } : old));
+    setDetailError(true);
+    return true;
+  }, [cancelReportRequests, clearReport]);
   const selectedRef = useRef(null);
   const detailCacheKeyRef = useRef(detailCacheKey);
   useEffect(() => {
@@ -1384,30 +1399,24 @@ function ComputersWorkspace() {
     const controller = new AbortController();
     detailAbortRef.current = controller;
     if (!background) setDetailLoading(true);
-    const normalizeMac = (value) => String(value || '').replace(/[:-]/g, '').toUpperCase();
     try {
       const payload = await equipmentAPI.getAgentComputer(macAddress, { scope, section, signal: controller.signal });
       if (detailRequestIdRef.current !== requestId || controller.signal.aborted) return;
       if (payload && typeof payload === 'object' && normalizeMac(payload.mac_address) && normalizeMac(payload.mac_address) === normalizeMac(macAddress)) {
         cacheSectionPayload(macAddress, section, payload);
-        setSelected((old) => (old?.mac_address === macAddress ? { ...old, ...payload } : old));
+        setSelected((old) => (normalizeMac(old?.mac_address) === normalizeMac(macAddress) ? { ...old, ...payload } : old));
       } else if (!background) {
         setDetailError(true);
       }
     } catch (err) {
-      if (!isRequestAbortedError(err) && detailRequestIdRef.current === requestId) {
-        const statusCode = err?.response?.status;
-        if (!background || statusCode === 403 || statusCode === 404) {
-          console.error('Computer detail load failed', err);
-          setDetailError(true);
-        }
-      }
+      if (controller.signal.aborted || isRequestAbortedError(err) || detailRequestIdRef.current !== requestId) return;
+      if (!handleUnavailableReport(macAddress, err) && !background) setDetailError(true);
     } finally {
       if (detailRequestIdRef.current === requestId && !background) {
         setDetailLoading(false);
       }
     }
-  }, [cacheSectionPayload, scope]);
+  }, [cacheSectionPayload, handleUnavailableReport, scope]);
 
   const openComputerDetail = useCallback(async (pc, section = 'overview') => {
     if (!pc) return;
@@ -1457,7 +1466,7 @@ function ComputersWorkspace() {
     void fetchSection(macAddress, section);
   }, [detailCacheKey, fetchSection, selected?.mac_address]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
 
@@ -1477,8 +1486,8 @@ function ComputersWorkspace() {
   useEffect(() => {
     if (!refreshComplete) return;
     const mac = String(selectedRef.current?.mac_address || '').trim();
-    if (mac) detailCacheRef.current.delete(detailCacheKeyRef.current?.(mac) || '');
-  }, [refreshComplete]);
+    if (mac) clearReport(mac);
+  }, [clearReport, refreshComplete]);
 
   const acceptRefresh = useCallback((request) => {
     setRefreshExpired(false);
@@ -1510,8 +1519,9 @@ function ComputersWorkspace() {
       setProfileRefreshExpired(false);
     }
     const activeProfile = profilesPending && !profileRefreshExpired;
-    if (!open || detailLoading || (!activeProfile && !waitId) || !mac) return undefined;
+    if (!open || detailLoading || detailError || (!activeProfile && !waitId) || !mac) return undefined;
     const controller = new AbortController();
+    detailRefreshRef.current = controller;
     let timer;
     const profileDeadline = activeProfile ? window.setTimeout(
       () => setProfileRefreshExpired(true),
@@ -1541,8 +1551,8 @@ function ComputersWorkspace() {
           }
           setSelected((old) => (old?.mac_address === mac && !controller.signal.aborted ? { ...old, ...result } : old));
         }
-      } catch {
-        if (controller.signal.aborted) return;
+      } catch (error) {
+        if (controller.signal.aborted || handleUnavailableReport(mac, error)) return;
       }
       delay = Math.min(delay * 2, 10_000);
       if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay);
@@ -1553,8 +1563,18 @@ function ComputersWorkspace() {
       window.clearTimeout(profileDeadline);
       window.clearTimeout(manualDeadline);
       controller.abort();
+      detailRefreshRef.current = null;
     };
-  }, [open, detailLoading, profilesPending, profileRefreshExpired, selected?.mac_address, scope, waitId, requested?.deadline, activeSection]);
+  }, [open, detailLoading, detailError, handleUnavailableReport, profilesPending, profileRefreshExpired, selected?.mac_address, scope, waitId, requested?.deadline, activeSection]);
+
+  const finishComputerAction = useCallback((pc) => {
+    clearReport(pc.mac_address);
+    // Пока сервер обрабатывал действие, пользователь мог перейти к другому ПК или фильтру.
+    if (detailCacheKeyRef.current !== detailCacheKey) return;
+    if (normalizeMac(selectedRef.current?.mac_address) === normalizeMac(pc.mac_address)) closeDetail();
+    if (loadRef.current === load) dropComputerFromList(pc);
+    return handleManualRefresh();
+  }, [clearReport, closeDetail, detailCacheKey, dropComputerFromList, handleManualRefresh, load]);
 
   const handleHideSelected = useCallback(async () => {
     const macAddress = String(selected?.mac_address || '').trim();
@@ -1562,19 +1582,13 @@ function ComputersWorkspace() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.hideComputer(macAddress);
-      bumpSummaryRevision();
-      dropComputerFromList(selected);
-      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      setOpen(false);
-      setSelected(null);
-      await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
+      await finishComputerAction(selected);
     } catch (err) {
       console.error('Computer hide failed', err);
     } finally {
       setHideActionLoading(false);
     }
-  }, [dropComputerFromList, getBackgroundRefreshLimit, hideActionLoading, load, selected]);
+  }, [finishComputerAction, hideActionLoading, selected]);
 
   const handleUnhideSelected = useCallback(async () => {
     const macAddress = String(selected?.mac_address || '').trim();
@@ -1582,19 +1596,13 @@ function ComputersWorkspace() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.unhideComputer(macAddress);
-      bumpSummaryRevision();
-      dropComputerFromList(selected);
-      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      setOpen(false);
-      setSelected(null);
-      await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
+      await finishComputerAction(selected);
     } catch (err) {
       console.error('Computer unhide failed', err);
     } finally {
       setHideActionLoading(false);
     }
-  }, [dropComputerFromList, getBackgroundRefreshLimit, hideActionLoading, load, selected]);
+  }, [finishComputerAction, hideActionLoading, selected]);
 
   const handleDeleteSelected = useCallback(async () => {
     const macAddress = String(selected?.mac_address || '').trim();
@@ -1609,19 +1617,13 @@ function ComputersWorkspace() {
     setHideActionLoading(true);
     try {
       await equipmentAPI.deleteComputer(macAddress);
-      bumpSummaryRevision();
-      dropComputerFromList(selected);
-      detailCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      overviewCacheRef.current.delete(detailCacheKeyRef.current?.(macAddress) || '');
-      setOpen(false);
-      setSelected(null);
-      await load({ withLoader: false, silent: false, append: false, offset: 0, limit: getBackgroundRefreshLimit() });
+      await finishComputerAction(selected);
     } catch (err) {
       console.error('Computer delete failed', err);
     } finally {
       setHideActionLoading(false);
     }
-  }, [dropComputerFromList, getBackgroundRefreshLimit, hideActionLoading, load, selected]);
+  }, [finishComputerAction, hideActionLoading, selected]);
 
   const toggleSearchField = useCallback((fieldKey) => {
     setSearchFields((prev) => {
@@ -1636,6 +1638,33 @@ function ComputersWorkspace() {
 
   useEffect(() => {
     let isActive = true;
+    // A settled request from a previous filter or page must never rearm its poll.
+    const scheduleNextPoll = (delaySec) => {
+      if (!isActive) return;
+      clearPollTimer();
+      if (document.visibilityState !== 'visible') return;
+      pollTimerRef.current = setTimeout(() => {
+        if (!isActive || document.visibilityState !== 'visible') return;
+        const queryPending = normalizeComputersSearchInput(qRef.current) !== normalizeComputersSearchInput(debouncedQueryRef.current);
+        if (queryPending || inFlightRef.current) {
+          scheduleNextPoll(Math.min(5, retryDelaySecRef.current));
+          return;
+        }
+        void refresh();
+      }, Math.max(1, delaySec) * 1000);
+    };
+    const refresh = async (manual = false) => {
+      clearPollTimer();
+      bumpSummaryRevision();
+      await loadRef.current({
+        withLoader: manual,
+        silent: !manual,
+        append: false,
+        offset: 0,
+        limit: getBackgroundRefreshLimit(),
+      });
+      scheduleNextPoll(retryDelaySecRef.current);
+    };
     const init = async () => {
       loadedCountRef.current = 0;
       await loadRef.current({
@@ -1648,26 +1677,8 @@ function ComputersWorkspace() {
       if (!isActive) return;
       hasInitializedRef.current = true;
       scheduleNextPoll(AUTO_REFRESH_BASE_SEC);
-      window.setTimeout(() => {
-        if (isActive) loadChangesDeferred();
-      }, 0);
     };
-    init();
-    return () => {
-      isActive = false;
-      clearPollTimer();
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-      if (detailAbortRef.current) {
-        detailAbortRef.current.abort();
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParamsKey, clearPollTimer, loadChangesDeferred, scheduleNextPoll]);
-
-  useEffect(() => {
-    const handleVisibilityChange = async () => {
+    const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {
         clearPollTimer();
         return;
@@ -1683,20 +1694,20 @@ function ComputersWorkspace() {
         scheduleNextPoll(Math.max(1, retryDelaySecRef.current - Math.max(0, sinceLastOkSec)));
         return;
       }
-      bumpSummaryRevision();
-      await loadRef.current({
-        withLoader: false,
-        silent: true,
-        append: false,
-        offset: 0,
-        limit: getBackgroundRefreshLimit(),
-      });
-      loadChangesDeferred();
-      scheduleNextPoll(retryDelaySecRef.current);
+      void refresh();
     };
+    manualRefreshRef.current = () => refresh(true);
+    void init();
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [clearPollTimer, getBackgroundRefreshLimit, loadChangesDeferred, scheduleNextPoll]);
+    return () => {
+      isActive = false;
+      manualRefreshRef.current = null;
+      loadMorePendingRef.current = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearPollTimer();
+      abortControllerRef.current?.abort();
+    };
+  }, [searchParamsKey, clearPollTimer, getBackgroundRefreshLimit]);
 
   useEffect(() => {
     writeLocalStorageItem('computers_show_dashboard', showDashboard ? '1' : '0');
@@ -1731,7 +1742,7 @@ function ComputersWorkspace() {
     headRef.current = null;
     // Смена области немедленно стирает чужие данные, не дожидаясь новых ответов.
     if (abortControllerRef.current) abortControllerRef.current.abort();
-    if (detailAbortRef.current) detailAbortRef.current.abort();
+    cancelReportRequests();
     detailCacheRef.current.clear();
     overviewCacheRef.current.clear();
     commitComputers([]);
@@ -1741,7 +1752,7 @@ function ComputersWorkspace() {
     setKnownBranches([]);
     loadedCountRef.current = 0;
     loadedScopeKeyRef.current = '';
-  }, [scope, commitComputers]);
+  }, [scope, commitComputers, cancelReportRequests]);
 
   useEffect(() => {
     if (!selected) return;
@@ -1750,8 +1761,8 @@ function ComputersWorkspace() {
     if (!listItem) {
       // ПК, открытый по ссылке из объекта, может не попасть в отфильтрованный список — не закрывать его.
       if (pinnedKeyRef.current === currentKey) return;
-      setSelected(null);
-      setOpen(false);
+      clearReport(selected.mac_address);
+      closeDetail();
       return;
     }
     // Пока drawer открыт, selected заполняется detail-endpoint — не затирать лёгкой карточкой из списка.
@@ -1759,7 +1770,7 @@ function ComputersWorkspace() {
     if (listItem !== selected) {
       setSelected(listItem);
     }
-  }, [computers, open, selected]);
+  }, [clearReport, closeDetail, computers, open, selected]);
 
   useEffect(() => {
     if (!open) {
@@ -1819,6 +1830,11 @@ function ComputersWorkspace() {
     markPcChangesSeen(pc);
     setExpandedUserProfiles({});
     void openComputerDetail(pc);
+  }, [markPcChangesSeen, openComputerDetail]);
+
+  const handleOpenSection = useCallback((pc, section) => {
+    markPcChangesSeen(pc);
+    void openComputerDetail(pc, section);
   }, [markPcChangesSeen, openComputerDetail]);
 
   const deepLinkOpenedRef = useRef('');
@@ -1962,7 +1978,7 @@ function ComputersWorkspace() {
     ['warning', 'critical'].includes(selectedOutlook.status) ? { key: 'outlook', color: outlookStatusColor(selectedOutlook.status), label: `Outlook: ${outlookStatusLabel(selectedOutlook.status)}` } : null,
   ].filter(Boolean) : [];
 
-  const networkDevicesBlock = (
+  const networkDevicesBlock = selected && activeSection === 'system' && (
     <>
     {selectedNetworkDevices.length > 0 ? (
         <Box sx={{ mx: -2, minWidth: 0 }}>
@@ -2018,7 +2034,7 @@ function ComputersWorkspace() {
   const ramCapacity = number(selected?.ram_gb);
   const desktop = selected?.desktop_observation;
 
-  const overviewBody = selected ? (
+  const overviewBody = selected && activeSection === 'overview' ? (
     <>
       <DetailCard
         title="Система и ресурсы"
@@ -2107,7 +2123,7 @@ function ComputersWorkspace() {
     </>
   ) : null;
 
-  const agentBody = selected ? (
+  const agentBody = selected && activeSection === 'agent' ? (
     <>
       {open && !detailLoading && !detailError && !hiddenOnly && !selected.is_hidden && !selected.hidden_at && selected.hostname && selected.mac_address && hasPermission('scan.read') ? (
         <ComputerUpdates
@@ -2143,7 +2159,7 @@ function ComputersWorkspace() {
   ) : null;
 
   const hasRecentChanges = Array.isArray(selected?.recent_changes) && selected.recent_changes.length > 0;
-  const historyCard = selected ? (
+  const historyCard = selected && activeSection === 'system' ? (
     <DetailCard title="Изменения" icon={<HistoryOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
       {hasRecentChanges ? (
         <Box sx={{ borderTop: 1, borderColor: 'divider' }}>
@@ -2172,7 +2188,7 @@ function ComputersWorkspace() {
     || selectedRuntime.cpu !== null || selectedRuntime.ram !== null || systemDriveFreeGb !== null || reboot
     || selected?.ops_health?.pending_reboot === false || selected?.ops_health?.last_reboot_reminder_at || selected?.ops_health?.agent_task_name);
 
-  const systemBody = selected ? (
+  const systemBody = selected && activeSection === 'system' ? (
     <>
       {hasRecentChanges ? historyCard : null}
       <DetailCard title="Система" icon={<MemoryOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />} aside={<HardwareCopyButton key={selected.mac_address} pc={selected} />}>
@@ -2354,7 +2370,7 @@ function ComputersWorkspace() {
     </>
   ) : null;
 
-  const filesBody = selected ? (
+  const filesBody = selected && activeSection === 'files' ? (
     <>
       <DetailCard title="Профили пользователей" icon={<FolderOpenOutlinedIcon sx={{ color: 'text.secondary' }} fontSize="small" />}>
         <Stack spacing={1} sx={{ minWidth: 0 }}>
@@ -2935,6 +2951,7 @@ function ComputersWorkspace() {
 
         <FleetWorkspace
           computers={filtered}
+          lastUpdatedAt={lastUpdatedAt}
           summary={fleetSummary}
           catalog={updateCatalog}
           summaryLoading={fleetSummaryLoading}
@@ -2985,10 +3002,7 @@ function ComputersWorkspace() {
           hideVm172={hideVm172}
           onShowVm={() => setHideVm172(false)}
           onOpen={handleOpenComputer}
-          onOpenSection={(pc, section) => {
-            markPcChangesSeen(pc);
-            void openComputerDetail(pc, section);
-          }}
+          onOpenSection={handleOpenSection}
           onResetFilters={handleResetFilters}
           scope={scope}
           canReadScan={hasPermission('scan.read')}
@@ -3035,27 +3049,39 @@ function ComputersWorkspace() {
             agent={agentBody}
           />
         ) : null}
-        <SoftwareFleetSearchDialog
-          open={softwareSearchOpen}
-          onClose={() => setSoftwareSearchOpen(false)}
-          scope={scope}
-          canCatalog={user?.role === 'admin' && hasPermission('scan.read')}
-        />
-        <UsbFleetSearchDialog
-          open={usbSearchOpen}
-          onClose={() => setUsbSearchOpen(false)}
-          scope={scope}
-        />
-        <FleetHealthDialog
-          open={fleetHealthOpen}
-          onClose={() => setFleetHealthOpen(false)}
-          scope={scope}
-          onOpenComputer={(pc) => {
-            setFleetHealthOpen(false);
-            pinnedKeyRef.current = pcChangeKey(pc);
-            handleOpenComputer(pc);
-          }}
-        />
+        {softwareSearchOpen !== null && (
+          <React.Suspense fallback={<LinearProgress aria-label="Загрузка инструмента" />}>
+            <SoftwareFleetSearchDialog
+              open={softwareSearchOpen}
+              onClose={() => setSoftwareSearchOpen(false)}
+              scope={scope}
+              canCatalog={user?.role === 'admin' && hasPermission('scan.read')}
+            />
+          </React.Suspense>
+        )}
+        {usbSearchOpen !== null && (
+          <React.Suspense fallback={<LinearProgress aria-label="Загрузка инструмента" />}>
+            <UsbFleetSearchDialog
+              open={usbSearchOpen}
+              onClose={() => setUsbSearchOpen(false)}
+              scope={scope}
+            />
+          </React.Suspense>
+        )}
+        {fleetHealthOpen !== null && (
+          <React.Suspense fallback={<LinearProgress aria-label="Загрузка инструмента" />}>
+            <FleetHealthDialog
+              open={fleetHealthOpen}
+              onClose={() => setFleetHealthOpen(false)}
+              scope={scope}
+              onOpenComputer={(pc) => {
+                setFleetHealthOpen(false);
+                pinnedKeyRef.current = pcChangeKey(pc);
+                handleOpenComputer(pc);
+              }}
+            />
+          </React.Suspense>
+        )}
       </PageShell>
     </MainLayout>
   );

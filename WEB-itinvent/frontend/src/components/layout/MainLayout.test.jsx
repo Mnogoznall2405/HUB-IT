@@ -147,9 +147,8 @@ vi.mock('../../api/database', () => ({
   },
 }));
 
-vi.mock('../../lib/chatFeature', () => ({
-  CHAT_WS_ENABLED: true,
-}));
+const mockChatFeature = vi.hoisted(() => ({ CHAT_WS_ENABLED: true }));
+vi.mock('../../lib/chatFeature', () => mockChatFeature);
 
 vi.mock('../../lib/chatSocket', () => ({
   chatSocket: {
@@ -419,6 +418,7 @@ describe('MainLayout hub Windows notifications', () => {
     mockMarkHubNotificationsSeen.mockReset();
     mockApiGet.mockReset();
     mockApiPost.mockReset();
+    mockChatFeature.CHAT_WS_ENABLED = true;
     mockGetChatUnreadSummary.mockReset();
     mockGetUnreadCount.mockReset();
     mockGetNotificationFeed.mockReset();
@@ -648,6 +648,188 @@ describe('MainLayout hub Windows notifications', () => {
   afterEach(() => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
     vi.useRealTimers();
+  });
+
+  it('joins a pending mount poll on connect and refreshes the open bell only once on reconnect', async () => {
+    visibilityState = 'visible';
+    const first = Promise.withResolvers();
+    const get = mockApiGet.getMockImplementation();
+    let polls = 0;
+    mockApiGet.mockImplementation((url, options) => {
+      if (url === '/hub/notifications/poll' && !options?.params?.unread_only && ++polls === 1) return first.promise;
+      return get(url, options);
+    });
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
+      vi.advanceTimersByTime(0);
+      first.resolve({ data: { items: [], unread_counts: { notifications_unread_total: 4 } } });
+    });
+    expect(polls).toBe(1);
+    expect(screen.getByLabelText('Открыть уведомления')).toHaveTextContent('4');
+    await act(async () => { fireEvent.click(screen.getByLabelText('Открыть уведомления')); });
+    mockGetNotificationFeed.mockClear();
+    const before = Date.now();
+    vi.setSystemTime(before + 120_000);
+    try {
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('hub-realtime-connected'));
+        vi.advanceTimersByTime(0);
+      });
+      expect(polls).toBe(2);
+      expect(mockGetNotificationFeed).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Unread mail subject')).toBeVisible();
+    } finally {
+      vi.setSystemTime(before);
+    }
+  });
+
+  it('updates HTTP chat once per return even when HUB is offline or waiting to retry', async () => {
+    mockChatFeature.CHAT_WS_ENABLED = false;
+    visibilityState = 'visible';
+    const get = mockApiGet.getMockImplementation();
+    let polls = 0;
+    mockApiGet.mockImplementation((url, options) => {
+      if (url === '/hub/notifications/poll' && ++polls === 2) {
+        return Promise.reject({ response: { status: 503 } });
+      }
+      return get(url, options);
+    });
+    const chat = () => screen.getByTestId('main-layout-sidebar-chat').querySelector('.MuiBadge-badge');
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    expect(chat()).toHaveTextContent('2');
+    for (const count of [3, 4]) {
+      mockGetChatUnreadSummary.mockResolvedValueOnce({ messages_unread_total: count, conversations_unread: 1 });
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(chat()).toHaveTextContent(String(count));
+    }
+    expect(polls).toBe(2);
+    expect(mockGetChatUnreadSummary).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the active chat counter when mail access changes', async () => {
+    const view = render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', {
+        detail: { messages_unread_total: 8, conversations_unread: 2 },
+      }));
+    });
+    const chat = () => screen.getByTestId('main-layout-sidebar-chat').querySelector('.MuiBadge-badge');
+    expect(chat()).toHaveTextContent('8');
+    mockHasPermission.mockImplementation(permission => permission !== 'mail.access');
+    await act(async () => { view.rerender(<MainLayout><div>Updated</div></MainLayout>); });
+    expect(screen.queryByTestId('main-layout-sidebar-mail')).toBeNull();
+    expect(chat()).toHaveTextContent('8');
+  });
+
+  it('replays a burst of notification changes once after a slow poll', async () => {
+    visibilityState = 'visible';
+    const first = Promise.withResolvers();
+    const get = mockApiGet.getMockImplementation();
+    let polls = 0;
+    mockApiGet.mockImplementation((url, options) => {
+      if (url !== '/hub/notifications/poll') return get(url, options);
+      polls += 1;
+      return polls === 1 ? first.promise : Promise.resolve({
+        data: { items: [], unread_counts: { notifications_unread_total: 6 } },
+      });
+    });
+    render(<MainLayout><div>Tasks</div></MainLayout>);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('hub-realtime-notification-created'));
+      vi.advanceTimersByTime(0);
+      window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
+      window.dispatchEvent(new CustomEvent('hub-refresh-notifications'));
+    });
+    expect(polls).toBe(1);
+    await act(async () => {
+      first.resolve({ data: { items: [], unread_counts: { notifications_unread_total: 2 } } });
+    });
+    expect(screen.getByLabelText('Открыть уведомления')).toHaveTextContent('6');
+    expect(polls).toBe(2);
+  });
+
+  it('keeps chat events and optimistic mail reads while other counters are still loading', async () => {
+    visibilityState = 'visible';
+    const mail = Promise.withResolvers();
+    mockGetUnreadCount.mockReturnValueOnce(mail.promise);
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('chat-ws-unread-summary', {
+        detail: { messages_unread_total: 8, conversations_unread: 2 },
+      }));
+      mail.resolve({ unread_count: 5 });
+    });
+    const badge = id => screen.getByTestId('main-layout-sidebar-' + id).querySelector('.MuiBadge-badge');
+    expect(badge('chat')).toHaveTextContent('8');
+    expect(badge('mail')).toHaveTextContent('5');
+    const feed = Promise.withResolvers();
+    mockGetNotificationFeed.mockReturnValueOnce(feed.promise);
+    mockGetUnreadCount.mockResolvedValueOnce({ unread_count: 6 });
+    await act(async () => { window.dispatchEvent(new CustomEvent('mail-list-refreshed')); });
+    expect(badge('mail')).toHaveTextContent('6');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mail-read', { detail: { phase: 'optimistic', unreadDelta: -1 } }));
+      feed.resolve({ items: [] });
+    });
+    expect(badge('mail')).toHaveTextContent('5');
+    expect(badge('chat')).toHaveTextContent('8');
+  });
+
+  it('keeps the previous mail count through an outage without replaying mail on recovery', async () => {
+    visibilityState = 'visible';
+    mockGetUnreadCount.mockResolvedValue({ unread_count: 5 });
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    const bell = screen.getByLabelText('Открыть уведомления');
+    expect(bell).toHaveTextContent('6');
+    mockGetUnreadCount.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { window.dispatchEvent(new CustomEvent('mail-list-refreshed')); });
+    expect(bell).toHaveTextContent('6');
+    await act(async () => { window.dispatchEvent(new CustomEvent('mail-list-refreshed')); });
+    expect(bell).toHaveTextContent('6');
+    expect(mockGetNotificationFeed).not.toHaveBeenCalled();
+  });
+
+  it('does not announce stale mail when a newer refresh is queued and then fails', async () => {
+    visibilityState = 'visible';
+    const pending = Promise.withResolvers();
+    mockGetUnreadCount.mockResolvedValueOnce({ unread_count: 2 })
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('offline'));
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    const bell = screen.getByLabelText('Открыть уведомления');
+    expect(bell).toHaveTextContent('3');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mail-list-refreshed'));
+      window.dispatchEvent(new CustomEvent('mail-list-refreshed'));
+      pending.resolve({ unread_count: 5 });
+    });
+    expect(mockGetUnreadCount).toHaveBeenCalledTimes(3);
+    expect(mockGetNotificationFeed).not.toHaveBeenCalled();
+    expect(bell).toHaveTextContent('3');
+  });
+
+  it('refreshes mail once after changes arrive during the initial request without polling HUB again', async () => {
+    visibilityState = 'visible';
+    const first = Promise.withResolvers();
+    mockGetUnreadCount.mockReturnValueOnce(first.promise).mockResolvedValue({ unread_count: 3 });
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    expect(screen.getByLabelText('Открыть уведомления')).toHaveTextContent('1');
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mail-list-refreshed'));
+      window.dispatchEvent(new CustomEvent('mail-list-refreshed'));
+    });
+    expect(mockGetUnreadCount).toHaveBeenCalledTimes(1);
+    await act(async () => { first.resolve({ unread_count: 4 }); });
+    expect(screen.getByLabelText('Открыть уведомления')).toHaveTextContent('4');
+    expect(mockGetUnreadCount).toHaveBeenCalledTimes(2);
+    expect(mockGetUnreadCount).toHaveBeenLastCalledWith({ force: true });
+    expect(mockApiGet.mock.calls.filter(([url]) => url.includes('/hub/notifications/'))).toHaveLength(1);
   });
 
   it('uses HUB realtime events to trigger the existing notification reconciliation', async () => {
@@ -1374,7 +1556,7 @@ describe('MainLayout hub Windows notifications', () => {
   });
 
   it('shows unread-only bell inbox items and includes unread mail entries', async () => {
-    render(
+    const view = render(
       <MainLayout>
         <div>Child content</div>
       </MainLayout>,
@@ -1395,6 +1577,29 @@ describe('MainLayout hub Windows notifications', () => {
     expect(screen.getByText('Unread hub item')).toBeTruthy();
     expect(screen.getByText('Unread mail subject')).toBeTruthy();
     expect(screen.queryByText('Read legacy item')).toBeNull();
+
+    // The closed drawer has no DOM, but eagerly building its cards still formats
+    // every date on each shell update. Check that work between two real opens.
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Уведомления' }), { key: 'Escape' });
+    expect(screen.getByText('Unread mail subject')).toBeInTheDocument();
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(screen.queryByText('Unread mail subject')).toBeNull();
+
+    const format = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+    try {
+      view.rerender(<MainLayout><div>Updated page</div></MainLayout>);
+      expect(screen.getByText('Updated page')).toBeInTheDocument();
+      expect(format).not.toHaveBeenCalled();
+      mockGetNotificationFeed.mockResolvedValueOnce({
+        items: [{ id: 'mail-2', received_at: '2026-03-21T11:20:00Z', subject: 'Latest mail' }],
+      });
+      await act(async () => { fireEvent.click(screen.getByLabelText('Открыть уведомления')); });
+      expect(screen.getByText('Latest mail')).toBeInTheDocument();
+      expect(screen.queryByText('Unread mail subject')).toBeNull();
+      expect(format).toHaveBeenCalled();
+    } finally {
+      format.mockRestore();
+    }
   });
 
   it('does not show toast history in the notification center or badge', async () => {
@@ -2197,7 +2402,27 @@ describe('MainLayout hub Windows notifications', () => {
     expect(window.localStorage.getItem(WINDOWS_NOTIFICATIONS_EXPLICITLY_SET_KEY)).toBe('1');
   });
 
+  it('reconciles the successful part of a mixed read-all when the mail request fails', async () => {
+    mockGetUnreadCount.mockResolvedValue({ unread_count: 1 });
+    const get = mockApiGet.getMockImplementation();
+    mockMarkAllMailRead.mockRejectedValueOnce(new Error('offline'));
+    render(<MainLayout><div>Inbox</div></MainLayout>);
+    await act(async () => {});
+    await act(async () => { fireEvent.click(screen.getByLabelText('Открыть уведомления')); });
+    expect(screen.getByText('Unread hub item')).toBeVisible();
+    expect(screen.getByText('Unread mail subject')).toBeVisible();
+    mockApiGet.mockImplementation((url, options) => url === '/hub/notifications/poll'
+      ? Promise.resolve({ data: { items: [], unread_counts: { notifications_unread_total: 0 } } })
+      : get(url, options));
+    await act(async () => { fireEvent.click(screen.getByText('Прочитать все')); });
+    expect(screen.queryByText('Unread hub item')).toBeNull();
+    expect(screen.getByText('Unread mail subject')).toBeVisible();
+    expect(screen.getByLabelText('Открыть уведомления')).toHaveTextContent('1');
+    expect(mockNotifyWarning).toHaveBeenCalledWith(expect.stringMatching(/почт|пис[ье]м/i));
+  });
+
   it('marks all bell inbox items as read for hub and mail', async () => {
+    mockGetUnreadCount.mockResolvedValue({ unread_count: 1 });
     render(
       <MainLayout>
         <div>Child content</div>
@@ -2216,6 +2441,9 @@ describe('MainLayout hub Windows notifications', () => {
       await Promise.resolve();
     });
 
+    mockGetUnreadCount.mockResolvedValue({ unread_count: 0 });
+    mockGetNotificationFeed.mockResolvedValue({ items: [] });
+    mockApiGet.mockResolvedValue({ data: { items: [], unread_counts: { notifications_unread_total: 0 } } });
     fireEvent.click(screen.getByText('Прочитать все'));
 
     await act(async () => {
@@ -2225,6 +2453,8 @@ describe('MainLayout hub Windows notifications', () => {
 
     expect(mockApiPost).toHaveBeenCalledWith('/hub/notifications/read-all');
     expect(mockMarkAllMailRead).toHaveBeenCalledWith({ folder: 'inbox', folder_scope: 'current' });
+    expect(screen.getByText('Нет непрочитанных уведомлений')).toBeVisible();
+    expect(screen.getByTestId('main-layout-sidebar-mail').querySelector('.MuiBadge-badge')).toBeNull();
   });
 
   it('opens a mail notification as a deep link and marks it read', async () => {

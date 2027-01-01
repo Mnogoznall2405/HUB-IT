@@ -145,6 +145,9 @@ public interface IHubApiClient
 
     /// <summary>GET /hub/task-projects — активные проекты для выбора в форме задачи.</summary>
     Task<HubTaskProjectList> GetTaskProjectsAsync(CancellationToken cancellationToken);
+    Task<HubTaskProjectList> GetConstructionTaskProjectsAsync(CancellationToken cancellationToken);
+    Task<ConstructionTaskPage> GetConstructionTasksAsync(
+        string[] projectIds, bool manageAll, CancellationToken cancellationToken);
 
     /// <summary>
     /// GET /hub/task-objects?project_id= — активные объекты; project_id null —

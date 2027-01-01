@@ -5,17 +5,19 @@ import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
 import { Link } from 'react-router-dom';
 import LessonArt from './LessonArt';
 import { useTours } from './TourProvider';
+import { useTourLessons } from './useTourLessons';
 
 export default function TourGallery({ ProductShot }) {
   const context = useTours();
   const [expanded, setExpanded] = useState(false);
   const [reset, setReset] = useState(false);
   const [query, setQuery] = useState('');
+  const { lessons, failed, retry } = useTourLessons(Boolean(context && query.trim()));
   if (!context) return null;
   const { available, progress, save, start, temporary } = context;
   const term = query.trim().toLowerCase().replaceAll('ё', 'е');
-  const filtered = available.filter(tour =>
-    [tour.title, tour.summary, ...tour.steps.map(step => step.title)]
+  const filtered = !term ? available : available.filter(tour =>
+    [tour.title, tour.summary, ...(lessons?.[tour.id]?.steps || []).map(step => step.title)]
       .some(label => label.toLowerCase().replaceAll('ё', 'е').includes(term)));
   const visible = expanded || term ? filtered : filtered.slice(0, 8);
   const completed = available.filter(tour => progress[tour.id]?.done).length;
@@ -66,7 +68,12 @@ export default function TourGallery({ ProductShot }) {
           </Button>
         )}
       </Stack>
-      {!filtered.length && <Typography role="status">Такого урока нет. Попробуйте другое название.</Typography>}
+      {term && !lessons && (
+        <Typography role="status">
+          {failed ? <>Поиск по шагам недоступен. <Button onClick={retry}>Повторить</Button></> : 'Ищем в шагах уроков…'}
+        </Typography>
+      )}
+      {lessons && !filtered.length && <Typography role="status">Такого урока нет. Попробуйте другое название.</Typography>}
       <Box sx={{
         display: 'grid', gap: 1.25, gridTemplateColumns: 'minmax(0, 1fr)',
         '@container (min-width: 510px)': { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },

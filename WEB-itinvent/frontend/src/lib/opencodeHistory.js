@@ -12,6 +12,7 @@
  * clearly labelled untrusted previous dialogue.
  */
 
+import { PROMPT_TEXT_BYTES } from './opencodePromptLimits';
 import { collectWork, hidden, resumeCandidate, workState, workSummary } from './opencodeWorkState';
 
 const SESSION_ID = /^ses_[A-Za-z0-9]{26}$/;
@@ -19,7 +20,7 @@ const INPUT_ID = /^msg_[A-Za-z0-9]{1,60}$/;
 // Only a single, canonical prompt may use the wider JSON/base64 transport.
 // The composer can echo the text in metadata.displayText. JSON escaping can
 // expand each byte sixfold, independent of the actual UTF-8 input budget.
-export const PROMPT_TEXT_BYTES = 128 * 1024;
+export { PROMPT_TEXT_BYTES };
 export const PROMPT_BODY_BYTES = 2 * 1024 * 1024;
 export const isPromptPost = ({ method, path }) => method === 'POST'
   && typeof path === 'string' && /^\/api\/session\/ses_[A-Za-z0-9]{26}\/prompt$/.test(path);

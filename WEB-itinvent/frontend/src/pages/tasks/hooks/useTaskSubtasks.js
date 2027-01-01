@@ -52,7 +52,7 @@ export default function useTaskSubtasks({
     if (!parentTask?.id) return;
     setSubtaskDraft(createInitialSubtaskDraft());
     setSubtaskFormError('');
-    setSubtaskParent({ id: String(parentTask.id), title: parentTask.title || '' });
+    setSubtaskParent({ id: String(parentTask.id), title: parentTask.title || '', projectId: parentTask.project_id });
   }, []);
 
   const closeSubtaskDialog = useCallback(() => {
@@ -76,7 +76,7 @@ export default function useTaskSubtasks({
     setSubtaskSaving(true);
     setSubtaskFormError('');
     try {
-      await hubTaskSubtasksAPI.createSubtask(subtaskParent.id, buildSubtaskPayload(subtaskDraft));
+      await hubTaskSubtasksAPI.createSubtask(subtaskParent.id, buildSubtaskPayload(subtaskDraft), subtaskParent.projectId);
       const parentId = subtaskParent.id;
       setSubtaskParent(null);
       setNotice?.('Подзадача создана');

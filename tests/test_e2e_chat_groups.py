@@ -295,6 +295,50 @@ def test_owner_can_remove_a_deactivated_member(chat_env, monkeypatch):  # noqa: 
 
 import pytest  # noqa: E402
 
+
+@pytest.mark.parametrize("chat_env", [(4, 5, 6)], indirect=True)
+def test_group_preview_uses_only_current_members_even_with_other_chats(chat_env):
+    client, set_user, drain = chat_env
+    group = _create_group(client, (2, 3, 4, 5, 6), title="смена")
+    _create_group(client, (2, 6), title="Соседняя группа")
+    set_user(6)
+    sent = client.post(f"/chat/conversations/{group}/messages",
+                       json={"body": "План", "client_message_id": "last-before-leaving"})
+    assert sent.status_code == 200, sent.text
+    drain()
+    set_user(1)
+
+    def summary(q=""):
+        listing = client.get("/chat/conversations", params={"q": q})
+        assert listing.status_code == 200, listing.text
+        return next(row for row in listing.json()["items"] if row["id"] == group)
+
+    before = summary("смена")
+    assert 6 not in [row["user"]["id"] for row in before["member_preview"]]
+    assert before["last_message_preview"] == "Member: План"
+    # Model an existing conversation whose latest message predates the exit.
+    # DELETE through the membership endpoint would append a new system message.
+    with chat_db_module.chat_session() as session:
+        assert session.get_bind().dialect.name == "sqlite"
+        changed = session.execute(chat_db_module.text(
+            "UPDATE chat_members SET left_at=CURRENT_TIMESTAMP WHERE conversation_id=:group AND user_id=6"
+        ), {"group": group})
+        assert changed.rowcount == 1
+    detail = client.get(f"/chat/conversations/{group}")
+    assert detail.status_code == 200, detail.text
+    card = detail.json()
+    assert card["last_message_preview"] == "План"
+    ordered = sorted(card["members"], key=lambda m: (m["joined_at"], m["user"]["id"]))
+    expected = [m["user"]["id"] for m in ordered]
+    assert set(expected) == {1, 2, 3, 4, 5}
+    assert [m["user"]["id"] for m in card["members"]] == expected
+    filtered = summary("смен")
+    preview = [m["user"]["id"] for m in filtered["member_preview"]]
+    assert preview == expected
+    assert filtered["last_message_preview"] == "План"
+    assert summary()["last_message_preview"] == "План"
+
+
 chat_db_module = importlib.import_module("backend.chat.db")
 group_settings_module = importlib.import_module("backend.chat.chat_group_settings")
 group_limits_module = importlib.import_module("backend.chat.chat_group_limits")

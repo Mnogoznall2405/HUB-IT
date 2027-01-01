@@ -7,6 +7,7 @@ import {
   Grid,
   InputLabel,
   MenuItem,
+  ListSubheader,
   Select,
   Stack,
   TextField,
@@ -201,6 +202,7 @@ export function TaskProjectFields({
   projects = [],
   onProjectChange,
   labelId = 'task-project-label',
+  loadingConstruction = false,
   showCreateRow = false,
   projectName = '',
   onProjectNameChange,
@@ -217,6 +219,13 @@ export function TaskProjectFields({
   layout = 'stack',
   selectMenuProps,
 }) {
+  const sites = new Map();
+  projects.forEach(item => {
+    const key = item.site_name || '';
+    if (!sites.has(key)) sites.set(key, []);
+    sites.get(key).push(item);
+  });
+  const linked = String(projectId).startsWith('bsbf:');
   const projectSelect = (
     <FormControl fullWidth size="small">
       <InputLabel id={labelId}>Проект</InputLabel>
@@ -227,16 +236,19 @@ export function TaskProjectFields({
         onChange={(event) => onProjectChange(String(event.target.value || ''))}
         MenuProps={selectMenuProps}
       >
-        {projects.map((item) => (
-          <MenuItem key={item.id} value={String(item.id)}>
-            {item.name}
-          </MenuItem>
-        ))}
+        {loadingConstruction && !linked && <MenuItem disabled>Загрузка проектов 1С…</MenuItem>}
+        {linked && !projects.some(p => p.id === projectId) && (
+          <MenuItem disabled value={projectId}>{loadingConstruction ? 'Загрузка проектов 1С…' : 'Проект недоступен'}</MenuItem>
+        )}
+        {[...sites].flatMap(([site, items]) => [
+          ...(site ? [<ListSubheader key={'site:' + site}>Строительство · {site}</ListSubheader>] : []),
+          ...items.map(item => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>),
+        ])}
       </Select>
     </FormControl>
   );
 
-  const createProjectRow = showCreateRow ? (
+  const createProjectRow = showCreateRow && !linked ? (
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
       <TextField
         label="Новый проект"
@@ -263,7 +275,7 @@ export function TaskProjectFields({
     </Stack>
   ) : null;
 
-  const objectSelect = showObject ? (
+  const objectSelect = showObject && !linked ? (
     <FormControl fullWidth size="small">
       <InputLabel id={`${labelId}-object`}>Объект</InputLabel>
       <Select

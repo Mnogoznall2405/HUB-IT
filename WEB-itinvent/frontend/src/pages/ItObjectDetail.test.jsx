@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -544,16 +544,41 @@ describe('ItObjectDetail', () => {
     expect(await screen.findByText('Серийный №')).toBeTruthy();
   });
 
+  it('does not navigate or persist the old branch after the browser account changes during a switch', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 11 }));
+    api.get.mockResolvedValue({ ...adminView, my_access: { is_owner: false, sections: { inventory: 'view' } } });
+    api.inventory.mockResolvedValue({ items: [], total: 0, database_id: 'OBJ-ITINVENT', branch_name: 'Объект' });
+    let finish;
+    databaseApi.switchDatabase.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    settingsApi.updateMySettings.mockClear().mockResolvedValue({});
+    navigate.mockClear();
+    renderPage('?tab=inventory');
+    fireEvent.click(await screen.findByRole('button', { name: 'Открыть в Инвентаре' }));
+    localStorage.setItem('user', JSON.stringify({ id: 12 }));
+    localStorage.setItem('selected_database', 'remote');
+    await act(async () => { finish({}); });
+    expect(localStorage.getItem('selected_database')).toBe('remote');
+    expect(settingsApi.updateMySettings).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    localStorage.removeItem('user');
+    localStorage.removeItem('selected_database');
+  });
+
   it('opens the full inventory on the objects database and branch, only for those who may use it', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 11 }));
     api.get.mockResolvedValue({ ...adminView, my_access: { is_owner: false, sections: { inventory: 'view' } }, can_manage_grants: false });
     api.inventory.mockResolvedValue({ items: [{ id: 1, inv_no: '4711', type_name: 'Монитор', model_name: 'Dell P2422' }], total: 1, database_id: 'OBJ-ITINVENT', branch_name: 'Объект  Альфа' });
     databaseApi.switchDatabase.mockResolvedValue({});
-    settingsApi.updateMySettings.mockResolvedValue({});
+    let finish;
+    settingsApi.updateMySettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    navigate.mockClear();
     const { unmount } = renderPage('?tab=inventory');
 
     fireEvent.click(await screen.findByRole('button', { name: 'Открыть в Инвентаре' }));
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/database'));
+    finish({});
+    localStorage.removeItem('user');
     expect(databaseApi.switchDatabase).toHaveBeenCalledWith('OBJ-ITINVENT');
     expect(settingsApi.updateMySettings).toHaveBeenCalledWith({ database_branch_filters: { 'OBJ-ITINVENT': 'Объект  Альфа' } });
     expect(JSON.parse(localStorage.getItem('database_branch_filters'))['OBJ-ITINVENT']).toBe('Объект  Альфа');

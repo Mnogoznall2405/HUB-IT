@@ -1,4 +1,5 @@
 /* global TextEncoder, TextDecoder, URL, Buffer, atob, btoa, clearTimeout, setTimeout */
+import { OPENCODE_STARTUP_DRAFT_CHARS } from './opencodePromptLimits';
 import {
   DOCUMENT_HISTORY_LIMIT, decodePromptBody, documentMailSuggestion, mailSourceRequest, plainComposerInput, uploadedComposerInput,
 } from './opencodeMailPrompt';
@@ -105,9 +106,7 @@ export const isValidOpencodeRequestId = (value) => typeof value === 'string' && 
 // (sending is possible). They drive only host presentation, never authorization.
 const OPENCODE_STARTUP_PHASES = new Set(['booting', 'shell', 'composer']);
 const STARTUP_HANDOFF_ID_PATTERN = /^hnd_[0-9a-f]{32}$/;
-// Keep one extra code unit so oversized pasted text cannot become a valid
-// 128 KiB submission by being silently shortened to the limit at startup.
-export const OPENCODE_STARTUP_DRAFT_CHARS = PROMPT_TEXT_BYTES + 1;
+export { OPENCODE_STARTUP_DRAFT_CHARS };
 
 export const isValidStartupHandoffId = (value) => typeof value === 'string' && STARTUP_HANDOFF_ID_PATTERN.test(value);
 

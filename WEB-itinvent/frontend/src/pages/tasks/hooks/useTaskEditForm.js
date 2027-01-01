@@ -53,8 +53,7 @@ export default function useTaskEditForm({
   getAssigneeById,
   resolveAssigneesByIds,
   mergeAssigneesIntoCache,
-  clearAssigneeSearchResults,
-  setObserverSearchInput,
+  resetObservers,
   resetTaskUserSearchInputs,
   editOpen: controlledEditOpen,
   setEditOpen: controlledSetEditOpen,
@@ -154,10 +153,6 @@ export default function useTaskEditForm({
         username: index === 0 ? String(task?.assignee_username || '').trim() : '',
       }));
     }
-    if (assigneeSnapshots.length) {
-      mergeAssigneesIntoCache(assigneeSnapshots);
-      if (resolveAssigneesByIds) void resolveAssigneesByIds(assigneeIds);
-    }
     resetTaskUserSearchInputs();
     const observerIds = next.observer_user_ids;
     let observerSnapshots = (Array.isArray(task?.observers) ? task.observers : [])
@@ -170,11 +165,10 @@ export default function useTaskEditForm({
     if (!observerSnapshots.length && observerIds.length) {
       observerSnapshots = observerIds.map((id) => ({ id, full_name: '', username: '' }));
     }
-    if (observerSnapshots.length) {
-      mergeAssigneesIntoCache(observerSnapshots);
-      if (resolveAssigneesByIds) {
-        void resolveAssigneesByIds(observerIds);
-      }
+    const people = [...assigneeSnapshots, ...observerSnapshots];
+    if (people.length) mergeAssigneesIntoCache(people);
+    if (resolveAssigneesByIds && (assigneeIds.length || observerIds.length)) {
+      void resolveAssigneesByIds([...assigneeIds, ...observerIds]);
     }
   }, [mergeAssigneesIntoCache, resetTaskUserSearchInputs, resolveAssigneesByIds]);
 
@@ -254,9 +248,8 @@ export default function useTaskEditForm({
         ? value.map((item) => String(item?.id || '')).filter(Boolean)
         : [],
     }));
-    setObserverSearchInput('');
-    clearAssigneeSearchResults();
-  }, [clearAssigneeSearchResults, setObserverSearchInput]);
+    resetObservers();
+  }, [resetObservers]);
 
   const handleSaveEdit = async () => {
     const taskId = String(editData.id || '').trim();

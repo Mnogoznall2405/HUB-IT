@@ -36,6 +36,7 @@ export const readTaskFilters = (search = '') => {
     dueState: String(params.get('task_due') || ''),
     assigneeFilter: String(params.get('task_assignee') || ''),
     controllerFilter: String(params.get('task_controller') || ''),
+    projectFilter: String(params.get('task_project') || ''),
     departmentFilter: String(params.get('task_department') || ''),
     hasAttachments: params.get('task_files') === '1',
     unreadCommentsOnly: params.get('task_unread_comments') === '1',

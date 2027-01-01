@@ -95,12 +95,13 @@ export default function TasksTaxonomyDialog({
                         label={item.is_active === false ? 'Архив' : 'Активен'}
                         sx={{ height: 22, fontWeight: 800, bgcolor: item.is_active === false ? alpha(theme.palette.text.secondary, 0.12) : alpha('#059669', 0.12), color: item.is_active === false ? 'text.secondary' : '#059669' }}
                       />
+                      {item.site_name ? <Typography variant="caption">1С · {item.site_name}</Typography> :
                       <Button size="small" variant="text" startIcon={<EditIcon sx={{ fontSize: 15 }} />} onClick={() => onEditProject?.(item)} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 0, px: 0.5 }}>
                         Править
-                      </Button>
+                      </Button>}
                     </Stack>
                     <Typography variant="caption" sx={{ color: ui.subtleText }}>
-                      {item.code || 'Без кода'}
+                      {item.site_name ? '' : item.code || 'Без кода'}
                       {Number(projectObjectCounts[String(item.id)] || 0) > 0 ? ` · Объектов: ${projectObjectCounts[String(item.id)]}` : ''}
                     </Typography>
                   </Box>
@@ -121,7 +122,7 @@ export default function TasksTaxonomyDialog({
                   value={objectDraft.project_id}
                   onChange={(event) => setObjectDraft((prev) => ({ ...prev, project_id: String(event.target.value || '') }))}
                 >
-                  {activeTaskProjects.map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
+                  {activeTaskProjects.filter(item => !item.site_name).map((item) => <MenuItem key={item.id} value={String(item.id)}>{item.name}</MenuItem>)}
                 </Select>
               </FormControl>
               <TextField label="Название объекта" size="small" value={objectDraft.name} onChange={(event) => setObjectDraft((prev) => ({ ...prev, name: event.target.value }))} fullWidth />

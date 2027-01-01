@@ -188,6 +188,19 @@ describe('PreferencesContext dashboard mobile sections', () => {
     });
   });
 
+  it('preserves a completed catalogue switch when the pending settings response still names the previous one', async () => {
+    let finish;
+    getMySettingsMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    localStorage.setItem('selected_database', 'main');
+    render(<PreferencesProvider><PreferencesProbe /></PreferencesProvider>);
+    await waitFor(() => expect(getMySettingsMock).toHaveBeenCalledTimes(1));
+    localStorage.setItem('selected_database', 'remote');
+    window.dispatchEvent(new CustomEvent('database-changed', { detail: { databaseId: 'remote' } }));
+    finish({ pinned_database: 'main', database_branch_filters: { remote: 'Stock' } });
+    await waitFor(() => expect(localStorage.getItem(DATABASE_BRANCH_FILTERS_CACHE_KEY)).toContain('Stock'));
+    expect(localStorage.getItem('selected_database')).toBe('remote');
+  });
+
   it('merges database branch filters into localStorage when settings are refreshed', async () => {
     getMySettingsMock.mockResolvedValue({
       database_branch_filters: { main: 'HQ', remote: 'Remote' },

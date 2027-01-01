@@ -1,5 +1,6 @@
 """The same owner, code and warehouse ref may exist on both sides of the migration."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +13,113 @@ from backend.api.v1 import warehouse_1c as api
 from backend.database import queries
 from backend.models.auth import User
 from backend.services.warehouse_1c_service import warehouse_1c_service as legacy
+
+
+@pytest.fixture
+def stock_com():
+    class Array(list):
+        Добавить = list.append
+
+    class Ref(str):
+        def УникальныйИдентификатор(self):
+            return str(self)
+
+    class Query:
+        def __init__(self):
+            self.parameters = {}
+
+        def SetParameter(self, key, value):
+            self.parameters[key] = value
+
+        def Execute(self):
+            queries.append(self)
+            batch = next(connection.results)
+            self.rows = iter(batch(self) if callable(batch) else batch)
+            return self
+
+        def Select(self):
+            return self
+
+        def Next(self):
+            row = next(self.rows, None)
+            if row is None:
+                return False
+            vars(self).update(row)
+            return True
+
+    connection = SimpleNamespace(
+        NewObject=lambda kind, *args: {"Массив": Array, "Query": Query, "УникальныйИдентификатор": Ref}[kind](*args),
+        Справочники=SimpleNamespace(Склады=SimpleNamespace(ПолучитьСсылку=Ref)),
+        String=str,
+    )
+    queries = []
+    item, store = Ref("кабель медный"), Ref("00000000-0000-0000-0000-000000000033")
+    lots = [dict(Номенклатура=item, Склад=store, КодНоменклатуры="001", КоличествоОстаток=qty,
+                 СтоимостьБухОстаток=0, СтоимостьОстаток=0, Характеристика=None, Серия=None,
+                 СерийныйНомер=None, ДокументПартии=None, СтатусПартии=None, ВидСебестоимости=None,
+                 НомерТН=None, ДатаТН=None, НомерСчФ=None, ДатаСчФ=None) for qty in (3, 5)]
+    stock = [dict(Товар=item, Склад=store, Характеристика=None, Серия=None, Факт=8, Резерв=2)]
+    return SimpleNamespace(connection=connection, queries=queries, Ref=Ref, item=item, store=store, lots=lots, stock=stock)
+
+
+@pytest.mark.parametrize("by_ref,limit", [(True, 200), (False, 200), (True, 1)])
+def test_bsbf_employee_balances_keep_serials_without_reading_reserves(monkeypatch, stock_com, by_ref, limit):
+    from backend.services import employment_status_service, warehouse_1c_process_dispatcher as dispatcher
+    from backend.services.warehouse_1c_bsbf import BsbfInventoryService, bsbf_service
+
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[deps.get_current_active_user] = lambda: User(
+        id=1, username="reviewer", role="admin", is_active=True
+    )
+    employee = "Иванов Иван Иванович"
+    warehouse = {"name": employee, "ref": stock_com.store}
+    for row in [*stock_com.lots, *stock_com.stock]:
+        row["Характеристика"] = stock_com.Ref("variant")
+    stock_com.lots[0]["СерийныйНомер"] = "SN-001"
+
+    async def pooled(read, *args, **kwargs):
+        return read(stock_com.connection, *args, **kwargs)
+
+    def bridge(operation, payload, *, timeout):
+        stock_com.connection.results = iter([stock_com.lots, stock_com.stock])
+        return dispatcher.dispatch_bsbf(operation, payload)
+
+    monkeypatch.setattr(employment_status_service, "resolve_employment_status", lambda name: {})
+    monkeypatch.setattr(dispatcher, "_bsbf_service", bsbf_service)
+    monkeypatch.setattr(bsbf_service, "_process_bridge_enabled", False)
+    monkeypatch.setattr(bsbf_service, "_run_pooled", pooled)
+    monkeypatch.setattr("backend.services.warehouse_1c_service._Warehouse1CConnectionPool",
+                        lambda *args: SimpleNamespace(shutdown=lambda size: None))
+    service = BsbfInventoryService(enable_process_bridge=True)
+    service._project_warehouses[33] = (float("inf"), [warehouse])
+    app.dependency_overrides[api._inventory_service] = lambda: service
+    try:
+        monkeypatch.setattr(service._process_bridge, "call", bridge)
+        with TestClient(app) as client:
+            who = {"warehouse_ref": warehouse["ref"]} if by_ref else {"employee_name": employee}
+            response = client.get("/employee-warehouse", params={**who, "branch_no": 33, "limit": limit})
+            assert response.status_code == 200
+            payload = response.json()
+            assert payload["warehouse"] == warehouse and payload["source_base"] == "bsbf"
+            assert payload["balances"][0]["series_number"] == "SN-001"
+            assert payload["balances"][0]["characteristic_ref"] == "variant"
+            meta = payload["balances_meta"]
+            assert meta["returned"] == min(limit, 2) and meta["truncated"] == (limit == 1)
+            assert meta["as_of"] and "aggregates" not in meta
+            balance_query, = stock_com.queries
+            assert balance_query.parameters == {"Склад": stock_com.store}
+            assert f"ПЕРВЫЕ {limit + 1}" in balance_query.Text
+
+            # The normal warehouse view still needs physical stock and reserves.
+            response = client.get("/balances", params={"warehouse_ref": warehouse["ref"], "include_meta": True})
+            result = response.json()
+            assert result["items"][:limit] == payload["balances"]
+            assert result["aggregates"][0]["qty_available"] == 6
+    finally:
+        service.shutdown()
+
+
 
 
 @pytest.fixture

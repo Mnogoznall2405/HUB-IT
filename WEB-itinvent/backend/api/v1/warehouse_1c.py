@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from typing import Any, Annotated
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Cookie, Depends, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from urllib.parse import quote
@@ -883,13 +883,44 @@ async def download_movement_file_preview_pdf(
     )
 
 
+async def _catalog_service(
+    branch_no: int | None = Query(None, ge=1),
+    x_database_id: str | None = Header(None, alias="X-Database-ID"),
+    selected_database: str | None = Cookie(None),
+    user: User = Depends(get_current_active_user),
+):
+    # The original shared catalog has no dependency on a HUB assignment.
+    if branch_no is None:
+        return warehouse_1c_service
+    db_id = await get_current_database_id(
+        x_database_id=x_database_id, selected_database=selected_database, current_user=user,
+    )
+    # A branch number can point to different 1C versions in different catalogs.
+    requested = (x_database_id or "").strip()
+    if _is_admin(user) and requested and requested != db_id:
+        raise HTTPException(status_code=409, detail="Выбранный каталог изменился. Обновите страницу")
+    return await _inventory_service(branch_no=branch_no, db_id=db_id, user=user)
+
+
+CatalogService = Annotated[Any, Depends(_catalog_service)]
+
+
 @router.get("/catalog/status")
 async def get_catalog_status(
     current_user: User = Depends(require_permission(PERM_WAREHOUSE_1C_READ)),
+    inventory: CatalogService = warehouse_1c_service,
+    branch_no: Annotated[int | None, Query(ge=1)] = None,
 ):
-    status = await run_in_threadpool(warehouse_1c_service.get_catalog_status)
-    if str(current_user.role or "").strip().lower() != "admin":
+    if inventory.source_base == "bsbf":
+        return {"source_base": "bsbf", "sync_supported": False}
+    status = dict(await run_in_threadpool(inventory.get_catalog_status))
+    if not _is_admin(current_user):
         status.pop("last_error", None)
+        snapshot = status.get("app_snapshot")
+        if isinstance(snapshot, dict):
+            status["app_snapshot"] = {key: value for key, value in snapshot.items() if key != "last_error"}
+    if branch_no is not None:
+        status.update(source_base=inventory.source_base, sync_supported=True)
     return status
 
 
@@ -911,11 +942,18 @@ async def get_warehouse_1c_status(
 @router.post("/catalog/sync")
 async def sync_catalog(
     _: User = Depends(get_current_admin_user),
+    inventory: CatalogService = warehouse_1c_service,
+    branch_no: Annotated[int | None, Query(ge=1)] = None,
 ):
+    if inventory.source_base == "bsbf":
+        raise HTTPException(status_code=409, detail="Справочники 1С 3.0 загружаются по запросу")
     try:
-        return await run_in_threadpool(warehouse_1c_service.sync_catalog_from_1c_as_leader)
+        status = await run_in_threadpool(inventory.sync_catalog_from_1c_as_leader)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if branch_no is not None:
+        return {**status, "source_base": inventory.source_base, "sync_supported": True}
+    return status
 
 
 @router.get("/reconcile/coverage", dependencies=[Depends(_hub_catalogs)])

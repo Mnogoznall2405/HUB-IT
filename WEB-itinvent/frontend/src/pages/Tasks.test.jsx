@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -67,6 +67,7 @@ vi.mock('../api/hubTaskSupport', () => ({
 vi.mock('../api/hubTaskAnalytics', () => ({
   default: {
     getTaskAnalytics: vi.fn(),
+    getTaskControl: vi.fn(),
     exportTaskAnalyticsExcel: vi.fn(),
   },
 }));
@@ -90,6 +91,7 @@ vi.mock('../api/hubTaskFiles', () => ({
 
 vi.mock('../api/hubTaskDiscussion', () => ({
   default: {
+    getTaskDiscussion: vi.fn(),
     openTaskDiscussion: vi.fn(),
   },
 }));
@@ -203,7 +205,7 @@ async function selectAutocompleteOption(label, query, optionText, scope = screen
   await waitFor(() => {
     const listboxId = input.getAttribute('aria-controls');
     const listbox = document.getElementById(listboxId);
-    expect(listbox).toBeTruthy();
+    expect(listbox).toBeInTheDocument();
     expect(within(listbox).getByText(optionText)).toBeInTheDocument();
   }, { timeout: 3000 });
   const listboxId = input.getAttribute('aria-controls');
@@ -279,8 +281,11 @@ const taskSummary = {
   ],
 };
 
+const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
   clearSWRCache();
   window.localStorage.clear();
   window.sessionStorage.clear();
@@ -334,6 +339,17 @@ beforeEach(() => {
     items: [{ id: 'object-1', project_id: 'project-1', name: 'Объект 17', is_active: true }],
   });
   departmentsAPI.list.mockResolvedValue({ items: [] });
+  hubTaskDiscussionAPI.getTaskDiscussion.mockImplementation(async (taskId) => ({
+    task_id: taskId, kind: 'task', conversation_id: null,
+  }));
+  hubTaskAnalyticsAPI.getTaskControl.mockResolvedValue({
+    viewer: 1,
+    as_of: '2026-03-21T10:00:00Z',
+    items: [{ ...taskSummary, assignee_user_ids: [1] }],
+    people: { 1: 'Исполнитель И.И.', 3: 'Постановщик П.П.' },
+    changes: [],
+    transitions: [],
+  });
   hubTaskAnalyticsAPI.getTaskAnalytics.mockResolvedValue({
     summary: {
       total: 5,
@@ -430,6 +446,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  if (originalScrollIntoView) Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+  else delete Element.prototype.scrollIntoView;
 });
 
 describe('Tasks page detail workspace', () => {
@@ -442,13 +460,30 @@ describe('Tasks page detail workspace', () => {
       </MemoryRouter>,
     );
 
-    const editButton = await screen.findByRole('button', { name: 'Редактировать' });
-    fireEvent.click(editButton);
+    fireEvent.click(await screen.findByRole('button', { name: 'Действия задачи' }, { timeout: 8000 }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Редактировать' }));
 
     const dialog = await screen.findByRole('dialog', {}, { timeout: 4000 });
     expect(within(dialog).getByDisplayValue(taskSummary.title)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Сохранить изменения' })).toBeEnabled();
     expect(within(dialog).queryByText('Редактирование задачи')).not.toBeInTheDocument();
+  });
+
+  it('keeps the names of the assignee and observer when editing the same task again', async () => {
+    hubTasksAPI.getTask.mockResolvedValue({
+      ...taskSummary, assignee_full_name: '', assignee_user_ids: [1], observer_user_ids: [4],
+    });
+    render(<MemoryRouter initialEntries={['/tasks?task=task-1']}><Tasks /></MemoryRouter>);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Действия задачи' }, { timeout: 8000 }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Редактировать' }));
+      const dialog = within(await screen.findByRole('dialog', {}, { timeout: 4000 }));
+      expect(await dialog.findByText(/Наблюдатель: Иванов И.И./)).toBeVisible();
+      expect(dialog.getAllByText(/Исполнитель И.И./).length).toBeGreaterThan(0);
+      fireEvent.click(dialog.getByRole('button', { name: 'Закрыть редактирование задачи' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    expect(hubTaskSupportAPI.getAssignees).toHaveBeenCalledTimes(1);
   });
 
   it('lets a non-admin task creator delete from the desktop task list', async () => {
@@ -584,13 +619,14 @@ describe('Tasks page detail workspace', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: 'К списку' })).toBeInTheDocument();
-    expect(await screen.findByText(/rev-user/)).toBeInTheDocument();
+    expect(await screen.findByText(/rev-user/, {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'К списку' })).toBeVisible();
     expect(screen.getByTestId('location-probe')).toHaveTextContent('task_tab=history');
 
-    fireEvent.click(screen.getByRole('tab', { name: /Файлы \(1\)/ }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Файлы (1)' }));
 
-    expect(await screen.findByText('акт-перемещения.pdf')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Файлы (1)', selected: true })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Скачать акт-перемещения.pdf' })).toBeVisible();
     expect(screen.getByTestId('location-probe')).toHaveTextContent('task_tab=files');
 
     fireEvent.click(screen.getByRole('button', { name: 'К списку' }));
@@ -615,6 +651,7 @@ describe('Tasks page detail workspace', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Аналитика' }));
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Подробный отчёт и Excel' }));
     expect(await screen.findByText('Статусы')).toBeInTheDocument();
     expect(screen.getByTestId('analytics-filters-panel')).toBeInTheDocument();
     expect(screen.getByText('Период отчёта')).toBeInTheDocument();
@@ -653,6 +690,9 @@ describe('Tasks page detail workspace', () => {
   });
 
   it('defaults to list mode, keeps role query when switching modes, and opens a task row', async () => {
+    hubTasksAPI.getTasks.mockResolvedValue({
+      items: [{ ...taskSummary, project_name: 'Проект Север' }], total: 1,
+    });
     render(
       <MemoryRouter initialEntries={['/tasks?task_view=creator']}>
         <Routes>
@@ -670,13 +710,14 @@ describe('Tasks page detail workspace', () => {
     );
 
     const listView = await screen.findByTestId('tasks-list-view');
-    expect(within(listView).getByText('Название')).toBeInTheDocument();
-    expect(within(listView).getByText('Дата изменения')).toBeInTheDocument();
-    expect(within(listView).getByText('Крайний срок')).toBeInTheDocument();
-    expect(within(listView).getByText('Постановщик')).toBeInTheDocument();
-    expect(within(listView).getByText('Исполнители')).toBeInTheDocument();
-    expect(within(listView).getByText('Проект')).toBeInTheDocument();
-    expect(within(listView).getByText('Теги')).toBeInTheDocument();
+    expect(within(listView).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual([
+      'Задача', 'Статус', 'Исполнители', 'Срок', 'Изменено', 'Действия',
+    ]);
+    const firstRow = await within(listView).findByTestId('tasks-list-row-task-1');
+    expect(firstRow).toHaveTextContent(taskSummary.title);
+    expect(firstRow).toHaveTextContent('Проект Север');
+    expect(firstRow).toHaveTextContent(taskSummary.created_by_full_name);
+    expect(firstRow).toHaveTextContent(taskSummary.assignee_full_name);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Сроки' }));
 
@@ -962,8 +1003,8 @@ describe('Tasks page detail workspace', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Сроки' }));
     const deadlinesView = await screen.findByTestId('tasks-deadlines-view');
-    expect(within(deadlinesView).getByText('На сегодня')).toBeInTheDocument();
-    expect(within(deadlinesView).getAllByText('Без срока').length).toBeGreaterThan(0);
+    expect(within(deadlinesView).getByText('На сегодня · 0')).toBeInTheDocument();
+    expect(await within(deadlinesView).findByText('Без срока · 1')).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Мой план' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Календарь' }));
@@ -1020,6 +1061,31 @@ describe('Tasks page detail workspace', () => {
     fireEvent.click(within(dialog).getByText('Контролёр'));
     const controllerInput = await selectAutocompleteOption('Контролёр', 'Контр', 'Контролер К.К.', dialog);
     expect(controllerInput).toHaveValue('Контролер К.К.');
+  });
+
+  it('keeps observer searches independent and ignores a late reply after clearing the field', async () => {
+    render(<MemoryRouter initialEntries={['/tasks']}><Tasks /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Новая задача' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByText('Наблюдатели'));
+    const assignee = dialog.getByRole('combobox', { name: 'Исполнители' });
+    const observer = await dialog.findByRole('combobox', { name: 'Наблюдатели' });
+    fireEvent.change(assignee, { target: { value: 'Испол' } });
+    expect(await screen.findByRole('option', { name: /Исполнитель И.И./ })).toBeVisible();
+    fireEvent.blur(assignee);
+    let resolveSearch;
+    hubTaskSupportAPI.getAssignees.mockImplementationOnce(() => new Promise(resolve => { resolveSearch = resolve; }));
+    fireEvent.change(observer, { target: { value: 'Иван' } });
+    await waitFor(() => expect(resolveSearch).toBeTypeOf('function'));
+    expect(screen.queryByRole('option', { name: /Исполнитель И.И./ })).not.toBeInTheDocument();
+    fireEvent.change(observer, { target: { value: '' } });
+    await act(async () => { resolveSearch({ items: [{ id: 4, username: 'ivanov', full_name: 'Иванов И.И.' }] }); });
+    expect(screen.queryByRole('option', { name: /Иванов И.И./ })).not.toBeInTheDocument();
+    hubTaskSupportAPI.getAssignees.mockRejectedValueOnce(new Error('Поиск временно недоступен'));
+    fireEvent.change(observer, { target: { value: 'Ива' } });
+    expect(await screen.findByText('Поиск временно недоступен')).toBeVisible();
+    await selectAutocompleteOption('Наблюдатели', 'Иванов', 'Иванов И.И.', dialog);
+    expect(dialog.getByText(/Наблюдатель: Иванов И.И./)).toBeInTheDocument();
   });
 
   it('sends priority and structured checklist from the quick task dialog', async () => {
@@ -1093,6 +1159,57 @@ describe('Tasks page detail workspace', () => {
         title: 'Проверить два доступа',
         assignee_user_ids: [1, 4],
         assignment_mode: 'separate',
+      }));
+    });
+  });
+
+  it('drops the previous construction preset after cancelling an empty dialog', async () => {
+    const first = 'bsbf:008ef63c-81a2-11eb-baf7-9cdc71d673a8';
+    const second = 'bsbf:9167dc3a-f05f-11f0-886b-5cba2c6341b0';
+    hubTaskSupportAPI.getTaskProjects.mockImplementation(async params => ({
+      items: params?.construction_only ? [
+        { id: first, name: 'Вологда автопарк', site_name: 'Вологда', is_active: true },
+        { id: second, name: 'Вологда теплосети 2 этап', site_name: 'Вологда', is_active: true },
+      ] : [{ id: 'general-tasks', name: 'Общие задачи', is_active: true }],
+    }));
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/tasks', state: { openCreate: true, constructionProjectId: first } }]}>
+        <Routes><Route path="/tasks" element={<Tasks />} /></Routes>
+      </MemoryRouter>,
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Проект: Вологда автопарк')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(await screen.findByRole('button', { name: /Развернуть фильтры/i }));
+    await selectAutocompleteOption('Проект', 'теплосети', 'Вологда теплосети 2 этап');
+    fireEvent.click(await screen.findByRole('button', { name: 'Новая задача' }));
+    expect(await screen.findByText('Проект: Вологда теплосети 2 этап')).toBeInTheDocument();
+  });
+
+  it('creates a task in the filtered construction project from the regular list', async () => {
+    const id = 'bsbf:008ef63c-81a2-11eb-baf7-9cdc71d673a8';
+    hubTaskSupportAPI.getTaskProjects.mockImplementation(async params => ({
+      items: params?.construction_only
+        ? [{ id, name: 'Вологда автопарк', site_name: 'Вологда', is_active: true }]
+        : [{ id: 'general-tasks', name: 'Общие задачи', is_active: true }],
+    }));
+    render(
+      <MemoryRouter initialEntries={['/tasks?task_project=' + encodeURIComponent(id)]}>
+        <Routes><Route path="/tasks" element={<Tasks />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Новая задача' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Проект: Вологда автопарк')).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText(/Что нужно сделать/i), {
+      target: { value: 'Проверить поставку' },
+    });
+    await selectAutocompleteOption('Исполнители', 'Испол', 'Исполнитель И.И.', dialog);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Создать задачу' }));
+    await waitFor(() => {
+      expect(hubTasksAPI.createTask).toHaveBeenCalledWith(expect.objectContaining({
+        project_id: id, title: 'Проверить поставку', assignee_user_ids: [1],
       }));
     });
   });
@@ -1313,16 +1430,6 @@ describe('Tasks page detail workspace', () => {
       username: 'viewer',
       permissions: ['tasks.read', 'tasks.create'],
     };
-    hubTaskSupportAPI.getTaskProjects
-      .mockResolvedValueOnce({
-        items: [{ id: 'project-1', name: 'Проект Север', is_active: true }],
-      })
-      .mockResolvedValueOnce({
-        items: [
-          { id: 'project-1', name: 'Проект Север', is_active: true },
-          { id: 'project-new', name: 'Новый проект', is_active: true },
-        ],
-      });
     hubTaskSupportAPI.createTaskProject.mockResolvedValue({
       id: 'project-new',
       name: 'Новый проект',
@@ -1347,13 +1454,79 @@ describe('Tasks page detail workspace', () => {
     fireEvent.change(within(dialog).getByLabelText('Новый проект'), {
       target: { value: 'Новый проект' },
     });
+    const reads = [hubTaskSupportAPI.getTaskProjects, hubTaskSupportAPI.getTaskObjects,
+      hubTaskSupportAPI.getControllers, departmentsAPI.list];
+    const before = reads.map(api => api.mock.calls.length);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить' }));
 
     await waitFor(() => {
       expect(hubTaskSupportAPI.createTaskProject).toHaveBeenCalledWith(expect.objectContaining({
         name: 'Новый проект',
       }));
+      expect(within(dialog).getByRole('combobox', { name: 'Проект' })).toHaveTextContent('Новый проект');
     });
+    expect(await within(dialog).findByText('Проект: Новый проект')).toBeInTheDocument();
+    expect(within(dialog).getByRole('combobox', { name: 'Проект' })).toHaveTextContent('Новый проект');
+    expect(reads.map(api => api.mock.calls.length)).toEqual(before);
+  });
+
+  it('drops a pending directory save after signing in as a different user', async () => {
+    let finishSave;
+    hubTaskSupportAPI.createTaskProject.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+    const page = () => <MemoryRouter initialEntries={['/tasks']}><Tasks /></MemoryRouter>;
+    const view = render(page());
+    fireEvent.click(await screen.findByRole('button', { name: 'Справочники' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await dialog.findByText('Проект Север', { selector: 'p' });
+    fireEvent.change(dialog.getByLabelText('Название проекта'), { target: { value: 'Старый проект' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Добавить проект' }));
+    await waitFor(() => expect(finishSave).toBeDefined());
+    clearSWRCache();
+    authState.user = { ...authState.user, id: 8 };
+    view.rerender(page());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Справочники' }));
+    await screen.findByText('Проект Север', { selector: 'p' });
+    await act(async () => { finishSave({ id: 'old', name: 'Старый проект', is_active: true }); });
+    view.unmount();
+    render(page());
+    fireEvent.click(await screen.findByRole('button', { name: 'Справочники' }));
+    await screen.findByText('Проект Север', { selector: 'p' });
+    expect(screen.queryByText('Старый проект')).not.toBeInTheDocument();
+  });
+
+  it('opens the project directory directly and merges a late initial read with a newly saved project', async () => {
+    let finishRead;
+    hubTaskSupportAPI.getTaskProjects.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+    hubTaskSupportAPI.createTaskProject.mockResolvedValueOnce({ id: 'new', name: 'Проект Юг', is_active: 1 });
+    render(<MemoryRouter initialEntries={['/tasks']}><Tasks /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Справочники' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    await waitFor(() => expect(hubTaskSupportAPI.getTaskProjects).toHaveBeenCalledWith({ include_inactive: true }));
+    fireEvent.change(dialog.getByLabelText('Название проекта'), { target: { value: 'Проект Юг' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Добавить проект' }));
+    await dialog.findByText('Проект Юг');
+    finishRead({ items: [
+      { id: 'project-1', name: 'Проект Север', is_active: 1 },
+      { id: 'archived', name: 'Закрытый проект', is_active: 0 },
+    ] });
+    expect(await dialog.findByText('Проект Север', { selector: 'p' })).toBeVisible();
+    expect(dialog.getByText('Проект Юг')).toBeInTheDocument();
+    expect(dialog.getByText('Архив')).toBeInTheDocument();
+    expect(dialog.getByText('Объект 17')).toBeInTheDocument();
+    fireEvent.mouseDown(dialog.getByRole('combobox', { name: 'Проект' }));
+    const south = await screen.findByRole('option', { name: 'Проект Юг' });
+    expect(screen.queryByRole('option', { name: 'Закрытый проект' })).not.toBeInTheDocument();
+    fireEvent.click(south);
+    hubTaskSupportAPI.createTaskObject.mockResolvedValueOnce({
+      id: 'object-2', project_id: 'new', name: 'Цех', is_active: 1,
+    });
+    fireEvent.change(dialog.getByLabelText('Название объекта'), { target: { value: 'Цех' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Добавить объект' }));
+    expect(await dialog.findByText('Цех')).toBeVisible();
+    expect(hubTaskSupportAPI.createTaskObject).toHaveBeenCalledWith(expect.objectContaining({ project_id: 'new' }));
+    expect(hubTaskSupportAPI.getTaskProjects).toHaveBeenCalledTimes(1);
+    expect(hubTaskSupportAPI.getTaskObjects).toHaveBeenCalledTimes(1);
   });
 
   it('updates a checklist item from task detail without editing the task body', async () => {
@@ -2024,9 +2197,9 @@ describe('Tasks page detail workspace', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByTestId('task-detail-content')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Задача' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: 'Обсуждение' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Обсуждение', selected: true })).toBeInTheDocument();
+    const overview = screen.getByTestId('task-detail-content');
+    expect(within(overview).getByRole('heading', { name: taskSummary.title })).toBeVisible();
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/tasks?task=task-1');
     expect(hubTaskDiscussionAPI.openTaskDiscussion).not.toHaveBeenCalled();
     expect(screen.queryByTestId('task-detail-open-chat')).not.toBeInTheDocument();
@@ -2104,12 +2277,13 @@ describe('Tasks page detail workspace', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByTestId('task-detail-mobile-header')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Обсуждение' })).toBeInTheDocument();
+    expect(screen.getByTestId('task-detail-mobile-header')).toBeVisible();
     const checklistSummary = screen.getByTestId('task-mobile-checklist-summary');
     expect(screen.queryByTestId('task-mobile-chat-floating')).not.toBeInTheDocument();
     expect(within(checklistSummary).queryByTestId('task-mobile-open-chat')).not.toBeInTheDocument();
     expect(within(screen.getByTestId('task-mobile-action-rail')).queryByTestId('task-mobile-open-chat')).not.toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Обсуждение' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Задача', selected: true })).toBeVisible();
     expect(hubTaskDiscussionAPI.openTaskDiscussion).not.toHaveBeenCalled();
   });
 });

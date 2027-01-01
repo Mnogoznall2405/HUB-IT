@@ -11,7 +11,9 @@ import { useTheme } from '@mui/material/styles';
 import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
-import { constructionDirectionPath } from './constructionShared';
+import { projectId } from './useConstructionTasks';
+import { ProjectEngineer } from './ConstructionTeamPanels';
+import { constructionDirectionPath, projectTitle } from './constructionShared';
 
 
 function ProjectCount({ label, value, tone = 'default' }) {
@@ -32,6 +34,7 @@ export function ConstructionDirectionCards({
   objectId,
   groups = [],
   directionStats = null,
+  taskFeed = null,
   loading = false,
   statsUnavailable = false,
 }) {
@@ -71,7 +74,8 @@ export function ConstructionDirectionCards({
       }}
     >
       {groups.map((group) => {
-        const title = group.group_name?.replace(/^Проект "(.+)"$/u, '$1') || group.group_ref;
+        const title = projectTitle(group);
+        const tasks = taskFeed?.items?.filter(t => t.project_id === projectId(group));
         const href = constructionDirectionPath(objectId, group.group_ref);
         const stats = statsByRef.get(String(group.group_ref || '').toLowerCase());
         const active = statsUnavailable ? null : (stats?.active ?? null);
@@ -83,7 +87,7 @@ export function ConstructionDirectionCards({
             variant="outlined"
             sx={{
               minWidth: 0,
-              boxShadow: 'none',
+              display: 'flex', flexDirection: 'column', boxShadow: 'none',
               transition: 'border-color 120ms ease',
               '&:hover': { borderColor: ui.borderStrong },
               '&:focus-within': { outline: '2px solid', outlineColor: ui.brand, outlineOffset: -2 },
@@ -98,7 +102,7 @@ export function ConstructionDirectionCards({
               sx={{
                 display: 'block',
                 p: 1.75,
-                height: '100%',
+                flex: 1,
                 '&:hover': { bgcolor: ui.actionHover },
                 '&, &:hover, &:focus, &:active': { textDecoration: 'none' },
                 '&:focus-visible': { outline: 'none' },
@@ -124,6 +128,7 @@ export function ConstructionDirectionCards({
                   <Typography component="h3" variant="subtitle1" fontWeight={600} sx={{ overflowWrap: 'anywhere' }}>
                     {title}
                   </Typography>
+                  <Box sx={{ mt: 0.5 }}><ProjectEngineer group={group} plain /></Box>
                   <Stack direction="row" useFlexGap flexWrap="wrap" columnGap={2} rowGap={0.5} sx={{ mt: 0.75 }}>
                     <ProjectCount label="Заявок" value={statsUnavailable ? null : group.request_count} />
                     <ProjectCount label="Активных" value={active} />
@@ -136,6 +141,21 @@ export function ConstructionDirectionCards({
                 <ArrowForwardRoundedIcon sx={{ color: ui.iconMuted, fontSize: 18, mt: 0.5 }} />
               </Stack>
             </Link>
+            {taskFeed && (
+              <Link component={RouterLink} to={href + '?tab=tasks'} underline="none" color="inherit"
+                aria-label={'Задачи · ' + title}
+                sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1.6, px: 2, py: 1,
+                  borderTop: 1, borderColor: 'divider', '&:hover': { bgcolor: ui.actionHover } }}>
+                <Typography variant="body2" fontWeight={600}>Задачи HUB</Typography>
+                {tasks ? <>
+                  <ProjectCount label="Всего" value={tasks.length} />
+                  <ProjectCount label="Активных" value={tasks.filter(t => t.status !== 'done').length} />
+                  <ProjectCount label="Просрочено" tone="warning" value={tasks.filter(t => t.is_overdue).length} />
+                  {taskFeed.partial && <Typography variant="caption">Неполные данные</Typography>}
+                </> : taskFeed.error ? <Typography variant="caption">Недоступны</Typography> : <Skeleton width={100} />}
+                <ArrowForwardRoundedIcon sx={{ ml: 'auto', color: ui.iconMuted, fontSize: 16 }} />
+              </Link>
+            )}
           </Paper>
         );
       })}

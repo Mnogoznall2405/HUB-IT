@@ -55,11 +55,12 @@ export default function useTasksFilters({
   const [assigneeFilter, setAssigneeFilter] = useState(initialFilters.assigneeFilter);
   const [controllerFilter, setControllerFilter] = useState(initialFilters.controllerFilter);
   const [departmentFilter, setDepartmentFilter] = useState(initialFilters.departmentFilter);
+  const [projectFilter, setProjectFilter] = useState(initialFilters.projectFilter);
   const [hasAttachments, setHasAttachments] = useState(initialFilters.hasAttachments);
   const [unreadCommentsOnly, setUnreadCommentsOnly] = useState(initialFilters.unreadCommentsOnly);
   const [focusMode, setFocusMode] = useState(initialFilters.focusMode || 'all');
   const [dateSortDirection, setDateSortDirection] = useState(initialFilters.dateSortDirection);
-  const [showFilters, setShowFilters] = useState(false);
+  const [showFilters, setShowFilters] = useState(() => !isMobile && Boolean(initialFilters.projectFilter));
   const [mobileBoardFiltersOpen, setMobileBoardFiltersOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(() => Boolean(initialFilters.q));
   const [completedTasksOpen, setCompletedTasksOpen] = useState(false);
@@ -116,6 +117,7 @@ export default function useTasksFilters({
     setAssigneeFilter((prev) => (prev === next.assigneeFilter ? prev : next.assigneeFilter));
     setControllerFilter((prev) => (prev === next.controllerFilter ? prev : next.controllerFilter));
     setDepartmentFilter((prev) => (prev === next.departmentFilter ? prev : next.departmentFilter));
+    setProjectFilter((prev) => (prev === next.projectFilter ? prev : next.projectFilter));
     setHasAttachments((prev) => (prev === next.hasAttachments ? prev : next.hasAttachments));
     setUnreadCommentsOnly((prev) => (prev === next.unreadCommentsOnly ? prev : next.unreadCommentsOnly));
     setFocusMode((prev) => (prev === (next.focusMode || 'all') ? prev : (next.focusMode || 'all')));
@@ -134,6 +136,7 @@ export default function useTasksFilters({
         assigneeFilter,
         controllerFilter,
         departmentFilter,
+        projectFilter,
         hasAttachments,
         unreadCommentsOnly,
         focusMode,
@@ -146,6 +149,7 @@ export default function useTasksFilters({
     controllerFilter,
     dateSortDirection,
     departmentFilter,
+    projectFilter,
     dueState,
     focusMode,
     hasAttachments,
@@ -202,6 +206,7 @@ export default function useTasksFilters({
     assigneeFilter,
     controllerFilter,
     departmentFilter,
+    projectFilter,
     hasAttachments,
     unreadCommentsOnly,
     focusMode !== 'all',
@@ -209,6 +214,7 @@ export default function useTasksFilters({
     assigneeFilter,
     controllerFilter,
     departmentFilter,
+    projectFilter,
     dueState,
     focusMode,
     hasAttachments,
@@ -224,6 +230,7 @@ export default function useTasksFilters({
     setAssigneeFilter('');
     setControllerFilter('');
     setDepartmentFilter('');
+    setProjectFilter('');
     setHasAttachments(false);
     setUnreadCommentsOnly(false);
     setFocusMode('all');
@@ -243,6 +250,7 @@ export default function useTasksFilters({
     departments,
     selectedBoardDepartment,
     onDepartmentChange: setDepartmentFilter,
+    onProjectChange: setProjectFilter,
     selectedBoardAssignee,
     getAssigneePickerOptions,
     onAssigneeChange: setAssigneeFilter,
@@ -265,6 +273,7 @@ export default function useTasksFilters({
     controllerFilter,
     controllers,
     departmentFilter,
+    projectFilter,
     departments,
     dueState,
     getAssigneeAutocompleteInputValue,
@@ -301,7 +310,9 @@ export default function useTasksFilters({
     controllerFilter,
     setControllerFilter,
     departmentFilter,
+    projectFilter,
     setDepartmentFilter,
+    setProjectFilter,
     hasAttachments,
     setHasAttachments,
     unreadCommentsOnly,

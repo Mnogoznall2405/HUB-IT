@@ -1,5 +1,8 @@
 import { createContext, useContext } from 'react';
 
+// Calls are temporarily paused in web/desktop.
+export const CHAT_CALLS_VISIBLE = false;
+
 const noop = () => {};
 const asyncNoop = async () => false;
 

@@ -1,4 +1,8 @@
+import ConstructionTasks from '../components/construction/ConstructionTasks';
+import { useConstructionTasks } from '../components/construction/useConstructionTasks';
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -25,13 +29,12 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import MainLayout from '../components/layout/MainLayout';
 import PageShell from '../components/layout/PageShell';
 import PageTopBar from '../components/layout/PageTopBar';
-import ConstructionObjectSettingsDialog from '../components/construction/ConstructionObjectSettingsDialog';
+import LazyConstructionSettings from '../components/construction/LazyConstructionSettings';
 import { ConstructionDirectionCards } from '../components/construction/ConstructionDirectionCards';
 import { ConstructionTeamStructure } from '../components/construction/ConstructionTeamPanels';
-import ConstructionWorkCharts from '../components/construction/ConstructionWorkCharts';
-import { formatConstructionDate } from '../components/construction/ConstructionRequestViews';
 import {
   OBJECT_PAGE_TABS,
+  formatConstructionDate,
   SCROLL_PANE_SX,
   constructionDirectionPath,
   constructionDirectionRequestPath,
@@ -42,18 +45,27 @@ import { constructionAPI } from '../api/construction';
 import { useAuth } from '../contexts/AuthContext';
 
 
+const ConstructionWorkCharts = lazy(() => import('../components/construction/ConstructionWorkCharts'));
 const AUTO_REFRESH_MS = 5 * 60 * 1000;
 
 
 export default function ConstructionObjectDetail() {
-  const navigate = useNavigate();
   const { objectId = '', requestRef = '' } = useParams();
+  const { user } = useAuth();
+  return <SiteDetail key={JSON.stringify([user?.id, objectId])} objectId={objectId} requestRef={requestRef} />;
+}
+
+function SiteDetail({ objectId, requestRef }) {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('construction.write');
-  const activeTab = OBJECT_PAGE_TABS.some(([value]) => value === searchParams.get('tab'))
+  const canReadTasks = hasPermission('tasks.read');
+  const tabs = OBJECT_PAGE_TABS.filter(([value]) => value !== 'tasks' || canReadTasks);
+  const activeTab = tabs.some(([value]) => value === searchParams.get('tab'))
     ? searchParams.get('tab')
     : 'directions';
+  const needsStats = activeTab === 'directions' && !requestRef;
 
   const [object, setObject] = useState(null);
   const [directionStats, setDirectionStats] = useState(null);
@@ -80,6 +92,7 @@ export default function ConstructionObjectDetail() {
       const response = await constructionAPI.getObject(objectId, { signal: controller.signal });
       if (controller.signal.aborted || objectAbortRef.current !== controller) return null;
       setObject(response || null);
+      lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
       if (!controller.signal.aborted && objectAbortRef.current === controller && !isConstructionRequestCancelled(error)) {
@@ -110,7 +123,6 @@ export default function ConstructionObjectDetail() {
       setAsOf(String(response?.as_of || ''));
       setStatsUnavailable(Boolean(response?.truncated));
       if (response?.truncated) setStatsError('Сводка неполная из-за ограничения в 6 000 заявок');
-      lastSuccessAtRef.current = Date.now();
       return response;
     } catch (error) {
       if (!controller.signal.aborted && statsAbortRef.current === controller && !isConstructionRequestCancelled(error)) {
@@ -128,16 +140,14 @@ export default function ConstructionObjectDetail() {
   }, [objectId]);
 
   useEffect(() => {
-    setObject(null);
-    setSettingsOpen(false);
     void loadObject();
   }, [loadObject]);
 
   useEffect(() => {
-    setDirectionStats(null);
-    setAsOf('');
+    if (!needsStats) return undefined;
     void loadDirectionStats();
-  }, [loadDirectionStats]);
+    return () => statsAbortRef.current?.abort();
+  }, [needsStats, loadDirectionStats]);
 
   useEffect(() => {
     if (!requestRef) return undefined;
@@ -164,12 +174,17 @@ export default function ConstructionObjectDetail() {
 
   const refreshAll = useCallback(async ({ forceRefresh = false } = {}) => {
     if (document.visibilityState !== 'visible') return;
-    await loadDirectionStats({ silent: true, forceRefresh });
+    if (needsStats) {
+      // The refreshed 1C snapshot determines which projects belong to this site.
+      await loadDirectionStats({ silent: true, forceRefresh });
+      if (refreshRef.current !== refreshAll) return;
+    }
     await loadObject();
-  }, [loadDirectionStats, loadObject]);
+  }, [needsStats, loadDirectionStats, loadObject]);
 
   useEffect(() => {
     refreshRef.current = refreshAll;
+    return () => { refreshRef.current = null; };
   }, [refreshAll]);
 
   useEffect(() => {
@@ -195,6 +210,8 @@ export default function ConstructionObjectDetail() {
     || (object?.groups || []).map((group) => group.group_name).filter(Boolean).join(' + ')
     || 'Площадка';
   const groups = object?.groups || [];
+  const busy = objectLoading || (needsStats && (statsLoading || refreshing));
+  const taskFeed = useConstructionTasks(groups, !requestRef && canReadTasks && object?.id === objectId && ['directions', 'tasks'].includes(activeTab));
 
   return (
     <MainLayout headerMode="integrated" pageTitle={objectName}>
@@ -222,7 +239,7 @@ export default function ConstructionObjectDetail() {
                 allowScrollButtonsMobile
                 sx={{ minWidth: 0, maxWidth: '100%', minHeight: 40, '& .MuiTab-root': { minHeight: 40, py: 0.5 } }}
               >
-                {OBJECT_PAGE_TABS.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
+                {tabs.map(([value, label]) => <Tab key={value} value={value} label={label} />)}
               </Tabs>
             )}
             actions={(
@@ -231,7 +248,7 @@ export default function ConstructionObjectDetail() {
                 {object?.managed ? (
                   <Chip size="small" color="success" label="Карточка HUB" sx={{ height: 22 }} />
                 ) : null}
-                <Typography
+                {needsStats && <Typography
                   variant="caption"
                   color="text.secondary"
                   role="status"
@@ -239,7 +256,7 @@ export default function ConstructionObjectDetail() {
                   sx={{ display: { xs: 'none', md: 'block' }, whiteSpace: 'nowrap' }}
                 >
                   {asOf ? `Обновлено ${formatConstructionDate(asOf, true)}` : objectLoading ? <Skeleton variant="text" width={170} /> : 'Данные ещё не загружены'}
-                </Typography>
+                </Typography>}
                 {canWrite && object ? (
                   <Tooltip title={object.managed ? 'Настройки площадки' : 'Настроить команду'}>
                     <IconButton
@@ -257,8 +274,8 @@ export default function ConstructionObjectDetail() {
                     <IconButton
                       size="small"
                       aria-label="Обновить"
-                      onClick={() => void refreshAll({ forceRefresh: true })}
-                      disabled={objectLoading || statsLoading || refreshing}
+                      onClick={() => { taskFeed.refresh(); void refreshAll({ forceRefresh: true }); }}
+                      disabled={busy}
                       sx={{ width: 36, height: 36 }}
                     >
                       <RefreshRoundedIcon fontSize="small" />
@@ -281,16 +298,20 @@ export default function ConstructionObjectDetail() {
           />
 
           {objectError ? <Alert severity="warning" action={<Button disabled={objectLoading} onClick={() => void loadObject()}>Повторить</Button>}>{objectError}</Alert> : null}
-          {statsError && activeTab === 'directions' ? (
+          {statsError && needsStats ? (
             <Alert severity="warning">{statsError}. Карточки проектов доступны без счётчиков заявок.</Alert>
           ) : null}
-          {objectLoading || statsLoading || refreshing ? (
+          {busy ? (
             <LinearProgress aria-label={refreshing ? 'Обновление площадки' : 'Загрузка площадки'} />
           ) : null}
 
           {activeTab === 'overview' ? (
             <Box sx={{ ...SCROLL_PANE_SX, pb: 1 }}>
-              {object?.managed ? <ConstructionWorkCharts objectId={objectId} onOpenWork={(ref) => navigate(`${constructionDirectionPath(objectId, ref)}?tab=work`)} />
+              {object?.managed ? (
+                <Suspense fallback={<LinearProgress aria-label="Загрузка хода работ" />}>
+                  <ConstructionWorkCharts objectId={objectId} onOpenWork={(ref) => navigate(`${constructionDirectionPath(objectId, ref)}?tab=work`)} />
+                </Suspense>
+              )
                 : <Alert severity="info" action={canWrite ? <Button onClick={() => setSettingsOpen(true)}>Настроить команду</Button> : undefined}>Настройте команду площадки, чтобы вести план работ по проектам.{!canWrite ? ' Настройку выполняет ответственный с правом управления площадками.' : ''}</Alert>}
             </Box>
           ) : null}
@@ -306,12 +327,18 @@ export default function ConstructionObjectDetail() {
                 objectId={objectId}
                 groups={groups}
                 directionStats={directionStats}
+                taskFeed={canReadTasks ? taskFeed : null}
                 loading={objectLoading}
                 statsUnavailable={statsUnavailable}
               />
             </Box>
           ) : null}
 
+          {activeTab === 'tasks' && !groups.length && !objectLoading && !objectError &&
+            <Alert severity="info">В 1С пока нет проектов для постановки задач на этой площадке.</Alert>}
+          {activeTab === 'tasks' && groups.length > 0 ? (
+            <ConstructionTasks key={objectId} groups={groups} feed={taskFeed} site />
+          ) : null}
           {activeTab === 'structure' ? (
             <Box
               component="section"
@@ -322,6 +349,7 @@ export default function ConstructionObjectDetail() {
             >
               <ConstructionTeamStructure
                 team={object?.team || []}
+                projects={groups}
                 history={object?.role_history || []}
                 detailed
               />
@@ -331,7 +359,7 @@ export default function ConstructionObjectDetail() {
       </PageShell>
 
       {canWrite ? (
-        <ConstructionObjectSettingsDialog
+        <LazyConstructionSettings
           open={settingsOpen}
           item={object ? {
             managed_object_id: object.managed ? object.id : undefined,
@@ -343,9 +371,10 @@ export default function ConstructionObjectDetail() {
             team: object.team,
           } : null}
           onClose={() => setSettingsOpen(false)}
-          onSaved={async () => {
+          onSaved={() => {
             setSettingsOpen(false);
-            await refreshAll({ forceRefresh: false });
+            // Team assignments are stored in HUB and do not change the 1C totals.
+            void loadObject();
           }}
         />
       ) : null}

@@ -29,9 +29,10 @@ from sqlalchemy.orm import aliased
 
 from backend.chat import chat_message_pins
 from backend.chat.attachment_media import ChatAttachmentMedia
-from backend.chat.chat_cache import ChatCache
+from backend.chat.chat_cache import ChatCache, ChatRuntimeCache
 from backend.chat.chat_formatting import CHAT_UNKNOWN_SENDER_NAME, usable_chat_username
 from backend.chat.chat_conversation_read_store import ChatConversationReadStore
+from backend.chat.chat_directory import ChatDirectory
 from backend.chat.chat_delivery_state import (
     advance_conversation_read_state as _advance_conversation_read_state_impl,
     apply_message_mentions as _apply_message_mentions_impl,
@@ -557,8 +558,9 @@ class ChatService:
             write_decoded_transfer_payload=self._write_decoded_transfer_payload,
             probe_image_dimensions=_probe_image_dimensions,
         )
+        self._directory = ChatDirectory(user_service)
         self._cache_lock = RLock()
-        self._runtime_cache: dict[str, tuple[datetime, Any]] = {}
+        self._runtime_cache = ChatRuntimeCache()
         self._presence_cache: OrderedDict[int, tuple[datetime, dict]] = OrderedDict()
         self._health_cache: tuple[float, dict[str, Any]] | None = None
         self._health_cache_ttl_sec = 10.0
@@ -1233,31 +1235,7 @@ class ChatService:
         return _normalize_text(getattr(attachment, "message_id", None))
 
     def list_available_users(self, *, current_user_id: int, q: str = "", limit: int = 50) -> list[dict]:
-        from backend.services.ad_users_service import is_hub_service_account_login
-
-        search = _normalize_text(q).lower()
-        page_size = max(1, int(limit))
-        users = []
-        for item in user_service.list_users():
-            user_id = int(item.get("id", 0) or 0)
-            if user_id <= 0 or user_id == int(current_user_id):
-                continue
-            if not bool(item.get("is_active", True)):
-                continue
-            if is_hub_service_account_login(item.get("username")):
-                continue
-            haystack = " ".join([
-                _normalize_text(item.get("username")),
-                _normalize_text(item.get("full_name")),
-                _normalize_text(item.get("email")),
-                _normalize_text(item.get("mailbox_email")),
-                _normalize_text(item.get("mailbox_login")),
-            ]).lower()
-            if search and search not in haystack:
-                continue
-            users.append(dict(item))
-        users.sort(key=lambda item: ((_normalize_text(item.get("full_name")) or item["username"]).lower(), item["username"]))
-        users = users[:page_size]
+        users = self._directory.profiles(current_user_id=current_user_id, q=q, limit=limit)
         presence_map = self._get_presence_map(
             user_ids=[int(item.get("id", 0) or 0) for item in users],
         )
@@ -1416,15 +1394,7 @@ class ChatService:
 
     def get_realtime_snapshot(self, *, current_user_id: int) -> dict:
         self._ensure_available()
-        normalized_user_id = int(current_user_id)
-        return {
-            "unread_summary": self._conversation_reads.get_unread_summary(
-                current_user_id=normalized_user_id,
-            ),
-            "muted_conversation_ids": self._conversation_reads.get_muted_conversation_ids(
-                current_user_id=normalized_user_id,
-            ),
-        }
+        return self._conversation_reads.get_realtime_snapshot(current_user_id=int(current_user_id))
 
     def get_unread_summaries(
         self,

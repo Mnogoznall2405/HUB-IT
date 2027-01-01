@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useRequestGuard from '../lib/useRequestGuard';
-import useDebounce from '../hooks/useDebounce';
+import { useEventCallback } from '@mui/material/utils';
+import { safeLocalGetItem } from '../lib/safeStorage';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
@@ -100,96 +101,56 @@ function canOpenMovementDetail(row) {
 }
 
 
-const buildWarehouseSearchParams = ({
-  tab = 'balances',
-  nomenclature = null,
-  warehouse = null,
-  series = null,
-  dateFrom = '',
-  dateTo = '',
-  q = '',
-} = {}) => {
-  const params = new URLSearchParams();
-  if (tab && tab !== 'balances') params.set('tab', tab);
-  if (isMeaningful1cRef(nomenclature?.ref)) {
-    params.set('nomenclatureRef', nomenclature.ref);
-    if (nomenclature.name) params.set('nomenclatureName', nomenclature.name);
-    if (nomenclature.code) params.set('nomenclatureCode', nomenclature.code);
-  }
-  if (isMeaningful1cRef(warehouse?.ref)) {
-    params.set('warehouseRef', warehouse.ref);
-    if (warehouse.name) params.set('warehouseName', warehouse.name);
-  }
-  if (isMeaningful1cRef(series?.ref)) {
-    params.set('seriesRef', series.ref);
-    if (series.name) params.set('seriesName', series.name);
-  }
-  if (dateFrom) params.set('dateFrom', dateFrom);
-  if (dateTo) params.set('dateTo', dateTo);
-  if (q) params.set('q', q);
-  return params;
-};
-
-const useDebouncedValue = (value, delayMs = AUTOCOMPLETE_DEBOUNCE_MS) => useDebounce(value, delayMs);
-
-function useEntityAutocomplete(searchFn, limit = 20) {
-  const [inputValue, setInputValue] = useState('');
-  const [options, setOptions] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const requestRef = useRef(0);
-  const debouncedInput = useDebouncedValue(inputValue);
+// MUI also updates the input on selection and when a link pre-fills a label.
+// Only text entered by the user should cause a catalogue lookup.
+function useEntityAutocomplete(searchFn, limit) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState(null);
 
   useEffect(() => {
-    const text = String(debouncedInput || '').trim();
-    if (text.length < AUTOCOMPLETE_MIN_CHARS) {
-      setOptions([]);
-      setError('');
-      return undefined;
-    }
-    const requestId = requestRef.current + 1;
-    requestRef.current = requestId;
-    setLoading(true);
-    setError('');
-    let cancelled = false;
-    searchFn(text, limit)
-      .then((response) => {
-        if (cancelled || requestRef.current !== requestId) return;
-        setOptions(normalizeWarehouse1cListResponse(response).items);
-      })
-      .catch((err) => {
-        if (cancelled || requestRef.current !== requestId) return;
-        setOptions([]);
-        setError(resolveErrorMessage(err, 'Не удалось выполнить поиск по каталогу 1С. Повторите запрос.'));
-      })
-      .finally(() => {
-        if (!cancelled && requestRef.current === requestId) setLoading(false);
-      });
+    if (query.length < AUTOCOMPLETE_MIN_CHARS) return undefined;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await searchFn(query, limit, signal);
+        if (!signal.aborted) setResult({ query, options: normalizeWarehouse1cListResponse(response).items });
+      } catch (err) {
+        if (!signal.aborted) setResult({
+          query,
+          error: resolveErrorMessage(err, 'Не удалось выполнить поиск по каталогу 1С. Повторите запрос.'),
+        });
+      }
+    }, AUTOCOMPLETE_DEBOUNCE_MS);
     return () => {
-      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [debouncedInput, searchFn, limit]);
+  }, [query, searchFn, limit]);
 
-  const reset = useCallback(() => {
-    setInputValue('');
-    setOptions([]);
-    setError('');
-  }, []);
-
-  // The backend caps results per page; when we get exactly `limit` items back
-  // there may be more matches hidden past the cap (common for warehouses,
-  // where many rows share a city/project name) — nudge the user to narrow it.
-  const truncated = options.length >= limit;
-
-  return { inputValue, setInputValue, options, loading, error, reset, truncated };
+  const onInputChange = (_, text, reason) => {
+    const next = reason === 'input' ? text.trim() : '';
+    if (next !== query) {
+      setQuery(next);
+      setResult(null);
+    }
+  };
+  const options = result?.options || EMPTY_ROW_LIST;
+  return {
+    onInputChange,
+    query,
+    options,
+    loading: query.length >= AUTOCOMPLETE_MIN_CHARS && !result,
+    error: result?.error,
+    truncated: options.length >= limit,
+  };
 }
 
 export { resolveErrorMessage };
 
-const formatNumber = (value, digits = 2) => {
-  const num = Number(value || 0);
-  return num.toLocaleString('ru-RU', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-};
+const costFormat = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const quantityFormat = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const formatNumber = (value, digits = 2) => (digits === 3 ? quantityFormat : costFormat).format(Number(value || 0));
 
 const sumNumericField = (rows, key) => (
   (Array.isArray(rows) ? rows : []).reduce((acc, row) => {
@@ -273,8 +234,20 @@ function WarehouseListMetadataNotice({ meta, entityLabel }) {
   return <Alert severity="warning" sx={{ mb: 2 }}>{message}</Alert>;
 }
 
-function CatalogStatusCard({ status, loading, error, canSync, syncing, onSync }) {
+function CatalogStatusCard({ tab, status, loading, error, canSync, syncing, onSync }) {
   if (!loading && !status && !error) return null;
+  if (status?.source_base === 'bsbf') {
+    // The branch only selects the source for balances and movements.
+    const label = tab === 'dismissed'
+      ? '1С 2.0 · Склады уволенных'
+      : tab === 'reconcile' ? '1С 2.0 · Общая сверка' : '1С 3.0 · Справочники загружаются по запросу';
+    if (error) return <Alert severity="warning" sx={{ mb: 2 }}>Не удалось обновить статус справочников 1С.</Alert>;
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+        {label}
+      </Typography>
+    );
+  }
 
   const nomenclatureCount = Number(status?.nomenclature_count || 0);
   const warehousesCount = Number(status?.warehouses_count || 0);
@@ -287,7 +260,7 @@ function CatalogStatusCard({ status, loading, error, canSync, syncing, onSync })
       <Stack spacing={0.75}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            Кэш справочников 1С
+            {status?.source_base === 'buh20' ? 'Кэш справочников 1С 2.0' : 'Кэш справочников 1С'}
           </Typography>
           {loading ? <CircularProgress size={16} /> : null}
           {status ? (
@@ -526,7 +499,7 @@ const BalanceMobileRow = memo(function BalanceMobileRow({ row, onShowMovement, o
   );
 });
 
-export function MovementTableRow({ row, onOpenDetail }) {
+export const MovementTableRow = memo(function MovementTableRow({ row, onOpenDetail }) {
   const canOpen = canOpenMovementDetail(row);
   return (
     <TableRow
@@ -583,7 +556,7 @@ export function MovementTableRow({ row, onOpenDetail }) {
       <TableCell>{formatDocRequisite(row.invoice_number, row.invoice_date)}</TableCell>
     </TableRow>
   );
-}
+});
 
 export function BalanceNomenclatureCell({ row, onOpenHubMatch }) {
   return (
@@ -608,6 +581,32 @@ export function BalanceNomenclatureCell({ row, onOpenHubMatch }) {
     </TableCell>
   );
 }
+
+const BalanceTableRow = memo(function BalanceTableRow({ row, onOpenHubMatch, onShowMovement }) {
+  return (
+    <TableRow hover>
+      <BalanceNomenclatureCell row={row} onOpenHubMatch={onOpenHubMatch} />
+      <TableCell>{row.characteristic_name || '-'}</TableCell>
+      <TableCell>{row.series_name || row.series_number || '-'}</TableCell>
+      <TableCell>{row.warehouse_name || '-'}</TableCell>
+      <TableCell align="right">{formatNumber(row.qty_balance, 3)}</TableCell>
+      <TableCell align="right">{formatNumber(row.cost_balance)}</TableCell>
+      <TableCell align="right">{formatNumber(row.cost_accounting_balance)}</TableCell>
+      <TableCell align="right">{formatNumber(row.avg_price)}</TableCell>
+      <TableCell>{row.batch_status_name || '-'}</TableCell>
+      <TableCell>{row.cost_method_name || '-'}</TableCell>
+      <TableCell>{formatDocRequisite(row.torg12_number, row.torg12_date)}</TableCell>
+      <TableCell>{formatDocRequisite(row.invoice_number, row.invoice_date)}</TableCell>
+      <TableCell align="center">
+        <Tooltip title="Показать движение этой позиции">
+          <IconButton size="small" onClick={() => onShowMovement(row)}>
+            <TrendingFlatIcon fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      </TableCell>
+    </TableRow>
+  );
+});
 
 const MovementMobileRow = memo(function MovementMobileRow({ row, onOpenDetail }) {
   const [expanded, setExpanded] = useState(false);
@@ -885,7 +884,7 @@ export function DismissedWarehousesPanel({
   onReload,
   isMobile,
 }) {
-  const warehouses = Array.isArray(rows) ? rows : [];
+  const warehouses = Array.isArray(rows) ? rows : EMPTY_ROW_LIST;
   const [cityFilter, setCityFilter] = useState('');
   const [sortBy, setSortBy] = useState('employee');
   const [sortDirection, setSortDirection] = useState('asc');
@@ -1082,10 +1081,10 @@ function EntityAutocomplete({
 }) {
   const getOptionLabel = (option) => {
     if (!option) return '';
-    if (!showNomenclatureCode) return option.name || '';
+    if (!showNomenclatureCode) return option.name || option.ref || '';
     const code = String(option.code || '').trim();
-    if (code) return `${code} — ${option.name || ''}`;
-    return option.name || '';
+    if (code && option.name) return `${code} — ${option.name}`;
+    return option.name || code || option.ref || '';
   };
 
   return (
@@ -1097,8 +1096,7 @@ function EntityAutocomplete({
         value={value}
         disabled={disabled}
         onChange={(_, nextValue) => onChange(nextValue)}
-        inputValue={field.inputValue}
-        onInputChange={(_, nextInputValue) => field.setInputValue(nextInputValue)}
+        onInputChange={field.onInputChange}
         getOptionLabel={getOptionLabel}
         isOptionEqualToValue={(option, val) => option?.ref === val?.ref}
         renderOption={(props, option) => (
@@ -1113,7 +1111,7 @@ function EntityAutocomplete({
         noOptionsText={
           field.error
             ? field.error
-            : String(field.inputValue || '').trim().length < AUTOCOMPLETE_MIN_CHARS
+            : field.query.length < AUTOCOMPLETE_MIN_CHARS
             ? 'Введите минимум 2 символа'
             : 'Ничего не найдено'
         }
@@ -1146,7 +1144,108 @@ function EntityAutocomplete({
 }
 
 
+function readWarehouseLink(params) {
+  const tab = params.get('tab');
+  const nomenclatureRef = normalize1cRef(params.get('nomenclatureRef'));
+  const warehouseRef = normalize1cRef(params.get('warehouseRef'));
+  const seriesRef = normalize1cRef(params.get('seriesRef'));
+  return {
+    tab: ['movements', 'reconcile', 'dismissed'].includes(tab) ? tab : 'balances',
+    nomenclature: nomenclatureRef ? {
+      ref: nomenclatureRef,
+      name: (params.get('nomenclatureName') || '').trim(),
+      code: (params.get('nomenclatureCode') || '').trim(),
+    } : null,
+    warehouse: warehouseRef ? { ref: warehouseRef, name: (params.get('warehouseName') || '').trim() } : null,
+    series: seriesRef ? { ref: seriesRef, name: (params.get('seriesName') || '').trim() } : null,
+  };
+}
+
+const emptySearch = { rows: EMPTY_ROW_LIST, meta: {}, loading: false, searched: false, error: '' };
+
+function useWarehouseSearch(load, errorText, sort) {
+  const [result, setResult] = useState(emptySearch);
+  const pending = useRef(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  const clear = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setResult(emptySearch);
+  }, []);
+
+  const search = useCallback(async (params) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setResult({ ...emptySearch, loading: true });
+    try {
+      const data = await load({ ...params, signal });
+      if (signal.aborted) return;
+      const { items, meta } = normalizeWarehouse1cListResponse(data);
+      setResult({ ...emptySearch, rows: sort ? sort(items) : items, meta, searched: true });
+    } catch (err) {
+      if (!signal.aborted) setResult({ ...emptySearch, error: resolveErrorMessage(err, errorText) });
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  }, [load, errorText, sort]);
+
+  return { ...result, search, clear };
+}
+
 function Warehouse1C() {
+  const { user } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const owner = useRef(user?.id);
+
+  // The inventory catalogue is part of every 1C reference. An explicit switch
+  // must also drop employee/card return state tied to the previous catalogue.
+  useEffect(() => {
+    let database = safeLocalGetItem('selected_database');
+    const reset = () => navigate({ search: '?tab=balances' }, { replace: true, state: null });
+    const changed = (event) => {
+      if (event.type === 'storage' && event.key !== 'selected_database' && event.key !== null) return;
+      const next = safeLocalGetItem('selected_database');
+      if (next === database) return;
+      database = next;
+      reset();
+    };
+    if (owner.current !== user?.id) {
+      owner.current = user?.id;
+      reset();
+    }
+    window.addEventListener('database-changed', changed);
+    window.addEventListener('storage', changed);
+    return () => {
+      window.removeEventListener('database-changed', changed);
+      window.removeEventListener('storage', changed);
+    };
+  }, [navigate, user?.id]);
+
+  // Replacing our own filter query keeps both tabs. A different history
+  // entry starts a fresh workspace, including its requests and dialogs.
+  const mirror = location.state?.warehouseView;
+  const entry = mirror?.query === location.search ? mirror.entry : location.key;
+  if (owner.current !== user?.id) return null;
+  const branches = new URLSearchParams(location.search).getAll('branchNo');
+  const branchNo = branches.length ? Number(branches[0]) : undefined;
+  if (branches.length && (branches.length !== 1 || !/^\d+$/.test(branches[0])
+    || !Number.isSafeInteger(branchNo) || branchNo < 1)) {
+    return (
+      <MainLayout>
+        <PageShell>
+          <Alert severity="error">В ссылке указан неверный номер филиала. Откройте склад заново из Инвентаря.</Alert>
+        </PageShell>
+      </MainLayout>
+    );
+  }
+  return <WarehouseWorkspace key={entry} entry={entry} branchNo={branchNo} />;
+}
+
+function WarehouseWorkspace({ entry, branchNo }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
@@ -1155,48 +1254,35 @@ function Warehouse1C() {
   const isTouchMobile = useMediaQuery('(hover: none) and (pointer: coarse)', { defaultMatches: false });
   const isMobile = isNarrowMobile || isTouchMobile;
   const [searchParams, setSearchParams] = useSearchParams();
-  const branchNo = Number(searchParams.get('branchNo')) || undefined;
-  const searchNomenclature = useCallback((q, limit) => warehouse1cAPI.searchNomenclature(
-    q, limit, ...(branchNo ? [branchNo] : []),
+  const searchNomenclature = useCallback((q, limit, signal) => warehouse1cAPI.searchNomenclature(
+    q, limit, branchNo, signal,
   ), [branchNo]);
-  const searchWarehouses = useCallback((q, limit) => warehouse1cAPI.searchWarehouses(
-    q, limit, ...(branchNo ? [branchNo] : []),
+  const searchWarehouses = useCallback((q, limit, signal) => warehouse1cAPI.searchWarehouses(
+    q, limit, branchNo, signal,
   ), [branchNo]);
-  const [tab, setTab] = useState('balances');
-  const [deepLinkRequest, setDeepLinkRequest] = useState(null);
-  const deepLinkHandledRef = useRef(false);
-
-  const balNomenclatureField = useEntityAutocomplete(
-    searchNomenclature,
-    NOMENCLATURE_AUTOCOMPLETE_LIMIT,
-  );
-  const [balNomenclatureValue, setBalNomenclatureValue] = useState(null);
+  const [link] = useState(() => readWarehouseLink(searchParams));
+  const [tab, setTab] = useState(link.tab);
+  const balNomenclatureField = useEntityAutocomplete(searchNomenclature, NOMENCLATURE_AUTOCOMPLETE_LIMIT);
+  const [balNomenclatureValue, setBalNomenclatureValue] = useState(link.tab === 'balances' ? link.nomenclature : null);
   const balWarehouseField = useEntityAutocomplete(searchWarehouses, 50);
-  const [balWarehouseValue, setBalWarehouseValue] = useState(null);
+  const [balWarehouseValue, setBalWarehouseValue] = useState(link.tab === 'balances' ? link.warehouse : null);
   const [balTextQuery, setBalTextQuery] = useState('');
+  const {
+    rows: balances, meta: balancesMeta, loading: balancesLoading, error: balancesError,
+    searched: balancesSearched, search: searchBalances, clear: clearBalances,
+  } = useWarehouseSearch(warehouse1cAPI.getBalances, 'Не удалось получить остатки из 1С.', sortBalancesByNomenclature);
 
-  const [balances, setBalances] = useState([]);
-  const [balancesMeta, setBalancesMeta] = useState({});
-  const [balancesLoading, setBalancesLoading] = useState(false);
-  const [balancesError, setBalancesError] = useState('');
-  const [balancesSearched, setBalancesSearched] = useState(false);
-
-  const movNomenclatureField = useEntityAutocomplete(
-    searchNomenclature,
-    NOMENCLATURE_AUTOCOMPLETE_LIMIT,
-  );
-  const [movNomenclatureValue, setMovNomenclatureValue] = useState(null);
+  const movNomenclatureField = useEntityAutocomplete(searchNomenclature, NOMENCLATURE_AUTOCOMPLETE_LIMIT);
+  const [movNomenclatureValue, setMovNomenclatureValue] = useState(link.tab === 'movements' ? link.nomenclature : null);
   const movWarehouseField = useEntityAutocomplete(searchWarehouses, 50);
-  const [movWarehouseValue, setMovWarehouseValue] = useState(null);
-  const [movSeriesFilter, setMovSeriesFilter] = useState(null);
+  const [movWarehouseValue, setMovWarehouseValue] = useState(link.tab === 'movements' ? link.warehouse : null);
+  const [movSeriesFilter, setMovSeriesFilter] = useState(link.tab === 'movements' ? link.series : null);
   const [dateFrom, setDateFrom] = useState(UNBOUNDED_MOVEMENT_PERIOD.dateFrom);
   const [dateTo, setDateTo] = useState(UNBOUNDED_MOVEMENT_PERIOD.dateTo);
-
-  const [movements, setMovements] = useState([]);
-  const [movementsMeta, setMovementsMeta] = useState({});
-  const [movementsLoading, setMovementsLoading] = useState(false);
-  const [movementsError, setMovementsError] = useState('');
-  const [movementsSearched, setMovementsSearched] = useState(false);
+  const {
+    rows: movements, meta: movementsMeta, loading: movementsLoading, error: movementsError,
+    searched: movementsSearched, search: searchMovements, clear: clearMovements,
+  } = useWarehouseSearch(warehouse1cAPI.getMovements, 'Не удалось получить ведомость движений из 1С.');
 
   const [visibleBalances, hiddenBalancesCount, showMoreBalances] = useVisibleRows(balances);
   const [visibleMovements, hiddenMovementsCount, showMoreMovements] = useVisibleRows(movements);
@@ -1214,11 +1300,18 @@ function Warehouse1C() {
   const [cameFromBalances, setCameFromBalances] = useState(false);
   const [hubMatchOpen, setHubMatchOpen] = useState(false);
   const [hubMatchRow, setHubMatchRow] = useState(null);
+  const hubMatchWarehouse = useMemo(() => (
+    hubMatchRow?.warehouse_ref
+      ? { ref: hubMatchRow.warehouse_ref, name: hubMatchRow.warehouse_name || '' }
+      : (tab === 'reconcile' ? null : balWarehouseValue)
+  ), [hubMatchRow, tab, balWarehouseValue]);
   const [catalogStatus, setCatalogStatus] = useState(null);
   const [catalogStatusLoading, setCatalogStatusLoading] = useState(false);
   const [catalogStatusError, setCatalogStatusError] = useState('');
   const [catalogSyncing, setCatalogSyncing] = useState(false);
-  const canSyncCatalog = String(user?.role || '').trim().toLowerCase() === 'admin';
+  // A branch-aware response is required before offering the shared 2.0 sync.
+  const canSyncCatalog = String(user?.role || '').trim().toLowerCase() === 'admin'
+    && (!branchNo || (catalogStatus?.source_base === 'buh20' && catalogStatus.sync_supported === true));
 
   const [dismissedWarehouses, setDismissedWarehouses] = useState([]);
   const [dismissedWarehousesMeta, setDismissedWarehousesMeta] = useState({});
@@ -1226,19 +1319,22 @@ function Warehouse1C() {
   const [dismissedWarehousesError, setDismissedWarehousesError] = useState('');
   const [dismissedWarehousesSearched, setDismissedWarehousesSearched] = useState(false);
 
+  const beginCatalogStatus = useRequestGuard();
   const refreshCatalogStatus = useCallback(async () => {
+    const isCurrent = beginCatalogStatus();
     setCatalogStatusLoading(true);
     try {
-      const status = await warehouse1cAPI.getCatalogStatus();
+      const status = await warehouse1cAPI.getCatalogStatus(branchNo);
+      if (!isCurrent()) return;
       setCatalogStatus(status && typeof status === 'object' ? status : null);
       setCatalogStatusError('');
-    } catch (err) {
-      console.warn('Failed to load Warehouse 1C catalog status:', err);
+    } catch {
+      if (!isCurrent()) return;
       setCatalogStatusError('status_unavailable');
     } finally {
-      setCatalogStatusLoading(false);
+      if (isCurrent()) setCatalogStatusLoading(false);
     }
-  }, []);
+  }, [branchNo, beginCatalogStatus]);
 
   useEffect(() => {
     void refreshCatalogStatus();
@@ -1264,21 +1360,26 @@ function Warehouse1C() {
     };
   }, [refreshCatalogStatus]);
 
+  const beginCatalogSync = useRequestGuard();
   const handleCatalogSync = useCallback(async () => {
     if (!canSyncCatalog || catalogSyncing) return;
+    const isCurrent = beginCatalogSync();
     setCatalogSyncing(true);
     setCatalogStatusError('');
     try {
-      const status = await warehouse1cAPI.syncCatalog();
-      setCatalogStatus(status && typeof status === 'object' ? status : null);
+      const status = await warehouse1cAPI.syncCatalog(branchNo);
+      if (isCurrent()) setCatalogStatus(status && typeof status === 'object' ? status : null);
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('Failed to sync Warehouse 1C catalog:', err);
       setCatalogStatusError('sync_failed');
     } finally {
-      setCatalogSyncing(false);
-      void refreshCatalogStatus();
+      if (isCurrent()) {
+        setCatalogSyncing(false);
+        void refreshCatalogStatus();
+      }
     }
-  }, [canSyncCatalog, catalogSyncing, refreshCatalogStatus]);
+  }, [branchNo, beginCatalogSync, canSyncCatalog, catalogSyncing, refreshCatalogStatus]);
 
   const returnContext = useMemo(() => {
     const state = location.state;
@@ -1348,81 +1449,41 @@ function Warehouse1C() {
     balNomenclatureValue || balWarehouseValue || balTextQuery.trim(),
   );
 
-  const beginBalances = useRequestGuard();
-  const beginMovements = useRequestGuard();
-  const handleSearchBalances = useCallback(async () => {
+  const handleSearchBalances = useEventCallback(() => {
     if (!canSearchBalances) return;
-    const isCurrent = beginBalances();
-    setBalancesLoading(true);
-    setBalancesError('');
-    setBalancesSearched(true);
-    setBalancesMeta({});
-    try {
-      const data = await warehouse1cAPI.getBalances({
-        ...(branchNo ? { branchNo } : {}),
-        nomenclatureRef: balNomenclatureValue?.ref || '',
-        warehouseRef: balWarehouseValue?.ref || '',
-        q: balTextQuery.trim(),
-      });
-      if (!isCurrent()) return;
-      const response = normalizeWarehouse1cListResponse(data);
-      setBalances(sortBalancesByNomenclature(response.items));
-      setBalancesMeta(response.meta);
-    } catch (err) {
-      if (!isCurrent()) return;
-      console.error('Failed to load 1C balances:', err);
-      setBalancesError(resolveErrorMessage(err, 'Не удалось получить остатки из 1С.'));
-      setBalances([]);
-      setBalancesMeta({});
-    } finally {
-      if (isCurrent()) setBalancesLoading(false);
-    }
-  }, [branchNo, beginBalances, balNomenclatureValue, balWarehouseValue, balTextQuery, canSearchBalances]);
-
-  const runMovementsSearch = useCallback(async (overrides = {}) => {
-    const isCurrent = beginMovements();
-    const nomenclature = 'nomenclature' in overrides ? overrides.nomenclature : movNomenclatureValue;
-    const warehouse = 'warehouse' in overrides ? overrides.warehouse : movWarehouseValue;
-    const series = 'series' in overrides ? overrides.series : movSeriesFilter;
-    const from = 'dateFrom' in overrides ? overrides.dateFrom : dateFrom;
-    const to = 'dateTo' in overrides ? overrides.dateTo : dateTo;
-
+    void searchBalances({
+      branchNo,
+      nomenclatureRef: balNomenclatureValue?.ref || '',
+      warehouseRef: balWarehouseValue?.ref || '',
+      q: balTextQuery.trim(),
+    });
+  });
+  const runMovementsSearch = useEventCallback(({
+    nomenclature = movNomenclatureValue,
+    warehouse = movWarehouseValue,
+    series = movSeriesFilter,
+    dateFrom: from = dateFrom,
+    dateTo: to = dateTo,
+  } = {}) => {
     if (!nomenclature?.ref) {
-      setMovementsError('Выберите номенклатуру, чтобы посмотреть движение.');
+      clearMovements();
       return;
     }
+    void searchMovements({
+      branchNo,
+      nomenclatureRef: nomenclature.ref,
+      warehouseRef: warehouse?.ref || '',
+      seriesRef: series?.ref || '',
+      dateFrom: from || '',
+      dateTo: to || '',
+    });
+  });
 
-    setMovementsLoading(true);
-    setMovementsError('');
-    setMovementsSearched(true);
-    setMovementsMeta({});
-    try {
-      const data = await warehouse1cAPI.getMovements({
-        ...(branchNo ? { branchNo } : {}),
-        nomenclatureRef: nomenclature.ref,
-        warehouseRef: warehouse?.ref || '',
-        seriesRef: series?.ref || '',
-        dateFrom: from || '',
-        dateTo: to || '',
-      });
-      if (!isCurrent()) return;
-      const response = normalizeWarehouse1cListResponse(data);
-      setMovements(response.items);
-      setMovementsMeta(response.meta);
-    } catch (err) {
-      if (!isCurrent()) return;
-      console.error('Failed to load 1C movements:', err);
-      setMovementsError(resolveErrorMessage(err, 'Не удалось получить ведомость движений из 1С.'));
-      setMovements([]);
-      setMovementsMeta({});
-    } finally {
-      if (isCurrent()) setMovementsLoading(false);
-    }
-  }, [branchNo, beginMovements, movNomenclatureValue, movWarehouseValue, movSeriesFilter, dateFrom, dateTo]);
-
-  const handleSearchMovementsClick = useCallback(() => {
-    void runMovementsSearch();
-  }, [runMovementsSearch]);
+  // Search once per incoming link. Editing filters still requires «Найти».
+  useEffect(() => {
+    if (link.tab === 'balances' && (link.nomenclature || link.warehouse)) handleSearchBalances();
+    if (link.tab === 'movements' && link.nomenclature) runMovementsSearch();
+  }, [link, handleSearchBalances, runMovementsSearch]);
 
   const beginDismissed = useRequestGuard();
   const handleLoadDismissedWarehouses = useCallback(async () => {
@@ -1448,141 +1509,6 @@ function Warehouse1C() {
   }, [beginDismissed]);
 
   useEffect(() => {
-    if (deepLinkHandledRef.current) return;
-
-    const tabParam = searchParams.get('tab');
-    const nomenclatureRef = normalize1cRef(searchParams.get('nomenclatureRef'));
-    const nomenclatureName = String(searchParams.get('nomenclatureName') || '').trim();
-    const nomenclatureCode = String(searchParams.get('nomenclatureCode') || '').trim();
-    const warehouseRef = normalize1cRef(searchParams.get('warehouseRef'));
-    const warehouseName = String(searchParams.get('warehouseName') || '').trim();
-    const seriesRef = normalize1cRef(searchParams.get('seriesRef'));
-    const seriesName = String(searchParams.get('seriesName') || '').trim();
-
-    if (!tabParam && !nomenclatureRef && !warehouseRef) return;
-
-    deepLinkHandledRef.current = true;
-
-    const targetTab = tabParam === 'movements'
-      ? 'movements'
-      : (tabParam === 'reconcile' ? 'reconcile' : (tabParam === 'dismissed' ? 'dismissed' : 'balances'));
-    setTab(targetTab);
-
-    const nomenclature = nomenclatureRef
-      ? { ref: nomenclatureRef, name: nomenclatureName, code: nomenclatureCode }
-      : null;
-    const warehouse = warehouseRef
-      ? { ref: warehouseRef, name: warehouseName }
-      : null;
-    const series = seriesRef
-      ? { ref: seriesRef, name: seriesName }
-      : null;
-
-    if (targetTab === 'balances') {
-      if (nomenclature) {
-        setBalNomenclatureValue(nomenclature);
-        balNomenclatureField.setInputValue(nomenclatureName || nomenclatureCode || nomenclatureRef);
-      }
-      if (warehouse) {
-        setBalWarehouseValue(warehouse);
-        balWarehouseField.setInputValue(warehouseName || warehouseRef);
-      }
-      if (nomenclature || warehouse) {
-        setDeepLinkRequest({ type: 'balances', nomenclature, warehouse });
-      }
-    } else if (targetTab === 'movements' && nomenclature) {
-      setMovNomenclatureValue(nomenclature);
-      movNomenclatureField.setInputValue(nomenclatureName || nomenclatureCode || nomenclatureRef);
-      if (warehouse) {
-        setMovWarehouseValue(warehouse);
-        movWarehouseField.setInputValue(warehouseName || warehouseRef);
-      }
-      if (series) {
-        setMovSeriesFilter(series);
-      }
-      setDeepLinkRequest({ type: 'movements', nomenclature, warehouse, series });
-    }
-  }, [
-    balNomenclatureField,
-    balWarehouseField,
-    movNomenclatureField,
-    movWarehouseField,
-    searchParams,
-  ]);
-
-  useEffect(() => {
-    if (!deepLinkRequest) return;
-
-    const request = deepLinkRequest;
-    setDeepLinkRequest(null);
-
-    if (request.type === 'balances' && (request.nomenclature || request.warehouse)) {
-      const isCurrent = beginBalances();
-      setBalancesLoading(true);
-      setBalancesError('');
-      setBalancesSearched(true);
-      setBalancesMeta({});
-      warehouse1cAPI.getBalances({
-        ...(branchNo ? { branchNo } : {}),
-        nomenclatureRef: request.nomenclature?.ref || '',
-        warehouseRef: request.warehouse?.ref || '',
-      })
-        .then((data) => {
-          if (!isCurrent()) return;
-          const response = normalizeWarehouse1cListResponse(data);
-          setBalances(sortBalancesByNomenclature(response.items));
-          setBalancesMeta(response.meta);
-        })
-        .catch((err) => {
-          if (!isCurrent()) return;
-          console.error('Failed to load 1C balances from deep link:', err);
-          setBalancesError(resolveErrorMessage(err, 'Не удалось получить остатки из 1С.'));
-          setBalances([]);
-          setBalancesMeta({});
-        })
-        .finally(() => {
-          if (isCurrent()) setBalancesLoading(false);
-        });
-      return;
-    }
-
-    if (request.type === 'movements' && request.nomenclature?.ref) {
-      void runMovementsSearch({
-        nomenclature: request.nomenclature,
-        warehouse: request.warehouse,
-        series: request.series || null,
-      });
-    }
-  }, [branchNo, beginBalances, deepLinkRequest, runMovementsSearch]);
-
-  useEffect(() => {
-    // Avoid wiping deep-link query params before they are applied to state.
-    const hasIncomingDeepLink = Boolean(
-      searchParams.get('nomenclatureRef')
-      || searchParams.get('warehouseRef')
-      || searchParams.get('seriesRef'),
-    );
-    if (hasIncomingDeepLink && !deepLinkHandledRef.current) {
-      return;
-    }
-    if (
-      hasIncomingDeepLink
-      && deepLinkHandledRef.current
-      && tab === 'balances'
-      && !balNomenclatureValue?.ref
-      && !balWarehouseValue?.ref
-    ) {
-      return;
-    }
-    if (
-      hasIncomingDeepLink
-      && deepLinkHandledRef.current
-      && tab === 'movements'
-      && !movNomenclatureValue?.ref
-      && !movWarehouseValue?.ref
-    ) {
-      return;
-    }
     const next = new URLSearchParams();
     next.set('tab', tab);
     if (branchNo) next.set('branchNo', String(branchNo));
@@ -1616,7 +1542,10 @@ function Warehouse1C() {
     if (nextStr !== currStr) {
       // Keep navigation return context (employee/card) when syncing query params.
       // setSearchParams clears location.state unless it is passed explicitly.
-      setSearchParams(next, { replace: true, state: location.state });
+      setSearchParams(next, {
+        replace: true,
+        state: { ...location.state, warehouseView: { entry, query: '?' + nextStr } },
+      });
     }
   }, [
     tab,
@@ -1628,6 +1557,7 @@ function Warehouse1C() {
     branchNo,
     searchParams,
     setSearchParams,
+    entry,
     location.state,
   ]);
 
@@ -1637,7 +1567,7 @@ function Warehouse1C() {
     }
   }, [tab, dismissedWarehousesSearched, dismissedWarehousesLoading, handleLoadDismissedWarehouses]);
 
-  const handleShowMovement = useCallback((row) => {
+  const handleShowMovement = useEventCallback((row) => {
     const nomenclature = isMeaningful1cRef(row.nomenclature_ref)
       ? { ref: row.nomenclature_ref, code: row.nomenclature_code, name: row.nomenclature_name }
       : null;
@@ -1649,9 +1579,7 @@ function Warehouse1C() {
       : null;
 
     setMovNomenclatureValue(nomenclature);
-    movNomenclatureField.setInputValue(nomenclature?.name || '');
     setMovWarehouseValue(warehouse);
-    movWarehouseField.setInputValue(warehouse?.name || '');
     setMovSeriesFilter(series);
     setDateFrom(UNBOUNDED_MOVEMENT_PERIOD.dateFrom);
     setDateTo(UNBOUNDED_MOVEMENT_PERIOD.dateTo);
@@ -1664,7 +1592,7 @@ function Warehouse1C() {
       dateFrom: UNBOUNDED_MOVEMENT_PERIOD.dateFrom,
       dateTo: UNBOUNDED_MOVEMENT_PERIOD.dateTo,
     });
-  }, [movNomenclatureField, movWarehouseField, runMovementsSearch]);
+  });
 
   const handleOpenHubMatch = useCallback((row) => {
     if (!row) return;
@@ -1705,15 +1633,7 @@ function Warehouse1C() {
   const handleBackToBalances = useCallback(() => {
     setCameFromBalances(false);
     setTab('balances');
-    if (movNomenclatureValue) {
-      setBalNomenclatureValue(movNomenclatureValue);
-      balNomenclatureField.setInputValue(movNomenclatureValue.name || movNomenclatureValue.code || '');
-    }
-    if (movWarehouseValue) {
-      setBalWarehouseValue(movWarehouseValue);
-      balWarehouseField.setInputValue(movWarehouseValue.name || '');
-    }
-  }, [balNomenclatureField, balWarehouseField, movNomenclatureValue, movWarehouseValue]);
+  }, []);
 
   const handleReturnBack = useCallback(() => {
     if (!returnContext) return;
@@ -1776,6 +1696,7 @@ function Warehouse1C() {
   }, [revokeFilePreviewUrl]);
 
   useEffect(() => () => {
+    filePreviewSequenceRef.current += 1;
     revokeFilePreviewUrl();
   }, [revokeFilePreviewUrl]);
 
@@ -1850,7 +1771,7 @@ function Warehouse1C() {
           const objectUrl = typeof window !== 'undefined' && window.URL?.createObjectURL
             ? window.URL.createObjectURL(blob)
             : '';
-          filePreviewUrlRef.current = objectUrl;
+          if (filePreviewSequenceRef.current === sequence) filePreviewUrlRef.current = objectUrl;
           return objectUrl;
         },
       });
@@ -1949,6 +1870,7 @@ function Warehouse1C() {
         )}
 
         <CatalogStatusCard
+          tab={tab}
           status={catalogStatus}
           loading={catalogStatusLoading}
           error={catalogStatusError}
@@ -1981,11 +1903,6 @@ function Warehouse1C() {
             onClick={() => {
               setCameFromBalances(false);
               setTab('reconcile');
-              setSearchParams((prev) => {
-                const next = new URLSearchParams(prev);
-                next.set('tab', 'reconcile');
-                return next;
-              }, { replace: true, state: location.state });
             }}
           >
             Сверка Hub ↔ 1С
@@ -1996,7 +1913,6 @@ function Warehouse1C() {
             onClick={() => {
               setCameFromBalances(false);
               setTab('dismissed');
-              setSearchParams({ tab: 'dismissed', ...(branchNo ? { branchNo } : {}) }, { replace: true, state: location.state });
             }}
           >
             Склады уволенных
@@ -2019,7 +1935,7 @@ function Warehouse1C() {
                   placeholder="Код или наименование"
                   field={balNomenclatureField}
                   value={balNomenclatureValue}
-                  onChange={setBalNomenclatureValue}
+                  onChange={(value) => { clearBalances(); setBalNomenclatureValue(value); }}
                   showNomenclatureCode
                 />
                 <EntityAutocomplete
@@ -2027,14 +1943,14 @@ function Warehouse1C() {
                   placeholder="Начните вводить название склада"
                   field={balWarehouseField}
                   value={balWarehouseValue}
-                  onChange={setBalWarehouseValue}
+                  onChange={(value) => { clearBalances(); setBalWarehouseValue(value); }}
                 />
                 <TextField
                   size="small"
                   label="Текстовый поиск"
                   placeholder="По наименованию номенклатуры"
                   value={balTextQuery}
-                  onChange={(event) => setBalTextQuery(event.target.value)}
+                  onChange={(event) => { clearBalances(); setBalTextQuery(event.target.value); }}
                   sx={{ minWidth: { xs: 0, sm: 220 }, width: { xs: '100%', sm: 'auto' } }}
                 />
                 <Button
@@ -2127,30 +2043,12 @@ function Warehouse1C() {
                   </TableHead>
                   <TableBody>
                     {visibleBalances.map((row, index) => (
-                      <TableRow
+                      <BalanceTableRow
                         key={`${row.nomenclature_ref}|${row.series_ref}|${row.warehouse_ref}|${index}`}
-                        hover
-                      >
-                        <BalanceNomenclatureCell row={row} onOpenHubMatch={handleOpenHubMatch} />
-                        <TableCell>{row.characteristic_name || '-'}</TableCell>
-                        <TableCell>{row.series_name || row.series_number || '-'}</TableCell>
-                        <TableCell>{row.warehouse_name || '-'}</TableCell>
-                        <TableCell align="right">{formatNumber(row.qty_balance, 3)}</TableCell>
-                        <TableCell align="right">{formatNumber(row.cost_balance)}</TableCell>
-                        <TableCell align="right">{formatNumber(row.cost_accounting_balance)}</TableCell>
-                        <TableCell align="right">{formatNumber(row.avg_price)}</TableCell>
-                        <TableCell>{row.batch_status_name || '-'}</TableCell>
-                        <TableCell>{row.cost_method_name || '-'}</TableCell>
-                        <TableCell>{formatDocRequisite(row.torg12_number, row.torg12_date)}</TableCell>
-                        <TableCell>{formatDocRequisite(row.invoice_number, row.invoice_date)}</TableCell>
-                        <TableCell align="center">
-                          <Tooltip title="Показать движение этой позиции">
-                            <IconButton size="small" onClick={() => handleShowMovement(row)}>
-                              <TrendingFlatIcon fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        </TableCell>
-                      </TableRow>
+                        row={row}
+                        onShowMovement={handleShowMovement}
+                        onOpenHubMatch={handleOpenHubMatch}
+                      />
                     ))}
                   </TableBody>
                   {balancesTotals ? (
@@ -2194,7 +2092,7 @@ function Warehouse1C() {
                   placeholder="Код или наименование"
                   field={movNomenclatureField}
                   value={movNomenclatureValue}
-                  onChange={setMovNomenclatureValue}
+                  onChange={(value) => { clearMovements(); setMovSeriesFilter(null); setMovNomenclatureValue(value); }}
                   showNomenclatureCode
                 />
                 <EntityAutocomplete
@@ -2202,14 +2100,14 @@ function Warehouse1C() {
                   placeholder="Начните вводить название склада"
                   field={movWarehouseField}
                   value={movWarehouseValue}
-                  onChange={setMovWarehouseValue}
+                  onChange={(value) => { clearMovements(); setMovWarehouseValue(value); }}
                 />
                 <TextField
                   size="small"
                   type="date"
                   label="Период с"
                   value={dateFrom}
-                  onChange={(event) => setDateFrom(event.target.value)}
+                  onChange={(event) => { clearMovements(); setDateFrom(event.target.value); }}
                   InputLabelProps={{ shrink: true }}
                   sx={{ minWidth: { xs: 0, sm: 170 }, width: { xs: '100%', sm: 'auto' } }}
                 />
@@ -2218,14 +2116,14 @@ function Warehouse1C() {
                   type="date"
                   label="Период по"
                   value={dateTo}
-                  onChange={(event) => setDateTo(event.target.value)}
+                  onChange={(event) => { clearMovements(); setDateTo(event.target.value); }}
                   InputLabelProps={{ shrink: true }}
                   sx={{ minWidth: { xs: 0, sm: 170 }, width: { xs: '100%', sm: 'auto' } }}
                 />
                 <Button
                   variant="contained"
                   startIcon={movementsLoading ? <CircularProgress size={16} color="inherit" /> : <SearchIcon />}
-                  onClick={handleSearchMovementsClick}
+                  onClick={() => runMovementsSearch()}
                   disabled={!movNomenclatureValue || movementsLoading}
                   sx={{ flexShrink: 0, height: 40, width: { xs: '100%', sm: 'auto' } }}
                 >
@@ -2378,11 +2276,7 @@ function Warehouse1C() {
           branchNo={tab === 'reconcile' ? undefined : branchNo}
           open={hubMatchOpen}
           row={hubMatchRow}
-          warehouse={
-            hubMatchRow?.warehouse_ref
-              ? { ref: hubMatchRow.warehouse_ref, name: hubMatchRow.warehouse_name || '' }
-              : (tab === 'reconcile' ? null : balWarehouseValue || null)
-          }
+          warehouse={hubMatchWarehouse}
           ownerNo={returnContext?.ownerNo || null}
           warehouseName={
             hubMatchRow?.warehouse_name

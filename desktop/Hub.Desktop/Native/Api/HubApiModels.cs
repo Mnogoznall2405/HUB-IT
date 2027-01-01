@@ -316,6 +316,7 @@ public sealed record HubTaskUserList
 /// <summary>Проект задач из GET /hub/task-projects (id — TEXT uuid).</summary>
 public sealed record HubTaskProject
 {
+    [JsonPropertyName("site_name")] public string? SiteName { get; init; }
     [JsonPropertyName("id")] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("code")] public string? Code { get; init; }
@@ -6314,6 +6315,8 @@ public sealed record HubConstructionTeamMember
 /// <summary>Номенклатурная группа 1С / направление объекта (ConstructionObjectGroup).</summary>
 public sealed record HubConstructionObjectGroup
 {
+    [JsonPropertyName("chief_engineer")] public HubConstructionTeamMember? ChiefEngineer { get; init; }
+    [JsonPropertyName("handed_over")] public bool HandedOver { get; init; }
     [JsonPropertyName("group_ref")] public string? GroupRef { get; init; }
     [JsonPropertyName("group_name")] public string? GroupName { get; init; }
     [JsonPropertyName("active_request_count")] public int? ActiveRequestCount { get; init; }

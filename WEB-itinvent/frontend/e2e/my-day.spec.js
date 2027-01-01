@@ -380,6 +380,10 @@ test('Вопрос из карточки передаёт точную зада�
 
 test('Вопрос попадает в OpenCode один раз, сворачивание сохраняет сессию', async ({ page }) => {
   const calls = await openCode(page);
+  const scripts = [];
+  page.on('request', request => {
+    if (request.resourceType() === 'script') scripts.push(new URL(request.url()).pathname);
+  });
   await home(page);
   const header = page.getByTestId('page-top-bar');
   await expect(header.getByRole('heading', { name: 'Главная', exact: true })).toHaveCount(0);
@@ -391,6 +395,7 @@ test('Вопрос попадает в OpenCode один раз, сворачи�
   await page.getByRole('button', { name: 'С чего начать?' }).click();
   await expect(input).toHaveValue(/Согласовать поставку мониторов/);
   await input.fill('С чего начать сегодня?');
+  expect(scripts.filter(file => /\/(?:opencodeFrameBridge|ChatCallsProvider|AiAgent)(?:-[\w-]+)?\.jsx?$/.test(file))).toEqual([]);
   await input.press('Enter');
   const panel = page.getByRole('region', { name: 'HUB Ассистент' });
   const composer = panel.frameLocator('iframe').getByRole('textbox');

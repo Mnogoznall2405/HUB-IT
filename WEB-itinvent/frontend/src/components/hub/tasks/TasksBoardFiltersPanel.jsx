@@ -30,6 +30,10 @@ export default function TasksBoardFiltersPanel({
   onDueStateChange,
   dueStateOptions = [],
   departments = [],
+  projectFilter = '',
+  loadingConstruction = false,
+  projects = [],
+  onProjectChange,
   selectedBoardDepartment = null,
   onDepartmentChange,
   selectedBoardAssignee = null,
@@ -56,7 +60,7 @@ export default function TasksBoardFiltersPanel({
       maxHeight: '38dvh', overflowY: 'auto', px: 0.5,
     } : getOfficeSubtlePanelSx(ui, { p: 1, borderRadius: '14px' })}>
       <Grid container spacing={searchInToolbar ? 0 : 1.1} sx={searchInToolbar ? {
-        display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 1,
+        display: 'grid', gridTemplateColumns: onProjectChange ? 'repeat(6, minmax(0, 1fr))' : 'repeat(5, minmax(0, 1fr))', gap: 1,
         alignItems: 'center', '& > .MuiGrid-item': { maxWidth: 'none', minWidth: 0 },
         '& .MuiFormControlLabel-label': { fontSize: '0.83rem' },
         '& .MuiOutlinedInput-root': { minHeight: 38 },
@@ -101,6 +105,21 @@ export default function TasksBoardFiltersPanel({
             </Select>
           </FormControl>
         </Grid>
+        {onProjectChange && <Grid item xs={12} sm={6} md={2}>
+          <Autocomplete
+            fullWidth
+            size="small"
+            options={projects}
+            value={projects.find(p => p.id === projectFilter) || (projectFilter ? { id: projectFilter, name: 'Проект из ссылки' } : null)}
+            onChange={(_, value) => onProjectChange(value?.id || '')}
+            groupBy={p => p.site_name || 'Проекты HUB'}
+            getOptionLabel={p => p.name}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            renderInput={params => <TextField {...params} label="Проект" placeholder="Все проекты"
+              helperText={loadingConstruction ? 'Загрузка проектов 1С…' : undefined} />}
+            noOptionsText="Нет подходящих проектов"
+          />
+        </Grid>}
         <Grid item xs={12} sm={6} md={2}>
           <Autocomplete
             fullWidth

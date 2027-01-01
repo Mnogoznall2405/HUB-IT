@@ -14,6 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
+import { useEventCallback } from '@mui/material/utils';
 import ArchiveRoundedIcon from '@mui/icons-material/ArchiveRounded';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded';
@@ -335,7 +336,7 @@ function MessageRow({
     setDragOffset(0);
     onSetActiveSwipeState?.({ rowId: '', side: '' });
     onSwipeGestureChange?.(rowId, false);
-  }, [onSetActiveSwipeState, onSwipeGestureChange]);
+  }, [onSetActiveSwipeState, onSwipeGestureChange, rowId]);
 
   const handlePointerDown = (event) => {
     clearLongPress();
@@ -1298,13 +1299,19 @@ export default function MailMessageList({
     }
   };
 
-  const handleOpenRow = useCallback((rowId, item) => {
+  // The selected message changes the action closures, not every row's visible content.
+  const markRead = useEventCallback((item) => onSwipeRead?.(item));
+  const deleteMessage = useEventCallback((item, options) => onSwipeDelete?.(item, options));
+  const restoreMessage = useEventCallback((item) => onRestoreMessage?.(item));
+  const toggleSelected = useEventCallback((id) => onToggleSelectedListItem?.(id));
+  const startDrag = useEventCallback((ids, item) => onStartDragItems?.(ids, item));
+  const handleOpenRow = useEventCallback((rowId, item) => {
     if (activeSwipeState.rowId) {
       closeActiveSwipe();
       return;
     }
     onSelectId?.(rowId, item);
-  }, [activeSwipeState.rowId, closeActiveSwipe, onSelectId]);
+  });
 
   const handleOpenDesktopMenu = useCallback((anchorEl, item, rowId) => {
     setDesktopMenuState({
@@ -1457,11 +1464,11 @@ export default function MailMessageList({
                   dragHandleActive={dragHandleRowId === rowId}
                   menuOpen={desktopMenuState.rowId === rowId}
                   onOpen={handleOpenRow}
-                  onToggleSelected={onToggleSelectedListItem}
-                  onStartDragItems={onStartDragItems}
-                  onMarkRead={onSwipeRead}
-                  onDelete={onSwipeDelete}
-                  onRestore={onRestoreMessage}
+                  onToggleSelected={onToggleSelectedListItem && toggleSelected}
+                  onStartDragItems={onStartDragItems && startDrag}
+                  onMarkRead={onSwipeRead && markRead}
+                  onDelete={onSwipeDelete && deleteMessage}
+                  onRestore={onRestoreMessage && restoreMessage}
                   onOpenDesktopMenu={handleOpenDesktopMenu}
                   onDragHandleHoverChange={setDragHandleRowId}
                   onSetActiveSwipeState={setActiveSwipeState}

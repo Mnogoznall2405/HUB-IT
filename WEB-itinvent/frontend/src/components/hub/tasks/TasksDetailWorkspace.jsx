@@ -167,6 +167,7 @@ export default function TasksDetailWorkspace({
   discussionFilesViewer = null,
   reopeningTaskId = '',
   comments = [],
+  onCommentsVisible,
   statusLog = [],
   activityLoading = false,
   commentBody = '',
@@ -556,6 +557,7 @@ export default function TasksDetailWorkspace({
                     draft={draft} setDraft={setDraft} />}
                   onTabChange={switchPane}
                   comments={comments}
+                  onCommentsVisible={onCommentsVisible}
                   commentsCount={Number(task.comments_count) || comments.length}
                   attachments={Array.isArray(task.attachments) ? task.attachments : []}
                   discussionFiles={discussionFiles}

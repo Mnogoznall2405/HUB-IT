@@ -84,6 +84,7 @@ import {
   applyMailUnreadDeltaToCounts,
   buildNextUnreadCounts,
   parseHubUnreadCounts,
+  refreshUnreadSource,
   resolveChatUnreadDeltaToast,
   resolveMailUnreadResult,
   shouldNotifyMailArrival,
@@ -216,6 +217,32 @@ const CONNECTION_RESTORED_STATUS_MS = 4_200;
 // click and leaving the app on the old route until they click again.
 let pendingSidebarNavTimer = null;
 
+// Let MUI mount the list for entry and retain it until the exit transition ends.
+// Passing the JSX directly would format every cached notification even while closed.
+function NotificationDrawerBody({ children }) {
+  return children();
+}
+
+const EMPTY_UNREAD_COUNTS = {
+  notifications_unread_total: 0,
+  announcements_unread: 0,
+  announcements_ack_pending: 0,
+  tasks_open_total: 0,
+  tasks_open: 0,
+  tasks_new: 0,
+  tasks_assignee_open: 0,
+  tasks_created_open: 0,
+  tasks_controller_open: 0,
+  tasks_review_required: 0,
+  tasks_overdue: 0,
+  tasks_with_unread_comments: 0,
+  chat_messages_unread_total: 0,
+  chat_conversations_unread: 0,
+  mail_unread: 0,
+  mail_state: 'unknown',
+  mail_as_of: null,
+};
+
 export function MainLayoutInner({
   children,
   headerMode = 'default',
@@ -275,25 +302,7 @@ export function MainLayoutInner({
   const bellRequest = useRef(0);
   const pendingMailReads = useRef(null);
   const [mailNotifications, setMailNotifications] = useState([]);
-  const [unreadCounts, setUnreadCounts] = useState({
-    notifications_unread_total: 0,
-    announcements_unread: 0,
-    announcements_ack_pending: 0,
-    tasks_open_total: 0,
-    tasks_open: 0,
-    tasks_new: 0,
-    tasks_assignee_open: 0,
-    tasks_created_open: 0,
-    tasks_controller_open: 0,
-    tasks_review_required: 0,
-    tasks_overdue: 0,
-    tasks_with_unread_comments: 0,
-    chat_messages_unread_total: 0,
-    chat_conversations_unread: 0,
-    mail_unread: 0,
-    mail_state: 'unknown',
-    mail_as_of: null,
-  });
+  const [unreadCounts, setUnreadCounts] = useState(EMPTY_UNREAD_COUNTS);
   const [windowsNotificationState, setWindowsNotificationState] = useState(() => getWindowsNotificationState());
   const [pwaState, setPwaState] = useState(() => getPwaInstallState());
   const [pwaUpdateBannerDismissed, setPwaUpdateBannerDismissed] = useState(false);
@@ -320,7 +329,11 @@ export function MainLayoutInner({
   const lastPollRef = useRef('');
   const pollNotificationsRef = useRef(null);
   const fetchUnreadCountsRef = useRef(null);
-  const fetchUnreadCountsInFlightRef = useRef(null);
+  const hubCountsRequest = useRef(null);
+  const mailCountsRequest = useRef(null);
+  const chatCountsRequest = useRef(null);
+  const hubCountsSequence = useRef(0);
+  const lastHubCountsApplied = useRef(0);
   const refreshBellInboxRef = useRef(null);
   const mailUnreadMutationVersionRef = useRef(0);
   const hubPollBackoffUntilRef = useRef(0);
@@ -328,17 +341,12 @@ export function MainLayoutInner({
   const hubPollLastWarnAtRef = useRef(0);
   const hubPollSuppressToastsRef = useRef(false);
   const hubPollLastSuccessAtRef = useRef(0);
-  const hubPollInFlightRef = useRef(false);
   const hubRealtimeStableRef = useRef(false);
   const hasSeenHubNotificationRef = useRef(hasSeenHubNotification);
   const markHubNotificationsSeenRef = useRef(markHubNotificationsSeen);
   const notifyInfoRef = useRef(notifyInfo);
   const windowsNotificationStateRef = useRef(windowsNotificationState);
   const recentMailNotificationIdsRef = useRef(new Map());
-  const chatUnreadSummaryRef = useRef({
-    messages_unread_total: 0,
-    conversations_unread: 0,
-  });
   const mailUnreadFetchedAtRef = useRef(0);
   const mailUnreadBaselineReadyRef = useRef(false);
   const chatUnreadBaselineReadyRef = useRef(false);
@@ -613,9 +621,40 @@ export function MainLayoutInner({
     notificationsOpenRef.current = notificationsOpen;
   }, [notificationsOpen]);
 
+  // Commit one source at a time against the latest snapshot. A socket update
+  // or local mail read can arrive in the same React batch as an HTTP result.
+  const commitUnreadCounts = useCallback((next) => {
+    const current = unreadCountsRef.current;
+    if (Object.keys(next).every(key => Object.is(current[key], next[key]))) return;
+    unreadCountsRef.current = next;
+    setUnreadCounts(next);
+  }, []);
+
+  // Reset only the source whose access changed. The socket may not send a
+  // second chat summary just because the user gained or lost mail access.
   useEffect(() => {
-    unreadCountsRef.current = unreadCounts;
-  }, [unreadCounts]);
+    commitUnreadCounts(buildNextUnreadCounts({ previousCounts: unreadCountsRef.current, hub: {} }));
+    return () => {
+      hubCountsRequest.current = null;
+      lastHubCountsApplied.current = ++hubCountsSequence.current;
+    };
+  }, [user?.id, hasHubNotificationPermission, commitUnreadCounts]);
+
+  useEffect(() => {
+    commitUnreadCounts(buildNextUnreadCounts({ previousCounts: unreadCountsRef.current, mail: {} }));
+    mailUnreadFetchedAtRef.current = 0;
+    mailUnreadBaselineReadyRef.current = false;
+    return () => {
+      mailCountsRequest.current = null;
+      mailUnreadMutationVersionRef.current += 1;
+    };
+  }, [user?.id, hasMailPermission, commitUnreadCounts]);
+
+  useEffect(() => {
+    commitUnreadCounts(buildNextUnreadCounts({ previousCounts: unreadCountsRef.current, chat: {} }));
+    chatUnreadBaselineReadyRef.current = false;
+    return () => { chatCountsRequest.current = null; };
+  }, [user?.id, hasChatPermission, commitUnreadCounts]);
 
   useEffect(() => subscribePwaInstallState(setPwaState), []);
 
@@ -751,8 +790,7 @@ export function MainLayoutInner({
 
     const syncBackgroundBadge = () => {
       if (isNotificationSurfaceVisible()) return;
-      fetchUnreadCountsRef.current?.(null, {
-        reason: 'pwa-badge-background',
+      fetchUnreadCountsRef.current?.({
         forceMailUnread: hasMailPermission,
       });
     };
@@ -836,12 +874,14 @@ export function MainLayoutInner({
   const showMailArrivalNotifications = useCallback(async ({ previousUnread = 0, nextUnread = 0 } = {}) => {
     const unreadGrowth = Math.max(0, Number(nextUnread || 0) - Number(previousUnread || 0));
     if (!hasMailPermission || unreadGrowth <= 0) return;
+    const mutation = mailUnreadMutationVersionRef.current;
     let feed = null;
     try {
       feed = await mailAPI.getNotificationFeed({ limit: Math.min(5, unreadGrowth) });
     } catch {
       return;
     }
+    if (mutation !== mailUnreadMutationVersionRef.current) return;
     const items = Array.isArray(feed?.items) ? feed.items.slice(0, Math.min(5, unreadGrowth)) : [];
     if (items.length === 0) return;
     const currentWindowsNotificationState = windowsNotificationStateRef.current || getWindowsNotificationState();
@@ -876,13 +916,6 @@ export function MainLayoutInner({
   }, [hasMailPermission, rememberRecentMailNotification]);
 
   useEffect(() => {
-    chatUnreadSummaryRef.current = {
-      messages_unread_total: Number(unreadCounts?.chat_messages_unread_total || 0),
-      conversations_unread: Number(unreadCounts?.chat_conversations_unread || 0),
-    };
-  }, [unreadCounts?.chat_conversations_unread, unreadCounts?.chat_messages_unread_total]);
-
-  useEffect(() => {
     const syncWindowsNotificationState = () => {
       setWindowsNotificationState(getWindowsNotificationState());
     };
@@ -915,27 +948,18 @@ export function MainLayoutInner({
       const detail = event?.detail || {};
       const messagesUnreadTotal = Math.max(0, Number(detail?.messages_unread_total || 0));
       const conversationsUnread = Math.max(0, Number(detail?.conversations_unread || 0));
-      chatUnreadSummaryRef.current = {
-        messages_unread_total: messagesUnreadTotal,
-        conversations_unread: conversationsUnread,
-      };
-      setUnreadCounts((prev) => (
-        prev.chat_messages_unread_total === messagesUnreadTotal
-          && prev.chat_conversations_unread === conversationsUnread
-          ? prev
-          : {
-            ...prev,
-            chat_messages_unread_total: messagesUnreadTotal,
-            chat_conversations_unread: conversationsUnread,
-          }
-      ));
+      commitUnreadCounts({
+        ...unreadCountsRef.current,
+        chat_messages_unread_total: messagesUnreadTotal,
+        chat_conversations_unread: conversationsUnread,
+      });
     };
 
     window.addEventListener(CHAT_SOCKET_UNREAD_SUMMARY_EVENT, handleUnreadSummary);
     return () => {
       window.removeEventListener(CHAT_SOCKET_UNREAD_SUMMARY_EVENT, handleUnreadSummary);
     };
-  }, [hasChatPermission]);
+  }, [hasChatPermission, commitUnreadCounts]);
 
   useEffect(() => {
     if (!hasChatPermission || !CHAT_WS_ENABLED) {
@@ -1158,171 +1182,95 @@ useEffect(() => {
     safeLocalSetItem('selected_database', selectedId);
   }, [databases, currentDb?.id, currentDb?.name]);
 
-  const fetchUnreadCounts = useCallback(async (
-    hubCountsOverride = null,
-    {
-      reason = 'auto',
-      forceMailUnread = false,
-    } = {},
-  ) => {
-    if (!hasDashboardPermission && !hasTasksPermission && !hasMailPermission && !hasChatPermission) return;
-    if (fetchUnreadCountsInFlightRef.current) return fetchUnreadCountsInFlightRef.current;
+  const applyHubCounts = useCallback((data, sequence) => {
+    if (!data || sequence < lastHubCountsApplied.current) return;
+    lastHubCountsApplied.current = sequence;
+    const hub = parseHubUnreadCounts(data);
+    if (hub.hubChatOrdinary) {
+      ordinaryChatHubReadVisibleRef.current = resolveOrdinaryChatHubReadVisible(hub.hubChatOrdinary);
+    }
+    commitUnreadCounts(buildNextUnreadCounts({ hub, previousCounts: unreadCountsRef.current }));
+  }, [commitUnreadCounts]);
 
-    const run = (async () => {
-      try {
-        const previousCounts = unreadCountsRef.current || {};
-        const mailUnreadMutationVersionAtStart = mailUnreadMutationVersionRef.current;
-        const hub = {};
-        const mail = {
-          unread: 0,
-          state: String(previousCounts.mail_state || 'unknown'),
-          asOf: previousCounts.mail_as_of || null,
-        };
-        const chat = {
-          messagesUnreadTotal: Number(chatUnreadSummaryRef.current?.messages_unread_total || 0),
-          conversationsUnread: Number(chatUnreadSummaryRef.current?.conversations_unread || 0),
-        };
-        let mailUnreadResolved = !hasMailPermission;
+  const fetchUnreadCounts = useCallback(({
+    hub = true, mail = true, chat = true, forceMailUnread = false, changed = forceMailUnread,
+  } = {}) => {
+    const requests = [];
+    if (hub && hasHubNotificationPermission) {
+      const sequence = ++hubCountsSequence.current;
+      requests.push(refreshUnreadSource(hubCountsRequest,
+        () => apiClient.get('/hub/notifications/unread-counts'),
+        response => applyHubCounts(response?.data, sequence),
+        changed,
+      ));
+    }
 
-        const applyHubCounts = (data) => {
-          const parsed = parseHubUnreadCounts(data);
-          if (parsed.hubChatOrdinary) {
-            ordinaryChatHubReadVisibleRef.current = resolveOrdinaryChatHubReadVisible(
-              parsed.hubChatOrdinary,
-            );
+    const mailFresh = mailUnreadFetchedAtRef.current > 0
+      && Date.now() - mailUnreadFetchedAtRef.current < MAIL_UNREAD_REFRESH_TTL_MS;
+    if (mail && hasMailPermission && (forceMailUnread || !mailFresh)) {
+      const mutation = mailUnreadMutationVersionRef.current;
+      requests.push(refreshUnreadSource(mailCountsRequest,
+        () => mailAPI.getUnreadCount({ force: forceMailUnread }),
+        data => {
+          if (!data || mutation !== mailUnreadMutationVersionRef.current) return;
+          const previousCounts = unreadCountsRef.current;
+          const { mailUnread, mailState, mailAsOf } = resolveMailUnreadResult({ data, previousCounts });
+          const resolved = !['unknown', 'error'].includes(mailState) || Boolean(mailAsOf);
+          const hadBaseline = mailUnreadBaselineReadyRef.current;
+          if (resolved) {
+            mailUnreadBaselineReadyRef.current = true;
+            mailUnreadFetchedAtRef.current = Date.now();
           }
-          Object.assign(hub, parsed);
-        };
-
-        const promises = [];
-        if (hasHubNotificationPermission) {
-          if (hubCountsOverride && typeof hubCountsOverride === 'object') {
-            applyHubCounts(hubCountsOverride);
-          } else {
-            promises.push(apiClient.get('/hub/notifications/unread-counts').then((res) => {
-              applyHubCounts(res?.data || {});
-            }));
-          }
-        }
-
-        if (hasMailPermission) {
-          const now = Date.now();
-          const shouldReuseMailUnread = Boolean(
-            !forceMailUnread
-            && mailUnreadFetchedAtRef.current > 0
-            && (now - Number(mailUnreadFetchedAtRef.current || 0)) < MAIL_UNREAD_REFRESH_TTL_MS
-          );
-
-          if (shouldReuseMailUnread) {
-            mail.unread = Number(previousCounts.mail_unread || 0);
-            mail.state = String(previousCounts.mail_state || 'unknown');
-            mail.asOf = previousCounts.mail_as_of || null;
-            mailUnreadResolved = true;
-          } else {
-            promises.push(mailAPI.getUnreadCount({
-              force: forceMailUnread,
-            }).then((data) => {
-              const resolved = resolveMailUnreadResult({
-                data,
-                previousCounts,
-                mutationRaced: mailUnreadMutationVersionRef.current !== mailUnreadMutationVersionAtStart,
-                currentCounts: unreadCountsRef.current,
-              });
-              mail.unread = resolved.mailUnread;
-              mail.state = resolved.mailState;
-              mail.asOf = resolved.mailAsOf;
-              mailUnreadResolved = true;
-              mailUnreadFetchedAtRef.current = Date.now();
-            }));
-          }
-        }
-
-        if (hasChatPermission && !CHAT_WS_ENABLED) {
-          promises.push(chatAPI.getUnreadSummary().then((data) => {
-            chat.messagesUnreadTotal = Number(data?.messages_unread_total || 0);
-            chat.conversationsUnread = Number(data?.conversations_unread || 0);
+          commitUnreadCounts(buildNextUnreadCounts({
+            mail: { unread: mailUnread, state: mailState, asOf: mailAsOf }, previousCounts,
           }));
-        }
+          const previousUnread = previousCounts.mail_unread;
+          if (shouldNotifyMailArrival({ resolved, hadBaseline, nextUnread: mailUnread, previousUnread })) {
+            window.dispatchEvent(new CustomEvent('mail-needs-refresh'));
+            void showMailArrivalNotifications({ previousUnread, nextUnread: mailUnread });
+          }
+        },
+        forceMailUnread && changed,
+      ));
+    }
 
-        await Promise.allSettled(promises);
-
-        const previousChatMessagesUnread = Number(previousCounts.chat_messages_unread_total || 0);
-        const nextCounts = buildNextUnreadCounts({
-          hub,
-          mail,
-          chat,
-          previousCounts,
-          chatWsEnabled: CHAT_WS_ENABLED,
-        });
-        unreadCountsRef.current = nextCounts;
-        const previousMailUnread = Number(previousCounts.mail_unread || 0);
-        const hadMailUnreadBaseline = mailUnreadBaselineReadyRef.current;
-        if (hasMailPermission && mailUnreadResolved && !hadMailUnreadBaseline) {
-          mailUnreadBaselineReadyRef.current = true;
-        }
-        if (shouldNotifyMailArrival({
-          resolved: mailUnreadResolved,
-          hadBaseline: hadMailUnreadBaseline,
-          nextUnread: mail.unread,
-          previousUnread: previousMailUnread,
-        })) {
-          window.dispatchEvent(new CustomEvent('mail-needs-refresh'));
-          await showMailArrivalNotifications({
-            previousUnread: previousMailUnread,
-            nextUnread: mail.unread,
-          });
-        }
-        // Non-WS fallback: toast from chat unread summary delta (not hub ordinary rows).
-        if (hasChatPermission && !CHAT_WS_ENABLED) {
-          const hadChatUnreadBaseline = chatUnreadBaselineReadyRef.current;
+    if (chat && hasChatPermission && !CHAT_WS_ENABLED) {
+      requests.push(refreshUnreadSource(chatCountsRequest,
+        () => chatAPI.getUnreadSummary(),
+        data => {
+          if (!data) return;
+          const previousCounts = unreadCountsRef.current;
+          const messagesUnreadTotal = Number(data.messages_unread_total || 0);
+          const conversationsUnread = Number(data.conversations_unread || 0);
+          commitUnreadCounts(buildNextUnreadCounts({
+            chat: { messagesUnreadTotal, conversationsUnread }, previousCounts,
+          }));
           const deltaToast = resolveChatUnreadDeltaToast({
-            chatMessagesUnreadTotal: chat.messagesUnreadTotal,
-            previousChatMessagesUnread,
-            hadBaseline: hadChatUnreadBaseline,
+            chatMessagesUnreadTotal: messagesUnreadTotal,
+            previousChatMessagesUnread: previousCounts.chat_messages_unread_total,
+            hadBaseline: chatUnreadBaselineReadyRef.current,
             isVisible: isNotificationSurfaceVisible(),
             isOnChatRoute: locationPathnameRef.current.startsWith('/chat'),
           });
-          if (!hadChatUnreadBaseline) {
-            chatUnreadBaselineReadyRef.current = true;
-          } else if (deltaToast?.message) {
-            notifyInfoRef.current?.(deltaToast.message, deltaToast.options);
-          }
-        }
-        setUnreadCounts((previous) => (
-          Object.keys(nextCounts).length === Object.keys(previous).length
-            && Object.keys(nextCounts).every((key) => Object.is(previous[key], nextCounts[key]))
-            ? previous : nextCounts
-        ));
-      } catch (error) {
-        console.error('Hub unread counts error:', error);
-      }
-    })();
-
-    fetchUnreadCountsInFlightRef.current = run;
-    try {
-      return await run;
-    } finally {
-      if (fetchUnreadCountsInFlightRef.current === run) {
-        fetchUnreadCountsInFlightRef.current = null;
-      }
+          chatUnreadBaselineReadyRef.current = true;
+          if (deltaToast?.message) notifyInfoRef.current?.(deltaToast.message, deltaToast.options);
+        },
+        changed,
+      ));
     }
+    return Promise.allSettled(requests);
   }, [
-    hasDashboardPermission,
-    hasTasksPermission,
-    hasChatPermission,
-    hasHubNotificationPermission,
-    hasMailPermission,
-    showMailArrivalNotifications,
+    hasHubNotificationPermission, hasChatPermission, hasMailPermission,
+    applyHubCounts, commitUnreadCounts, showMailArrivalNotifications,
   ]);
 
   const applyMailUnreadDelta = useCallback((detail = {}) => {
     const applied = applyMailUnreadDeltaToCounts(unreadCountsRef.current, detail?.unreadDelta);
     if (applied) {
       mailUnreadMutationVersionRef.current += 1;
-      unreadCountsRef.current = applied.nextCounts;
       mailUnreadFetchedAtRef.current = Date.now();
       mailUnreadBaselineReadyRef.current = true;
-      setUnreadCounts(applied.nextCounts);
+      commitUnreadCounts(applied.nextCounts);
     }
 
     if (detail?.nextIsRead) {
@@ -1335,9 +1283,9 @@ useEffect(() => {
           : []));
       }
     }
-  }, []);
+  }, [commitUnreadCounts]);
 
-  const refreshBellInbox = useCallback(async () => {
+  const refreshBellInbox = useCallback(async ({ syncCounts = false, forceMailUnread = false, chatChanged = false } = {}) => {
     const request = ++bellRequest.current;
     pendingMailReads.current = hasMailPermission ? [] : null;
     setBellStatus({
@@ -1356,15 +1304,27 @@ useEffect(() => {
       } catch {
         if (request !== bellRequest.current) return;
         setBellStatus(status => ({ ...status, [source]: 'error' }));
+        if (source === 'hub' && syncCounts) {
+          void fetchUnreadCounts({ mail: false, chat: false, changed: true });
+        }
       } finally {
         if (request === bellRequest.current && source === 'mail') pendingMailReads.current = null;
       }
     };
     const requests = [];
+    if (syncCounts) {
+      requests.push(fetchUnreadCounts({ hub: false, forceMailUnread, changed: chatChanged || forceMailUnread }));
+    }
     if (hasHubNotificationPermission) {
+      const sequence = ++hubCountsSequence.current;
       requests.push(load('hub',
         () => apiClient.get('/hub/notifications/poll', { params: { limit: 60, unread_only: true } }),
         response => {
+          if (response?.data?.unread_counts) {
+            applyHubCounts(response.data.unread_counts, sequence);
+          } else if (syncCounts) {
+            void fetchUnreadCounts({ mail: false, chat: false, changed: true });
+          }
           const readVisible = resolveOrdinaryChatHubReadVisible(response?.data?.hub_chat_ordinary);
           ordinaryChatHubReadVisibleRef.current = readVisible;
           setNotifications(selectHubBellItems(response, { ordinaryReadVisible: readVisible }));
@@ -1387,7 +1347,7 @@ useEffect(() => {
       setMailNotifications([]);
     }
     await Promise.all(requests);
-  }, [hasHubNotificationPermission, hasMailPermission]);
+  }, [hasHubNotificationPermission, hasMailPermission, applyHubCounts, fetchUnreadCounts, user?.id]);
 
   useEffect(() => {
     if (!hasHubNotificationPermission && !hasMailPermission) return undefined;
@@ -1419,20 +1379,6 @@ useEffect(() => {
   }, [hasHubNotificationPermission, hasMailPermission]);
 
   useEffect(() => {
-    if (!hasMailPermission) return undefined;
-    const onVisibilityChange = () => {
-      if (!isNotificationSurfaceVisible()) return;
-      fetchUnreadCountsRef.current?.(null, { reason: 'visibility' });
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisibilityChange);
-    };
-  }, [hasMailPermission]);
-
-  useEffect(() => {
     fetchUnreadCountsRef.current = fetchUnreadCounts;
   }, [fetchUnreadCounts]);
 
@@ -1445,7 +1391,10 @@ useEffect(() => {
   useEffect(() => {
     if (!hasDashboardPermission && !hasTasksPermission && !hasMailPermission && !hasChatPermission) return undefined;
 
-    const pollNotifications = async ({ forceFull = false, enableToasts = true, ignoreBackoff = false } = {}) => {
+    let disposed = false;
+    let inFlight = false;
+    let queued = null;
+    const pollNotifications = async ({ forceFull = false, enableToasts = true, ignoreBackoff = false, changed = false } = {}) => {
       const currentWindowsNotificationState = windowsNotificationStateRef.current || getWindowsNotificationState();
       const allowBackgroundPolling = Boolean(
         currentWindowsNotificationState.enabled
@@ -1453,15 +1402,30 @@ useEffect(() => {
       );
       if (!isNotificationSurfaceVisible() && !allowBackgroundPolling) {
         if (hasMailPermission) {
-          await fetchUnreadCounts(null, { reason: 'hub-poll-mail-only' });
+          await fetchUnreadCounts();
         }
         return;
       }
       if (!ignoreBackoff && Date.now() < Number(hubPollBackoffUntilRef.current || 0)) return;
       // Hub-poll может висеть дольше интервала 20с — без guard тик, visibility
       // и hub-refresh накладывают запросы друг на друга.
-      if (hubPollInFlightRef.current) return;
-      hubPollInFlightRef.current = true;
+      if (inFlight) {
+        // Timer and visibility ticks can join the active request. A mutation or
+        // realtime event can be newer than its snapshot and needs one replay.
+        if (changed) {
+          const full = forceFull || Boolean(queued?.forceFull);
+          queued = {
+            forceFull: full,
+            enableToasts: !full && (enableToasts || Boolean(queued?.enableToasts)),
+            ignoreBackoff: true,
+          };
+        }
+        return;
+      }
+      inFlight = true;
+      // Mail and HTTP chat remain available even if the HUB poll stalls or fails.
+      void fetchUnreadCounts({ hub: false });
+      const sequence = ++hubCountsSequence.current;
       try {
         const sinceValue = forceFull ? '' : String(lastPollRef.current || '').trim();
         const response = await apiClient.get('/hub/notifications/poll', {
@@ -1470,6 +1434,7 @@ useEffect(() => {
             limit: 20,
           },
         });
+        if (disposed) return;
         hubPollFailureCountRef.current = 0;
         hubPollBackoffUntilRef.current = 0;
         hubPollLastSuccessAtRef.current = Date.now();
@@ -1564,8 +1529,10 @@ useEffect(() => {
           hubPollSuppressToastsRef.current = false;
         }
 
-        await fetchUnreadCounts(payload?.unread_counts || null, { reason: 'hub-poll' });
+        applyHubCounts(payload.unread_counts, sequence);
+        if (!payload.unread_counts) void fetchUnreadCounts({ mail: false, chat: false });
       } catch (error) {
+        if (disposed) return;
         const status = Number(error?.response?.status || 0);
         const isTransient = status === 0 || status === 502 || status === 503 || status === 504;
         if (isTransient) {
@@ -1588,12 +1555,24 @@ useEffect(() => {
         }
         console.error('Hub notifications poll error:', error);
       } finally {
-        hubPollInFlightRef.current = false;
+        inFlight = false;
+        if (queued && !disposed) {
+          const next = queued;
+          queued = null;
+          void pollNotifications(next);
+        }
       }
     };
 
     let timer = null;
-    let onVisible = null;
+    const onVisible = () => {
+      if (!isNotificationSurfaceVisible()) return;
+      if (!hasHubNotificationPermission || inFlight || Date.now() < Number(hubPollBackoffUntilRef.current || 0)) {
+        void fetchUnreadCounts({ hub: false });
+        return;
+      }
+      void pollNotifications({ forceFull: false, enableToasts: false });
+    };
     let onHubRefresh = null;
 
     if (hasHubNotificationPermission) {
@@ -1618,30 +1597,26 @@ useEffect(() => {
         }
         pollNotifications({ forceFull: false, enableToasts: true });
       }, HUB_POLL_INTERVAL_MS);
-      onVisible = () => {
-        if (isNotificationSurfaceVisible()) {
-          pollNotifications({ forceFull: false, enableToasts: false });
-        }
-      };
       onHubRefresh = () => {
-        pollNotifications({ forceFull: true, enableToasts: false, ignoreBackoff: true });
+        pollNotifications({ forceFull: true, enableToasts: false, ignoreBackoff: true, changed: true });
         if (notificationsOpenRef.current) {
           refreshBellInboxRef.current?.();
         }
       };
-      document.addEventListener('visibilitychange', onVisible);
-      window.addEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisible);
       window.addEventListener('hub-refresh-notifications', onHubRefresh);
     } else if (hasMailPermission || (hasChatPermission && !CHAT_WS_ENABLED)) {
       pollNotificationsRef.current = null;
-      fetchUnreadCounts(null, { reason: 'timer' });
+      fetchUnreadCounts();
       timer = setInterval(() => {
-        fetchUnreadCounts(null, { reason: 'timer' });
+        fetchUnreadCounts();
         if (notificationsOpenRef.current) {
           refreshBellInboxRef.current?.();
         }
       }, HUB_POLL_INTERVAL_MS);
     }
+
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisible);
 
     const onMailChange = (event) => {
       const detail = event?.detail;
@@ -1649,20 +1624,21 @@ useEffect(() => {
       if (detail && ['optimistic', 'confirmed', 'rollback'].includes(phase)) {
         applyMailUnreadDelta(detail);
         if (phase === 'rollback') {
-          fetchUnreadCounts(null, { reason: 'mail-read-rollback', forceMailUnread: true });
+          fetchUnreadCounts({ hub: false, chat: false, forceMailUnread: true });
           if (notificationsOpenRef.current) {
             refreshBellInboxRef.current?.();
           }
         }
         return;
       }
-      fetchUnreadCounts(null, { reason: 'mail-change', forceMailUnread: true });
+      fetchUnreadCounts({ hub: false, chat: false, forceMailUnread: true });
       if (notificationsOpenRef.current) refreshBellInboxRef.current?.();
     };
     const onChatUnreadRefresh = () => {
-      fetchUnreadCounts(null, { reason: 'chat-unread' });
       if (notificationsOpenRef.current) {
-        refreshBellInboxRef.current?.();
+        refreshBellInboxRef.current?.({ syncCounts: true, chatChanged: true });
+      } else {
+        fetchUnreadCounts({ mail: false, changed: true });
       }
     };
     window.addEventListener('mail-read', onMailChange);
@@ -1670,12 +1646,11 @@ useEffect(() => {
     window.addEventListener('chat-unread-needs-refresh', onChatUnreadRefresh);
 
     return () => {
+      disposed = true;
       pollNotificationsRef.current = null;
       if (timer) clearInterval(timer);
-      if (onVisible) {
-        document.removeEventListener('visibilitychange', onVisible);
-        window.removeEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisible);
-      }
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener(DESKTOP_WINDOW_STATE_CHANGED_EVENT, onVisible);
       if (onHubRefresh) window.removeEventListener('hub-refresh-notifications', onHubRefresh);
       window.removeEventListener('mail-read', onMailChange);
       window.removeEventListener('mail-list-refreshed', onMailChange);
@@ -1683,6 +1658,7 @@ useEffect(() => {
     };
   }, [
     applyMailUnreadDelta,
+    applyHubCounts,
     fetchUnreadCounts,
     hasDashboardPermission,
     hasTasksPermission,
@@ -1696,50 +1672,46 @@ useEffect(() => {
     if ((!hasHubNotificationPermission && !hasMailPermission) || !HUB_REALTIME_ENABLED) return undefined;
 
     let refreshTimer = null;
-    let mailRefreshTimer = null;
-    let pendingForceFull = false;
-    let pendingEnableToasts = false;
-    const scheduleRefresh = ({ forceFull, enableToasts }) => {
-      pendingForceFull = pendingForceFull || Boolean(forceFull);
-      pendingEnableToasts = pendingEnableToasts || Boolean(enableToasts);
-      if (refreshTimer) return;
+    let pendingPoll = false;
+    let pendingFull = false;
+    let pendingChange = false;
+    let pendingMail = '';
+    // A reconnect reconciles both sources, but the open drawer needs only
+    // one refresh. A change in the same tick must still replay a slow read.
+    const scheduleRefresh = ({ poll = false, forceFull = false, changed = false, mail = '' }) => {
+      pendingPoll ||= poll && hasHubNotificationPermission;
+      pendingFull ||= forceFull;
+      pendingChange ||= changed;
+      if (hasMailPermission && mail && pendingMail !== 'hub-realtime-mail') pendingMail = mail;
+      if (refreshTimer || (!pendingPoll && !pendingMail)) return;
       refreshTimer = window.setTimeout(() => {
         refreshTimer = null;
-        const runForceFull = pendingForceFull;
-        const runEnableToasts = pendingEnableToasts && !runForceFull;
-        pendingForceFull = false;
-        pendingEnableToasts = false;
-        pollNotificationsRef.current?.({
-          forceFull: runForceFull,
-          enableToasts: runEnableToasts,
-          ignoreBackoff: true,
-        });
-        if (notificationsOpenRef.current) {
-          refreshBellInboxRef.current?.();
+        const runPoll = pendingPoll;
+        const full = pendingFull;
+        const replay = pendingChange;
+        const reason = pendingMail;
+        pendingPoll = pendingFull = pendingChange = false;
+        pendingMail = '';
+        if (runPoll) {
+          pollNotificationsRef.current?.({
+            forceFull: full, enableToasts: !full, ignoreBackoff: true, changed: replay,
+          });
         }
-      }, 0);
-    };
-    const scheduleMailRefresh = (reason) => {
-      if (!hasMailPermission || mailRefreshTimer) return;
-      mailRefreshTimer = window.setTimeout(() => {
-        mailRefreshTimer = null;
-        fetchUnreadCountsRef.current?.(null, { reason, forceMailUnread: true });
-        window.dispatchEvent(new CustomEvent('mail-needs-refresh', {
-          detail: { reason },
-        }));
-        if (notificationsOpenRef.current) {
-          refreshBellInboxRef.current?.();
+        if (reason) {
+          fetchUnreadCountsRef.current?.({
+            hub: false, chat: false, forceMailUnread: true, changed: reason === 'hub-realtime-mail',
+          });
+          window.dispatchEvent(new CustomEvent('mail-needs-refresh', { detail: { reason } }));
         }
+        if (notificationsOpenRef.current) refreshBellInboxRef.current?.();
       }, 0);
     };
     const handleConnected = () => {
       // The mount-time forceFull poll just fetched the same data — skip the duplicate
       // when it finished recently; reconnects after an outage still refresh.
       const lastSuccessAt = Number(hubPollLastSuccessAtRef.current || 0);
-      if (hasHubNotificationPermission && Date.now() - lastSuccessAt > HUB_REALTIME_CONNECT_REFRESH_MIN_AGE_MS) {
-        scheduleRefresh({ forceFull: true, enableToasts: false });
-      }
-      scheduleMailRefresh('hub-realtime-connected');
+      const poll = hasHubNotificationPermission && Date.now() - lastSuccessAt > HUB_REALTIME_CONNECT_REFRESH_MIN_AGE_MS;
+      scheduleRefresh({ poll, forceFull: poll, mail: 'hub-realtime-connected' });
     };
     const handleStable = () => {
       if (HUB_REALTIME_RELAX_POLLING_ENABLED) {
@@ -1752,14 +1724,14 @@ useEffect(() => {
       const wasStable = hubRealtimeStableRef.current;
       hubRealtimeStableRef.current = false;
       if (wasStable && hasHubNotificationPermission) {
-        scheduleRefresh({ forceFull: true, enableToasts: false });
+        scheduleRefresh({ poll: true, forceFull: true, changed: true });
       }
     };
     const handleNotificationCreated = () => {
-      scheduleRefresh({ forceFull: false, enableToasts: true });
+      scheduleRefresh({ poll: true, changed: true });
     };
     const handleMailChanged = () => {
-      scheduleMailRefresh('hub-realtime-mail');
+      scheduleRefresh({ mail: 'hub-realtime-mail' });
     };
 
     window.addEventListener(HUB_REALTIME_CONNECTED_EVENT, handleConnected);
@@ -1774,7 +1746,6 @@ useEffect(() => {
     );
     return () => {
       if (refreshTimer) window.clearTimeout(refreshTimer);
-      if (mailRefreshTimer) window.clearTimeout(mailRefreshTimer);
       window.removeEventListener(HUB_REALTIME_CONNECTED_EVENT, handleConnected);
       window.removeEventListener(HUB_REALTIME_STABLE_EVENT, handleStable);
       window.removeEventListener(HUB_REALTIME_STATUS_EVENT, handleStatus);
@@ -1818,10 +1789,7 @@ useEffect(() => {
     if (!id) return;
     try {
       await apiClient.post(`/hub/notifications/${encodeURIComponent(id)}/read`);
-      await Promise.all([
-        refreshBellInboxRef.current?.(),
-        fetchUnreadCountsRef.current?.(),
-      ]);
+      await refreshBellInboxRef.current?.({ syncCounts: true });
     } catch (error) {
       console.error('Mark notification read failed:', error);
     }
@@ -1829,25 +1797,20 @@ useEffect(() => {
 
   const handleMarkAllNotificationsRead = async () => {
     if (unreadBellInboxCount <= 0) return;
-    try {
-      const requests = [];
-      if (unreadHubNotificationCount > 0 && (hasDashboardPermission || hasTasksPermission || hasChatPermission)) {
-        requests.push(apiClient.post('/hub/notifications/read-all'));
-      }
-      if (unreadMailNotificationCount > 0 && hasMailPermission) {
-        requests.push(mailAPI.markAllRead({ folder: 'inbox', folder_scope: 'current' }));
-      }
-      await Promise.all(requests);
-      if (unreadMailNotificationCount > 0) {
-        window.dispatchEvent(new CustomEvent('mail-needs-refresh'));
-      }
-      await Promise.all([
-        refreshBellInboxRef.current?.(),
-        fetchUnreadCountsRef.current?.(),
-      ]);
-    } catch (error) {
-      console.error('Mark all notifications read failed:', error);
+    const markHub = unreadHubNotificationCount > 0 && hasHubNotificationPermission;
+    const markMail = unreadMailNotificationCount > 0 && hasMailPermission;
+    const [hub, mail] = await Promise.allSettled([
+      markHub && apiClient.post('/hub/notifications/read-all'),
+      markMail && mailAPI.markAllRead({ folder: 'inbox', folder_scope: 'current' }),
+    ]);
+    if (markMail && mail.status === 'fulfilled') {
+      window.dispatchEvent(new CustomEvent('mail-needs-refresh'));
     }
+    if (hub.status === 'rejected' || mail.status === 'rejected') {
+      const failed = [hub.status === 'rejected' && 'уведомления HUB', mail.status === 'rejected' && 'письма'];
+      notifyWarning(`Не удалось отметить как прочитанные ${failed.filter(Boolean).join(' и ')}.`);
+    }
+    await refreshBellInboxRef.current?.({ syncCounts: true, forceMailUnread: markMail });
   };
 
   const handleOpenNotification = (item) => {
@@ -1870,10 +1833,7 @@ useEffect(() => {
           // Мгновенная локальная дельта — иначе TTL-кэш (20 с) показывает завышенный бейдж.
           applyMailUnreadDelta({ unreadDelta: -1, nextIsRead: true, targetId: messageId, mode: 'messages' });
           window.dispatchEvent(new CustomEvent('mail-needs-refresh'));
-          await Promise.all([
-            refreshBellInboxRef.current?.(),
-            fetchUnreadCountsRef.current?.(null, { reason: 'mail-notification-read', forceMailUnread: true }),
-          ]);
+          await refreshBellInboxRef.current?.({ syncCounts: true, forceMailUnread: true });
         } catch (error) {
           console.error('Mark mail notification read failed:', error);
         }
@@ -1945,8 +1905,7 @@ useEffect(() => {
 
   const handleOpenNotifications = useCallback(() => {
     setNotificationsOpen(true);
-    refreshBellInboxRef.current?.();
-    fetchUnreadCountsRef.current?.();
+    refreshBellInboxRef.current?.({ syncCounts: true });
   }, []);
 
   useEffect(() => {
@@ -3048,6 +3007,7 @@ useEffect(() => {
         {routed ? (
           <AssistantOutlet
             owner={String(user?.id ?? '')}
+            hasChatThread={isChatRoute && Boolean(activeChatConversationId)}
             scope={user?.id && hasPermission('chat.ai.sandbox')
               ? JSON.stringify([user.role, user.permissions, user.custom_permissions]) : ''}
           >
@@ -3202,6 +3162,7 @@ useEffect(() => {
           sx: { width: { xs: 340, sm: 400 }, maxWidth: '100vw', boxSizing: 'border-box', bgcolor: ui.navBg, borderLeft: '1px solid', borderColor: ui.borderSoft, boxShadow: ui.dialogShadow },
         }}
       >
+        <NotificationDrawerBody>{() => (
         <Box onFocusCapture={notificationList.rememberFocus} sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
           {/* Header */}
           <Box sx={{ position: 'relative', px: { xs: 1.5, sm: 2.5 }, py: 2, borderBottom: '1px solid', borderColor: ui.borderSoft, bgcolor: ui.headerBandBg }}>
@@ -3433,6 +3394,7 @@ useEffect(() => {
             )}
           </Box>
         </Box>
+        )}</NotificationDrawerBody>
       </Drawer>
       </Box>
     </MainLayoutShellContext.Provider>
